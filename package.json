@@ -1,0 +1,26 @@
+{
+  "name": "wiserfiles-studio",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "dev": "pnpm --filter @wiserfiles/studio dev",
+    "build": "pnpm --filter @wiserfiles/studio build",
+    "start": "pnpm --filter @wiserfiles/studio start",
+    "lint": "pnpm -r run lint",
+    "test": "pnpm -r run test",
+    "typecheck": "pnpm -r run typecheck"
+  },
+  "devDependencies": {
+    "@clerk/testing": "^2.2.28",
+    "@playwright/test": "^1.62.1",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "dotenv": "^17.2.2",
+    "eslint": "^9",
+    "eslint-config-next": "16.2.7",
+    "typescript": "^5",
+    "vitest": "^3.2.4"
+  }
+}

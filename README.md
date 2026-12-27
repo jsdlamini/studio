@@ -1,0 +1,63 @@
+# WiserFiles — Research Studio
+
+The Research Studio app (LaTeX/Python/C++ editor, courses, groups, dashboard).
+Formerly `apps/studio` of the `pdf-saas` monorepo; now its own repository.
+
+```
+studio/
+├── apps/
+│   └── studio/      # Research Studio (Next.js 16 App Router)
+├── packages/
+│   ├── shared/      # @wiserfiles/shared — utils, tools registry, pdf transforms
+│   └── ui/          # @wiserfiles/ui — shadcn/ui (Base UI) primitives + chrome
+├── scripts/         # sandbox-runner + marks-sheet export helpers
+├── vendor/doctest/  # doctest.h for C++ unit-test grading
+├── tests/           # Playwright editor/upload tests
+└── Dockerfile       # single-app image (pnpm, no APP build arg)
+```
+
+pnpm workspaces (`apps/*`, `packages/*`). The app imports the shared packages by
+name (`@wiserfiles/shared`, `@wiserfiles/ui`) through `transpilePackages`.
+
+## Run locally
+
+```bash
+pnpm install
+pnpm dev        # http://localhost:3000 (rewrites / -> /research-studio)
+```
+
+The app needs a Postgres database (`DATABASE_URL`) for its db-backed features;
+the `db-migrations` test suite auto-skips when `DATABASE_URL` is unset.
+
+## Quality checks
+
+```bash
+pnpm lint        # backend surface (app/api + lib, packages/src)
+pnpm test        # vitest across workspaces (db tests skip without DATABASE_URL)
+pnpm typecheck   # tsc --noEmit per workspace
+pnpm build       # production Next.js build
+```
+
+## Docker / deploy
+
+Single-image build:
+
+```bash
+docker build \
+  --build-arg NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=your_publishable_key \
+  -t ghcr.io/your-org/wiserfiles-studio:main .
+```
+
+Or via compose:
+
+```bash
+cp env.compose.example .env
+docker compose up -d --build
+```
+
+The stack runs three services: `db` (Postgres), `studio` (port 3001), and
+`sandbox` (isolated user-code runner reusing the studio image).
+
+Deploy on the VPS with `./deploy.sh` (`DEPLOY_MODE=git` default; `registry`
+pulls a prebuilt `STUDIO_IMAGE`). See `env.compose.example` for all variables
+and `release.sh` / `ship.sh` for local build/push helpers.
