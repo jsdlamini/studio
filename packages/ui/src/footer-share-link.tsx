@@ -4,7 +4,7 @@ import { showToast } from "./toast";
 
 export default function FooterShareLink() {
   async function handleClick() {
-    const url = "https://pdf.idealsoftwaresolutions.com";
+    const url = "https://studio.spanway.si";
     try {
       await navigator.clipboard.writeText(url);
       showToast("Link copied!", "success");

@@ -15,7 +15,7 @@ async function sendInviteEmail(to: string, projectName: string, accessLevel: str
   }
 
   const fromEmail = process.env.RESEND_FROM_EMAIL || "WiserFiles <invites@idealsoftwaresolutions.com>";
-  const appUrl = process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL || "https://pdf.idealsoftwaresolutions.com";
+  const appUrl = process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL || "https://studio.spanway.si";
   const accessLabel = accessLevel === "admin" ? "Admin (full access)" : accessLevel === "write" ? "Write (can edit)" : "Read-only";
   const projectUrl = shareId
     ? `${appUrl}/research-studio?share=${encodeURIComponent(shareId)}`

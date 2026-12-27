@@ -13,12 +13,12 @@ const SNIPPET_FILES: Record<string, string> = {
 };
 
 const ROTATING_TWEETS = [
-  "Write LaTeX, Python, or C++ with a live PDF beside your code. Instant incremental compile — your PDF updates in a fraction of a second. https://pdf.idealsoftwaresolutions.com/research-studio",
-  "Research students: a full LaTeX + Python + C++ editor with AI peer review, live collaboration, and computed figures. Free. https://pdf.idealsoftwaresolutions.com/research-studio",
-  "Write a paper with AI help: summarize, rewrite, expand, improve grammar, even get a simulated peer review before you submit. https://pdf.idealsoftwaresolutions.com/research-studio",
-  "Import your whole LaTeX or Overleaf project as a zip — chapters, figures, and appendices restored in one click. https://pdf.idealsoftwaresolutions.com/research-studio",
-  "Collaborate on papers in real time: live cursors, live edits, and version history with visual diffs — in a free LaTeX editor. https://pdf.idealsoftwaresolutions.com/research-studio",
-  "Generate publication-ready figures straight from Python code, then embed them in your LaTeX paper. Reproducible research, one workspace. https://pdf.idealsoftwaresolutions.com/research-studio",
+  "Write LaTeX, Python, or C++ with a live PDF beside your code. Instant incremental compile — your PDF updates in a fraction of a second. https://studio.spanway.si",
+  "Research students: a full LaTeX + Python + C++ editor with AI peer review, live collaboration, and computed figures. Free. https://studio.spanway.si",
+  "Write a paper with AI help: summarize, rewrite, expand, improve grammar, even get a simulated peer review before you submit. https://studio.spanway.si",
+  "Import your whole LaTeX or Overleaf project as a zip — chapters, figures, and appendices restored in one click. https://studio.spanway.si",
+  "Collaborate on papers in real time: live cursors, live edits, and version history with visual diffs — in a free LaTeX editor. https://studio.spanway.si",
+  "Generate publication-ready figures straight from Python code, then embed them in your LaTeX paper. Reproducible research, one workspace. https://studio.spanway.si",
 ];
 
 const MARKETING_DIR = path.join(process.cwd(), "public", "marketing");

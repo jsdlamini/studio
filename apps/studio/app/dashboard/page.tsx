@@ -1974,7 +1974,7 @@ function LatexUsage() {
     setEmailTarget({ userId, name });
     setEmailSubject("Your research project is ready to compile");
     setEmailBody(
-      `Hi ${name || "there"},\n\nWe noticed you set up a research project but haven't been able to compile it yet. We've just fixed the LaTeX compiler, so it should work now.\n\nReturn to the Research Studio here:\nhttps://pdf.idealsoftwaresolutions.com/research-studio\n\nIf anything still fails, the error message will tell you exactly what to fix.`
+      `Hi ${name || "there"},\n\nWe noticed you set up a research project but haven't been able to compile it yet. We've just fixed the LaTeX compiler, so it should work now.\n\nReturn to the Research Studio here:\nhttps://studio.spanway.si\n\nIf anything still fails, the error message will tell you exactly what to fix.`
     );
     setEmailResult(null);
     setEmailOpen(true);
