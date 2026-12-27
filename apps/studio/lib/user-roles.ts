@@ -94,7 +94,10 @@ export async function isLecturerOrAdmin(userId: string): Promise<boolean> {
     .map((s: string) => s.trim().toLowerCase())
     .filter(Boolean);
   if (!domains.length) return false;
-  return domains.some((d: string) => email.toLowerCase().endsWith(d));
+  // Exact domain match. A suffix match would also accept student subdomains
+  // (student.uneswa.ac.sz) and look-alikes (notuneswa.ac.sz).
+  const domain = email.toLowerCase().split("@").pop() || "";
+  return domains.some((d: string) => domain === d.replace(/^@/, ""));
 }
 
 // Per-cohort lecturer: an admin, the cohort creator, or anyone enrolled with
@@ -106,7 +109,7 @@ export async function isCohortLecturer(userId: string, cohortId: number): Promis
   const cohort = await db.query(`SELECT created_by FROM wiserfiles_cohorts WHERE id = $1`, [cohortId]);
   if (cohort.rows[0]?.created_by === userId) return true;
   const enr = await db.query(
-    `SELECT 1 FROM wiserfiles_enrollments WHERE cohort_id = $1 AND user_id = $2 AND role = 'lecturer'`,
+    `SELECT 1 FROM wiserfiles_enrollments WHERE cohort_id = $1 AND user_id = $2 AND role = 'lecturer' AND status = 'active'`,
     [cohortId, userId]
   );
   return enr.rows.length > 0;
@@ -139,19 +142,74 @@ export async function getEmailForUser(userId: string): Promise<string> {
   }
 }
 
-// Per-course teacher: an admin/lecturer, the course owner, or someone enrolled
-// as a lecturer in one of the course's cohorts. Used to gate course management
+// Per-course teacher: an admin, the course owner, or someone enrolled as a
+// lecturer in this course. Being a lecturer elsewhere is NOT enough: one
+// lecturer's class, materials and marks are private from other lecturers. Used to gate course management
 // (join-code regeneration/revocation). Assistants do NOT count — they assess
 // but never manage courses.
 export async function isCourseTeacher(userId: string, courseId: number): Promise<boolean> {
-  if (await isLecturerOrAdmin(userId)) return true;
+  if ((await getUserRole(userId)) === "admin") return true;
   const course = await db.query(`SELECT owner_id FROM wiserfiles_courses WHERE id = $1`, [courseId]);
   if (course.rows[0]?.owner_id === userId) return true;
   const enr = await db.query(
     `SELECT 1 FROM wiserfiles_enrollments e
      JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
-     WHERE c.course_id = $1 AND e.user_id = $2 AND e.role = 'lecturer'`,
+     WHERE c.course_id = $1 AND e.user_id = $2 AND e.role = 'lecturer' AND e.status = 'active'`,
     [courseId, userId]
   );
   return enr.rows.length > 0;
+}
+
+/** Emails for many users at once (class lists), keyed by user id. Best effort. */
+export async function getEmailsForUsers(userIds: string[]): Promise<Map<string, { email: string; name: string }>> {
+  const out = new Map<string, { email: string; name: string }>();
+  try {
+    const client = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY || "" });
+    for (let i = 0; i < userIds.length; i += 100) {
+      const batch = userIds.slice(i, i + 100);
+      const res = await client.users.getUserList({ userId: batch, limit: 100 });
+      for (const u of res.data) {
+        out.set(u.id, {
+          email: u.primaryEmailAddress?.emailAddress || "",
+          name: [u.firstName, u.lastName].filter(Boolean).join(" "),
+        });
+      }
+    }
+  } catch {
+    // Clerk unreachable: the list still shows student numbers.
+  }
+  return out;
+}
+
+/** Accounts that own these addresses. Only confirmed addresses count, so nobody
+ *  can take a classmate's place by typing their email. */
+export async function findUsersByEmails(emails: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  try {
+    const client = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY || "" });
+    for (let i = 0; i < emails.length; i += 100) {
+      const batch = emails.slice(i, i + 100);
+      const res = await client.users.getUserList({ emailAddress: batch, limit: 100 });
+      for (const u of res.data) {
+        const primary = u.primaryEmailAddress;
+        const address = primary?.emailAddress.toLowerCase() ?? "";
+        if (primary?.verification?.status === "verified" && batch.includes(address)) out.set(address, u.id);
+      }
+    }
+  } catch (error) {
+    // They are still enrolled the next time they sign in.
+    console.error("[class list] could not look up accounts:", error);
+  }
+  return out;
+}
+
+/** Active member of a course, in any role. */
+export async function isCourseMember(userId: string, courseId: number): Promise<boolean> {
+  const r = await db.query(
+    `SELECT 1 FROM wiserfiles_enrollments e
+     JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
+     WHERE c.course_id = $1 AND e.user_id = $2 AND e.status = 'active' LIMIT 1`,
+    [courseId, userId]
+  );
+  return r.rows.length > 0;
 }

@@ -1,37 +1,32 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
-import dynamic from "next/dynamic";
-import { Button } from "@wiserfiles/ui/button";
-import { Badge } from "@wiserfiles/ui/badge";
 import {
-  SettingsIcon,
-  BookOpenIcon,
-  FileTextIcon,
-  FolderOpenIcon,
-  UsersIcon,
   ChevronRightIcon,
-  EyeIcon,
-  EyeOffIcon,
-  CopyIcon,
-  RefreshCwIcon,
-  BanIcon,
-  LinkIcon,
 } from "lucide-react";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@wiserfiles/ui/card";
-import { showToast } from "@wiserfiles/ui/toast";
 import CourseMaterialsPanel from "@/components/course-materials-panel";
 import CourseStarterProjectsPanel from "@/components/course-starter-projects-panel";
+import CourseAssignmentsPanel from "@/components/course-assignments-panel";
+import CourseMembersPanel from "@/components/course-members-panel";
 import CourseGroupsPanel from "@/components/course-groups-panel";
-
-const QRCodeSVG = dynamic(() => import("qrcode.react").then((m) => m.QRCodeSVG), { ssr: false });
+import CourseGroupRequests from "@/components/course-group-requests";
+import type { MyGroupRequest } from "@/lib/groups-store";
+import CourseLive from "@/components/course-live";
+import CourseNotices from "@/components/course-notices";
+import CourseQuestions, { type AskAbout } from "@/components/course-questions";
+import { useTeaching } from "@/components/use-teaching";
+import CourseInvite from "@/components/course-invite";
+import { CoursePattern, courseLook } from "@/components/course-panel";
+import homeStyles from "@/components/studio-home.module.css";
+import type { JoinPolicy } from "@/lib/class-list";
 
 type CourseDashboardProps = {
   course: {
@@ -42,138 +37,142 @@ type CourseDashboardProps = {
   };
   memberCount: number;
   joinCode: string | null;
+  joinPolicy: JoinPolicy;
+  groupCount: number;
+  myGroup: string | null;
+  myRequest: MyGroupRequest | null;
   isTeacher: boolean;
   role: string | null;
 };
-
-function siteOrigin() {
-  return (process.env.NEXT_PUBLIC_SITE_URL || (typeof window !== "undefined" ? window.location.origin : "")).replace(/\/$/, "");
-}
-
-function joinUrl(code: string) {
-  return `${siteOrigin()}/join?code=${encodeURIComponent(code)}`;
-}
 
 export default function CourseDashboard({
   course,
   memberCount,
   joinCode: initialJoinCode,
+  joinPolicy,
+  groupCount,
+  myGroup,
+  myRequest,
   isTeacher,
   role,
 }: CourseDashboardProps) {
   const [joinCode, setJoinCode] = useState<string | null>(initialJoinCode);
-  const [revealed, setRevealed] = useState(false);
-
-  async function regenerateLink() {
-    if (
-      !window.confirm(
-        `Regenerate the join link for "${course.title}"? The old link will stop working, but existing members stay enrolled.`
-      )
-    )
-      return;
-    try {
-      const res = await fetch("/api/courses", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "regenerate-join-code", courseId: course.id }),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        showToast(json?.error || "Could not regenerate the link.", "error");
-        return;
-      }
-      setJoinCode(json?.joinCode ?? null);
-      setRevealed(true);
-      showToast("Join link regenerated", "success");
-    } catch {
-      showToast("Could not regenerate the link.", "error");
-    }
-  }
-
-  async function disableLink() {
-    if (
-      !window.confirm(
-        `Disable the join link for "${course.title}"? No one new will be able to join until you regenerate it.`
-      )
-    )
-      return;
-    try {
-      const res = await fetch("/api/courses", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "revoke-join", courseId: course.id }),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        showToast(json?.error || "Could not disable the link.", "error");
-        return;
-      }
-      setJoinCode(null);
-      setRevealed(false);
-      showToast("Join link disabled", "success");
-    } catch {
-      showToast("Could not disable the link.", "error");
-    }
-  }
-
-  async function copyLink() {
-    if (!joinCode) return;
-    try {
-      await navigator.clipboard.writeText(joinUrl(joinCode));
-      showToast("Join link copied", "success");
-    } catch {
-      showToast("Could not copy the link.", "error");
-    }
-  }
+  const [policy, setPolicy] = useState(joinPolicy);
+  // Open for a new class. Later it is one tap away.
+  const [inviting, setInviting] = useState(memberCount <= 1);
+  const teaching = useTeaching(course.id);
+  const [askAbout, setAskAbout] = useState<AskAbout>(null);
+  const staff = isTeacher || role === "assistant";
+  const waiting = myRequest?.status === "pending";
+  const router = useRouter();
+  // The answer appears by itself while the student is on the page.
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => { if (!document.hidden) router.refresh(); }, 15_000);
+    return () => clearInterval(timer);
+  }, [waiting, router]);
+  const showGroups = isTeacher || groupCount > 0;
 
   const roleLabel =
-    role === "lecturer" ? " · lecturer" : role === "assistant" ? " · assistant" : "";
+    role === "assistant" ? "You are an assistant here." : isTeacher ? "You teach this course." : "You are in this course.";
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-6 py-8 md:px-10">
       <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm">
         <Link
-          href="/research-studio"
+          href="/?view=projects"
           className="font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
-          Research Studio
+          Home
         </Link>
         <ChevronRightIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
         <span className="font-semibold text-foreground">{course.code}</span>
       </nav>
 
-      <Card className="overflow-hidden">
-        <div
-          aria-hidden="true"
-          className="h-2 w-full bg-gradient-to-r from-primary via-primary/80 to-primary/50"
-        />
-        <CardHeader className="border-b border-input">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <CardTitle className="text-xl font-semibold tracking-tight md:text-2xl">
-                {course.title}
-              </CardTitle>
-              <CardDescription className="mt-1 text-sm">
-                {course.code}
-                {course.institution ? ` · ${course.institution}` : ""}
-                {" · "}
-                {memberCount} member{memberCount === 1 ? "" : "s"}
-              </CardDescription>
+      <header className={homeStyles.courseHead} style={{ "--band": courseLook(course).band } as CSSProperties}>
+        <CoursePattern course={course} />
+        <div>
+          <p>{course.code}{course.institution ? `, ${course.institution}` : ""}</p>
+          <h1>{course.title}</h1>
+          <p>{memberCount} member{memberCount === 1 ? "" : "s"}. {roleLabel}</p>
+        </div>
+      </header>
+
+      {isTeacher ? (
+        <Card id="invite" className="scroll-mt-6 overflow-hidden">
+          <CardContent className="p-4 md:p-5">
+            <button
+              type="button"
+              aria-expanded={inviting}
+              onClick={() => setInviting((v) => !v)}
+              className="flex w-full items-center justify-between gap-3 text-left"
+            >
+              <span className="text-base font-semibold">Invite students</span>
+              <span className="text-sm text-muted-foreground">{inviting ? "Hide" : "QR code and link"}</span>
+            </button>
+            {inviting ? (
+              <div className="mt-4">
+                <CourseInvite course={course} joinCode={joinCode} policy={policy} onJoinCode={setJoinCode} onPolicy={setPolicy} />
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {showGroups && !isTeacher && role === "student" ? (
+        <Card id="my-group" className="overflow-hidden">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4 md:p-5">
+            <div className="min-w-0 flex-1 basis-60">
+              <p className="text-base font-semibold">{myGroup ? `You are in ${myGroup}` : waiting ? `You asked for ${myRequest?.groupName}` : "Choose your practical group"}</p>
+              {waiting ? (
+                <p className="mt-0.5 text-sm text-muted-foreground">{myGroup ? `You asked to move to ${myRequest?.groupName}. ` : ""}Your lecturer has not answered yet.</p>
+              ) : myRequest ? (
+                <p role="status" className="mt-0.5 text-sm">Your lecturer did not accept you in {myRequest.groupName}. <strong className="font-semibold">{myRequest.reason}</strong></p>
+              ) : null}
             </div>
-            <Badge variant={isTeacher ? "secondary" : "outline"} className="shrink-0">
-              {isTeacher ? "Teaching" : "Enrolled"}
-              {roleLabel}
-            </Badge>
-          </div>
-        </CardHeader>
-      </Card>
+            <CourseGroupsPanel courseId={course.id} courseCode={course.code} institution={course.institution} label={myGroup || waiting ? "See groups" : "Choose a group"} />
+          </CardContent>
+        </Card>
+      ) : null}
 
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_290px]">
         <div className="space-y-5">
+          <section id="live" className="scroll-mt-6">
+            <Card className="overflow-hidden">
+              <CardContent className="p-4 md:p-5">
+                <CourseLive teaching={teaching} isTeacher={isTeacher} />
+              </CardContent>
+            </Card>
+          </section>
+
+          <section id="notices" className="scroll-mt-6">
+            <Card className="overflow-hidden">
+              <CardContent className="p-4 md:p-5">
+                <CourseNotices teaching={teaching} isTeacher={isTeacher} />
+              </CardContent>
+            </Card>
+          </section>
+
           <section id="materials" className="scroll-mt-6">
             <Card className="overflow-hidden">
               <CardContent className="p-4 md:p-5">
-                <CourseMaterialsPanel courseId={course.id} isTeacher={isTeacher} />
+                <CourseMaterialsPanel courseId={course.id} isTeacher={isTeacher} staff={staff} onAsk={setAskAbout} />
+              </CardContent>
+            </Card>
+          </section>
+
+          <section id="assignments" className="scroll-mt-6">
+            <Card className="overflow-hidden">
+              <CardContent className="p-4 md:p-5">
+                <CourseAssignmentsPanel courseId={course.id} isTeacher={isTeacher} />
+              </CardContent>
+            </Card>
+          </section>
+
+          <section id="questions" className="scroll-mt-6">
+            <Card className="overflow-hidden">
+              <CardContent className="p-4 md:p-5">
+                <CourseQuestions teaching={teaching} staff={staff} about={askAbout} onAskedAbout={() => setAskAbout(null)} />
               </CardContent>
             </Card>
           </section>
@@ -186,125 +185,58 @@ export default function CourseDashboard({
             </Card>
           </section>
 
-          {course.code === "CSC111" ? (
+          {isTeacher ? (
+            <section id="class" className="scroll-mt-6">
+              <Card className="overflow-hidden">
+                <CardContent className="p-4 md:p-5">
+                  <CourseMembersPanel courseId={course.id} />
+                </CardContent>
+              </Card>
+            </section>
+          ) : null}
+
+          {showGroups && (isTeacher || role !== "student") ? (
             <section id="groups" className="scroll-mt-6">
               <Card className="overflow-hidden">
                 <CardContent className="p-4 md:p-5">
-                  <CourseGroupsPanel courseId={course.id} courseCode={course.code} />
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h2 className="text-base font-semibold">
+                      Practical groups{groupCount ? ` (${groupCount})` : ""}
+                    </h2>
+                    <CourseGroupsPanel courseId={course.id} courseCode={course.code} institution={course.institution} label={groupCount ? "Manage groups" : "Set up groups"} />
+                  </div>
+                  {isTeacher && groupCount ? <CourseGroupRequests courseId={course.id} /> : null}
                 </CardContent>
               </Card>
             </section>
           ) : null}
         </div>
 
-        <aside className="space-y-5">
+        <aside className="hidden space-y-5 lg:sticky lg:top-24 lg:block">
           <Card className="overflow-hidden">
             <CardHeader className="border-b border-input px-4 py-3">
               <CardTitle className="flex items-center gap-2 text-sm">
-                <BookOpenIcon className="size-4 text-muted-foreground" aria-hidden="true" />
-                Course
+                On this page
               </CardTitle>
             </CardHeader>
             <CardContent className="p-2">
-              <nav className="flex flex-col gap-1">
-                <a
-                  href="#materials"
-                  className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                >
-                  <FileTextIcon className="size-4" aria-hidden="true" />
-                  Materials
-                </a>
-                <a
-                  href="#starters"
-                  className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                >
-                  <FolderOpenIcon className="size-4" aria-hidden="true" />
-                  Starter projects
-                </a>
-                {course.code === "CSC111" ? (
-                  <a
-                    href="#groups"
-                    className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  >
-                    <UsersIcon className="size-4" aria-hidden="true" />
-                    Practical groups
-                  </a>
-                ) : null}
+              <nav className="flex flex-col">
+                {([
+                  ["live", "Online classes"],
+                  ["notices", "Notices"],
+                  ["materials", "Course notes"],
+                  ["assignments", "Assignments"],
+                  ["questions", "Questions"],
+                  ["starters", "Starter projects"],
+                  isTeacher ? ["class", "Class list"] : null,
+                  showGroups ? [isTeacher || role !== "student" ? "groups" : "my-group", "Practical groups"] : null,
+                ].filter(Boolean) as [string, string][]).map(([id, label]) => (
+                  <a key={id} href={`#${id}`} className="flex min-h-9 items-center rounded-lg px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground">{label}</a>
+                ))}
               </nav>
             </CardContent>
           </Card>
 
-          {isTeacher ? (
-            <Card className="overflow-hidden">
-              <CardHeader className="border-b border-input px-4 py-3">
-                <CardTitle className="flex items-center gap-2 text-sm">
-                  <SettingsIcon className="size-4 text-muted-foreground" aria-hidden="true" />
-                  Administration
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3 p-3">
-                <p className="text-xs font-bold tracking-wide text-muted-foreground uppercase">
-                  Join link
-                </p>
-
-                {joinCode ? (
-                  <>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        variant="warning"
-                        size="sm"
-                        onClick={() => setRevealed((value) => !value)}
-                      >
-                        {revealed ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
-                        {revealed ? "Hide link" : "Reveal link"}
-                      </Button>
-                      {revealed ? <code className="text-xs font-semibold">{joinCode}</code> : null}
-                      {revealed ? (
-                        <Button variant="warning" size="sm" onClick={copyLink}>
-                          <CopyIcon aria-hidden="true" />
-                          Copy
-                        </Button>
-                      ) : null}
-                    </div>
-
-                    {revealed ? (
-                      <div className="flex items-center gap-3">
-                        <QRCodeSVG
-                          value={joinUrl(joinCode)}
-                          size={76}
-                          bgColor="#ffffff"
-                          fgColor="#000000"
-                          title="Scan to join"
-                          className="shrink-0 rounded border border-input"
-                        />
-                        <div className="space-y-2 text-xs text-muted-foreground">
-                          <p className="leading-relaxed">Scan or share the link to enrol students.</p>
-                          <div className="flex flex-col gap-2">
-                            <Button variant="outline" size="sm" onClick={regenerateLink}>
-                              <RefreshCwIcon aria-hidden="true" />
-                              Regenerate link
-                            </Button>
-                            <Button variant="outline" size="sm" onClick={disableLink}>
-                              <BanIcon aria-hidden="true" />
-                              Disable link
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
-                    ) : null}
-                  </>
-                ) : (
-                  <div className="space-y-2 text-xs text-muted-foreground">
-                    <p>Join link disabled.</p>
-                    <Button variant="warning" size="sm" onClick={regenerateLink}>
-                      <LinkIcon aria-hidden="true" />
-                      Generate link
-                    </Button>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          ) : null}
         </aside>
       </div>
     </main>

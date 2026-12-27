@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Research Studio",
+  title: { absolute: "Studio — LaTeX and code editor" },
   description:
     "Write, compile, and collaborate on LaTeX, Python, and C++ projects with live PDF preview, version history, and AI assistance.",
   alternates: { canonical: "/" },
@@ -14,19 +14,19 @@ export const metadata: Metadata = {
     "GitHub LaTeX",
     "collaborative LaTeX",
     "research writing",
-    "WiserFiles",
+    "Studio",
   ],
   openGraph: {
     type: "website",
     url: "/",
-    title: "Research Studio — LaTeX Editor with Live PDF Preview | WiserFiles",
+    title: "Studio — LaTeX Editor with Live PDF Preview",
     description:
       "Write, compile, and collaborate on LaTeX, Python, and C++ with live PDF preview, GitHub sync, version history, and AI assistance.",
     images: ["/opengraph-image"],
   },
   twitter: {
     card: "summary_large_image",
-    title: "Research Studio — LaTeX Editor with Live PDF Preview | WiserFiles",
+    title: "Studio — LaTeX Editor with Live PDF Preview",
     description:
       "Write, compile, and collaborate on LaTeX, Python, and C++ with live PDF preview, GitHub sync, and AI assistance.",
     images: ["/opengraph-image"],

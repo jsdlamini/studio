@@ -6,7 +6,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const APP_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://studio.spanway.si";
-const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || "WiserFiles <invites@idealsoftwaresolutions.com>";
+const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || "Studio <invites@spanway.si>";
 const STUDIO_URL = `${APP_URL}/research-studio`;
 
 function jsonError(message: string, status: number) {

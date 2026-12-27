@@ -51,7 +51,7 @@ export default function ThemeToggle() {
     <button
       type="button"
       onClick={onToggle}
-      className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-300 text-slate-700 transition hover:border-slate-400 hover:text-slate-900"
+      className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-border text-foreground hover:bg-muted"
       aria-label="Toggle color mode"
       title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
     >

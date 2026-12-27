@@ -1,8 +1,8 @@
-# Marketing Assets — WiserFiles Research Studio
+# Marketing Assets — Studio
 
 ## Elevator pitch
 
-WiserFiles Research Studio is a real research editor: write papers in LaTeX, Python, and C++ with a live PDF beside your code, GitHub sync, and AI assistance. Import an existing Overleaf/LaTeX project as a zip and keep working. Free.
+Studio is a real research editor: write papers in LaTeX, Python, and C++ with a live PDF beside your code, GitHub sync, and AI assistance. Import an existing Overleaf/LaTeX project as a zip and keep working. Free.
 
 ## Key differentiators
 

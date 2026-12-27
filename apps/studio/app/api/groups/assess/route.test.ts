@@ -14,10 +14,13 @@ vi.mock("@clerk/nextjs/server", () => ({
 
 vi.mock("@/lib/user-roles", () => ({
   getUserRole: getUserRoleMock,
+  // The course's own lecturer, or an admin.
+  isCourseTeacher: async (userId: string) => userId === "owner" || (await getUserRoleMock(userId)) === "admin",
 }));
 
 vi.mock("@/lib/groups-store", () => ({
   listAssignedStaffGroupIds: listAssignedStaffGroupIdsMock,
+  getGroupCourseId: async () => 1,
 }));
 
 vi.mock("@/lib/assess-store", () => ({
@@ -56,7 +59,7 @@ beforeEach(() => {
 });
 
 describe("assess route whole-class mode", () => {
-  it("rejects whole-class GET for assistants (admin only)", async () => {
+  it("rejects whole-class GET for assistants (lecturer or admin only)", async () => {
     const res = await GET(getRequest(CLASS_ASSESS_GROUP, 1));
     expect(res.status).toBe(403);
     expect(getAssessmentForClassMock).not.toHaveBeenCalled();
@@ -77,7 +80,7 @@ describe("assess route whole-class mode", () => {
     expect(getAssessmentForClassMock).not.toHaveBeenCalled();
   });
 
-  it("rejects whole-class POST for assistants (admin only)", async () => {
+  it("rejects whole-class POST for assistants (lecturer or admin only)", async () => {
     const marks = [{ itemId: 1001, studentId: "S001", score: 8 }];
     const res = await POST(postRequest({ groupId: CLASS_ASSESS_GROUP, courseId: 1, marks }));
     expect(res.status).toBe(403);
@@ -107,6 +110,12 @@ describe("assess route per-group scoping", () => {
     const res = await GET(getRequest("group-a"));
     expect(res.status).toBe(403);
     expect(getAssessmentMock).not.toHaveBeenCalled();
+  });
+
+  it("lets the course's own lecturer mark all of its groups", async () => {
+    authMock.mockResolvedValue({ userId: "owner" });
+    expect((await GET(getRequest("group-a"))).status).toBe(200);
+    expect((await GET(getRequest(CLASS_ASSESS_GROUP, 1))).status).toBe(200);
   });
 
   it("allows an admin to assess any group regardless of assignment", async () => {

@@ -1,0 +1,151 @@
+/* Panels around the code editor. Colours come from the studio's own tokens,
+   so they follow the light and dark look. */
+.problems {
+  flex-shrink: 0;
+  max-height: 34%;
+  overflow-y: auto;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.problemsHead {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px 4px;
+  background: inherit;
+  font-weight: 600;
+}
+.plain {
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 4px 6px;
+}
+.plain:hover { color: var(--text-primary); }
+.list { list-style: none; margin: 0; padding: 0 8px 8px; }
+.problem {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 10px;
+  width: 100%;
+  padding: 7px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.problem:hover { background: var(--accent-dim); }
+.where { font-weight: 600; color: var(--danger-color); white-space: nowrap; }
+.warning .where { color: var(--warning-color); }
+.raw {
+  display: block;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.tool {
+  flex-shrink: 0;
+  max-height: 46%;
+  overflow: auto;
+  padding: 10px 14px 14px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.toolHead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.toolHead strong { font-size: 14px; margin-right: 4px; }
+.toolHead > .plain:last-child { margin-left: auto; }
+.field, .cell {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  padding: 5px 9px;
+  min-width: 0;
+}
+.field { width: 200px; max-width: 100%; }
+.group { margin: 8px 0 4px; color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.symbols { display: grid; grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); gap: 4px; }
+.symbol {
+  height: 36px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: "Cambria Math", "STIX Two Math", "Times New Roman", serif;
+  font-size: 18px;
+  cursor: pointer;
+}
+.symbol:hover { border-color: var(--accent-color); background: var(--accent-dim); }
+.grid { display: grid; gap: 4px; margin-bottom: 10px; overflow-x: auto; }
+.cell { padding: 6px 8px; min-width: 84px; }
+.head { font-weight: 600; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.note { color: var(--text-secondary); font-size: 12px; margin: 0 0 8px; }
+
+@media (max-width: 640px) {
+  .problem { grid-template-columns: 58px minmax(0, 1fr); }
+  .symbol { height: 42px; }
+  .symbols { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); }
+}
+
+/* Keys above the phone keyboard */
+.keys {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  border-top: 1px solid var(--border-color, #283731);
+  background: var(--bg-sidebar, #131d19);
+}
+.keyScroll {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 5px;
+  padding: 5px 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.keyScroll::-webkit-scrollbar { display: none; }
+.key {
+  flex: 0 0 auto;
+  min-width: 38px;
+  height: 38px;
+  padding: 0 8px;
+  border: 1px solid var(--border-color, #283731);
+  border-radius: 8px;
+  background: var(--bg-surface, #1a2622);
+  color: var(--text-primary, #e4ede8);
+  font-family: var(--font-mono);
+  font-size: 17px;
+  touch-action: manipulation;
+}
+.key:active { background: var(--accent-dim, rgba(95, 211, 168, 0.2)); }
+.keyWide { padding: 0 12px; font-family: var(--font-body); font-size: 14px; }
+.keyDone {
+  flex-shrink: 0;
+  height: 48px;
+  padding: 0 14px;
+  border: 0;
+  border-left: 1px solid var(--border-color, #283731);
+  background: transparent;
+  color: var(--accent-color, #5fd3a8);
+  font-size: 15px;
+  font-weight: 600;
+}

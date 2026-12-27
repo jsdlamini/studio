@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 
 export const runtime = "edge";
-export const alt = "WiserFiles Research Studio";
+export const alt = "Studio";
 export const size = {
   width: 1200,
   height: 630,
@@ -16,7 +16,7 @@ export default function Image() {
           display: "flex",
           width: "100%",
           height: "100%",
-          background: "linear-gradient(135deg, #082f49 0%, #0f172a 40%, #115e59 100%)",
+          background: "#0b3d30",
           color: "#f8fafc",
           padding: "64px",
           fontFamily: "sans-serif",
@@ -26,9 +26,9 @@ export default function Image() {
       >
         <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-            <div style={{ fontSize: "28px", opacity: 0.9 }}>WiserFiles</div>
+            <div style={{ fontSize: "28px", opacity: 0.9 }}>Studio</div>
             <div style={{ fontSize: "66px", fontWeight: 800, lineHeight: 1.05, maxWidth: "760px" }}>
-              Research Studio for LaTeX, Python & C++
+              Write LaTeX, Python and C++
             </div>
             <div style={{ fontSize: "28px", opacity: 0.92, maxWidth: "840px" }}>
               Write, compile, and collaborate with a live PDF beside your code.

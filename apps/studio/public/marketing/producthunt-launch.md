@@ -5,7 +5,7 @@ A LaTeX/Python/C++ research studio with a live PDF beside your code, AI peer rev
 
 ## Description
 
-WiserFiles Research Studio is a privacy-first research editor for students and researchers.
+Studio is a privacy-first research editor for students and researchers.
 
 **Research Studio (for students & researchers):**
 - A real code editor (CodeMirror 6) for LaTeX, Python, and C++ — with a live PDF beside your source
@@ -25,7 +25,7 @@ The Research Studio combines writing, code, and AI in one reproducible-research 
 
 ## First comment
 
-Thanks for checking out WiserFiles Research Studio! I built the LaTeX editor for my own thesis and it grew from there. AI features have a fair daily quota (higher for registered users). Happy to answer questions!
+Thanks for checking out Studio! I built the LaTeX editor for my own thesis and it grew from there. AI features have a fair daily quota (higher for registered users). Happy to answer questions!
 
 ## Maker's note
 

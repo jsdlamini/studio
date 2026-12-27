@@ -13,7 +13,7 @@ vi.mock("@clerk/nextjs/server", () => ({
   clerkClient: clerkClientMock,
 }));
 
-import { isLecturerOrAdmin, LECTURER_EMAIL_DOMAINS_DEFAULT } from "./user-roles";
+import { isCourseTeacher, isLecturerOrAdmin, LECTURER_EMAIL_DOMAINS_DEFAULT } from "./user-roles";
 
 function verifiedUser(email: string) {
   clerkClientMock.mockResolvedValue({
@@ -55,5 +55,24 @@ describe("isLecturerOrAdmin", () => {
     dbQueryMock.mockResolvedValueOnce({ rows: [{ role: "admin" }] });
 
     await expect(isLecturerOrAdmin("admin1")).resolves.toBe(true);
+  });
+
+  it.each(["thandi@student.uneswa.ac.sz", "someone@notuneswa.ac.sz"])("does not treat %s as a lecturer", async (email) => {
+    verifiedUser(email);
+    dbQueryMock.mockResolvedValueOnce({ rows: [{ role: "user" }] }).mockResolvedValueOnce({ rows: [] });
+
+    await expect(isLecturerOrAdmin("u1")).resolves.toBe(false);
+  });
+});
+
+describe("isCourseTeacher", () => {
+  it("does not give a lecturer access to a colleague's course", async () => {
+    verifiedUser("colleague@uneswa.ac.sz");
+    dbQueryMock
+      .mockResolvedValueOnce({ rows: [{ role: "user" }] })
+      .mockResolvedValueOnce({ rows: [{ owner_id: "somebody-else" }] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    await expect(isCourseTeacher("u1", 7)).resolves.toBe(false);
   });
 });

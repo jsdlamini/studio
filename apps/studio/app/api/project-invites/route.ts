@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { db, ensureMigrated } from "@/lib/db";
+import { allows, getProjectAccess } from "@/lib/project-access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -8,13 +9,17 @@ function jsonError(msg: string, status: number) {
   return Response.json({ error: msg }, { status });
 }
 
+function escapeHtml(value: string) {
+  return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
 async function sendInviteEmail(to: string, projectName: string, accessLevel: string, inviterName: string, shareId: string) {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
     return { ok: false, detail: "RESEND_API_KEY is not configured." };
   }
 
-  const fromEmail = process.env.RESEND_FROM_EMAIL || "WiserFiles <invites@idealsoftwaresolutions.com>";
+  const fromEmail = process.env.RESEND_FROM_EMAIL || "Studio <invites@spanway.si>";
   const appUrl = process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL || "https://studio.spanway.si";
   const accessLabel = accessLevel === "admin" ? "Admin (full access)" : accessLevel === "write" ? "Write (can edit)" : "Read-only";
   const projectUrl = shareId
@@ -35,12 +40,12 @@ async function sendInviteEmail(to: string, projectName: string, accessLevel: str
         html: `
           <div style="font-family: Inter, -apple-system, sans-serif; color: #0f172a; line-height: 1.6">
             <h2 style="margin: 0 0 12px">You've been invited to collaborate</h2>
-            <p><strong>${inviterName}</strong> invited you to <strong>${projectName}</strong> with <strong>${accessLabel}</strong> access.</p>
+            <p><strong>${escapeHtml(inviterName)}</strong> invited you to <strong>${escapeHtml(projectName)}</strong> with <strong>${accessLabel}</strong> access.</p>
             <p>Click below to open the project:</p>
             <p style="margin: 20px 0">
-              <a href="${projectUrl}" style="background:#4ade80;color:#0f172a;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:600">Open ${projectName}</a>
+              <a href="${projectUrl}" style="background:#4ade80;color:#0f172a;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:600">Open ${escapeHtml(projectName)}</a>
             </p>
-            <p style="color:#64748b;font-size:13px">Sign in with <strong>${to}</strong> to access the shared project.</p>
+            <p style="color:#64748b;font-size:13px">Sign in with <strong>${escapeHtml(to)}</strong> to access the shared project.</p>
           </div>
         `,
       }),
@@ -63,6 +68,7 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const projectId = url.searchParams.get("projectId");
   if (!projectId) return jsonError("Missing projectId", 400);
+  if (!allows(await getProjectAccess(userId, projectId), "write")) return jsonError("You can't manage sharing for this project.", 403);
 
   await ensureMigrated();
   const result = await db.query(
@@ -83,6 +89,7 @@ export async function POST(request: Request) {
 
   if (!projectId || !email || !accessLevel) return jsonError("Missing fields", 400);
   if (!["read", "write", "admin"].includes(accessLevel)) return jsonError("Invalid access level", 400);
+  if (!allows(await getProjectAccess(userId, projectId), "admin")) return jsonError("Only the project owner or an admin can invite people.", 403);
 
   await ensureMigrated();
   const result = await db.query(

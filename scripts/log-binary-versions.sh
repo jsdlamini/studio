@@ -3,7 +3,7 @@
 # version drift is visible in `docker logs` rather than silently changing OCR /
 # compression / conversion output. Logs; does not fail startup on drift.
 
-echo "=== WiserFiles pinned binary versions ==="
+echo "=== Studio pinned binary versions ==="
 
 ocrmypdf_v="$(ocrmypdf --version 2>/dev/null | head -n 1)"
 echo "ocrmypdf:    ${ocrmypdf_v:-MISSING}"

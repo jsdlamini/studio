@@ -1,17 +1,11 @@
-import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { promisify } from "node:util";
 import { auth } from "@clerk/nextjs/server";
-import { sandboxedEnv } from "@/lib/exec-sandbox";
-
-const execFileAsync = promisify(execFile);
+import { callSandbox } from "@/lib/sandbox-client";
+import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const TIMEOUT_MS = 30_000;
+const checkRateLimit = createRateLimiter(60_000, 15);
 
 function jsonError(msg: string, status: number) {
   return Response.json({ error: msg }, { status });
@@ -21,12 +15,11 @@ export async function POST(request: Request) {
   const { userId } = await auth();
   if (!userId) return jsonError("Sign in required.", 401);
 
+  if (!checkRateLimit(`run-figure:${userId}`)) return jsonError("Too many figures. Wait a minute and try again.", 429);
+
   const body = await request.json().catch(() => null) as { code?: string } | null;
   const code = typeof body?.code === "string" ? body.code : "";
   if (!code.trim()) return jsonError("Provide Python code.", 400);
-
-  const tempDir = await mkdtemp(join(tmpdir(), "wiserfiles-fig-"));
-  const scriptPath = join(tempDir, "script.py");
 
   // Wrap the user's code so matplotlib renders headless and we capture every figure.
   const wrapper = `import matplotlib
@@ -47,28 +40,12 @@ else:
         fig.savefig(f"figure_{i}.png", dpi=150, bbox_inches="tight")
 `;
 
-  await writeFile(scriptPath, wrapper, "utf8");
-
-  try {
-    await execFileAsync("python3", [scriptPath], {
-      cwd: tempDir,
-      timeout: TIMEOUT_MS,
-      maxBuffer: 16 * 1024 * 1024,
-      env: sandboxedEnv(tempDir, { MPLBACKEND: "Agg" }),
-    });
-
-    const pngBytes = await readFile(join(tempDir, "figure_0.png"));
-    return new Response(pngBytes, {
-      status: 200,
-      headers: {
-        "Content-Type": "image/png",
-        "Cache-Control": "no-store",
-      },
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Figure generation failed.";
-    return jsonError(`Figure generation failed: ${message}`, 502);
-  } finally {
-    await rm(tempDir, { recursive: true, force: true }).catch(() => { /* best-effort cleanup */ });
+  const data = await callSandbox<{ png?: string }>("/figure", { code: wrapper });
+  if (!("png" in data) || !data.png) {
+    return jsonError(`Figure generation failed: ${data.error || "no image was produced"}`, 502);
   }
+  return new Response(new Uint8Array(Buffer.from(data.png, "base64")), {
+    status: 200,
+    headers: { "Content-Type": "image/png", "Cache-Control": "no-store" },
+  });
 }

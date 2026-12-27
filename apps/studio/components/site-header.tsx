@@ -25,23 +25,25 @@ export default function SiteHeader({ userId }: { userId: string | null }) {
     return () => { cancelled = true; };
   }, [userId]);
 
-  if (pathname === "/" || pathname.startsWith("/research-studio")) return null;
+  if (pathname === "/" || pathname.startsWith("/research-studio") || /^\/course\/\d+\/assignment\//.test(pathname)) return null;
 
   return (
     <header className="sticky top-0 z-50 border-b border-[var(--border)] bg-[var(--surface)]">
-      <div className="mx-auto flex h-16 w-full max-w-[1440px] items-center justify-between gap-4 px-4 md:px-8">
+      <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-4 px-6 md:px-10">
         <div className="flex min-w-0 items-center gap-4 md:gap-8">
-          <Link href="/research-studio" className="flex shrink-0 items-center gap-2.5">
-            <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--accent-600)] text-sm font-bold text-white ring-1 ring-black/5">
-              WF
-            </span>
+          <Link href="/?view=projects" className="flex shrink-0 items-center gap-2.5">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/icon.svg" alt="" width={36} height={36} className="h-9 w-9" />
             <span className="font-display text-lg font-semibold tracking-tight text-[var(--headline)]">
-              WiserFiles
+              Studio
             </span>
           </Link>
 
           <nav className="hidden items-center gap-1 md:flex" aria-label="Primary">
-            <Link href="/research-studio" className="nav-link">Research Studio</Link>
+            <Link href="/?view=learn" className="nav-link">Learn</Link>
+            <Link href="/?view=projects#courses" className="nav-link">Courses</Link>
+            <Link href="/?view=projects#projects" className="nav-link">Projects</Link>
+            <Link href="/history" className="nav-link">History</Link>
           </nav>
         </div>
 
@@ -50,16 +52,8 @@ export default function SiteHeader({ userId }: { userId: string | null }) {
           {isAdmin ? (
             <Link
               href="/dashboard"
-              className="hidden items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-white sm:inline-flex md:px-4 md:py-2 md:text-sm"
-              style={{
-                backgroundImage: "linear-gradient(135deg, #6366f1, #a855f7)",
-                boxShadow: "0 8px 20px -8px rgba(139, 92, 246, 0.85)",
-              }}
+              className="nav-link hidden sm:inline-flex"
             >
-              <svg viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M3 3v14h14" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M7 13l3-4 2 2 4-6" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
               Dashboard
             </Link>
           ) : null}

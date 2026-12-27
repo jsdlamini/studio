@@ -1,9 +1,11 @@
-import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
+import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 
 export type EditorLanguage = "latex" | "python" | "cpp";
 
 export type EditorCompletionContext = {
   bibKeys: string[];
+  /** Author, year and title for each key, so references can be found by any of them. */
+  bibDetails?: Record<string, string>;
   labels: string[];
   figures: string[];
 };
@@ -26,7 +28,8 @@ export function latexCompletionSource(
   );
   if (!m) return null;
   const command = m[1];
-  const partial = m[2];
+  // In \cite{one,two} only the part after the last comma is being typed.
+  const partial = m[2].slice(m[2].lastIndexOf(",") + 1).trimStart();
   let list: string[] = [];
   if (command === "ref" || command === "eqref") list = data?.labels ?? [];
   else if (command === "includegraphics") list = data?.figures ?? [];
@@ -36,25 +39,16 @@ export function latexCompletionSource(
   if (!list.length) return null;
   return {
     from: pos - partial.length,
-    options: list.map((label) => ({ label, type: "text" })),
+    options: list.flatMap((label): Completion[] => {
+      const about = list === data?.bibKeys ? data?.bibDetails?.[label] : undefined;
+      if (!about) return [{ label, type: "text" }];
+      const words = about.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2 && !label.toLowerCase().includes(w.toLowerCase()));
+      return [
+        { label, type: "text", detail: about.slice(0, 70) },
+        // The same reference again under each word of its author and title.
+        ...[...new Set(words)].slice(0, 14).map((w) => ({ label: w, displayLabel: label, apply: label, detail: about.slice(0, 70), type: "text", boost: -20 })),
+      ];
+    }),
     validFor: /^[^\s{},]*$/,
   };
-}
-
-export type LatexCompletionOverride = (
-  context: CompletionContext
-) => CompletionResult | null;
-
-/**
- * Returns the LaTeX completion override only when the active editor language
- * is LaTeX. For Python/C++ it returns null so the editor installs the base
- * `autocompletion()` (which surfaces each language's own keyword completions)
- * and never the LaTeX one.
- */
-export function latexAutocompleteOverride(
-  language: EditorLanguage,
-  getData: () => EditorCompletionContext | undefined
-): LatexCompletionOverride | null {
-  if (language !== "latex") return null;
-  return (context) => latexCompletionSource(context, getData());
 }

@@ -1,26 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import Link from "next/link";
-import { useAuth } from "@clerk/nextjs";
-import { Button, buttonVariants } from "@wiserfiles/ui/button";
-import { Badge } from "@wiserfiles/ui/badge";
-import {
-  PlusIcon,
-  LogInIcon,
-  ExternalLinkIcon,
-  PencilIcon,
-  Trash2Icon,
-  UsersIcon,
-  CheckIcon,
-} from "lucide-react";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@wiserfiles/ui/card";
+import { SignInButton, useAuth } from "@clerk/nextjs";
+import { Button } from "@wiserfiles/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -31,10 +14,15 @@ import {
 } from "@wiserfiles/ui/dialog";
 import { Input } from "@wiserfiles/ui/input";
 import { Label } from "@wiserfiles/ui/label";
-import { cn } from "@wiserfiles/shared/utils";
+import { normalizeJoinCode } from "@/lib/class-list";
 import { showToast } from "@wiserfiles/ui/toast";
+import type { JoinPolicy } from "@/lib/class-list";
+import { JOIN_POLICIES } from "@/components/course-invite";
+import type { DueWork } from "@/components/studio-home";
+import { formatDue } from "@/lib/due";
+import styles from "./studio-home.module.css";
 
-type Course = {
+export type Course = {
   id: number;
   code: string;
   title: string;
@@ -42,49 +30,62 @@ type Course = {
   owner_id: string;
   cohort_id: number | null;
   member_count: number;
+  waiting_count: number;
+  group_waiting: number;
   my_role: string | null;
   is_owner: boolean;
   is_teacher: boolean;
   join_code: string | null;
 };
 
-// Course thumbnail palette — derived from the clean "Online Courses Platform"
-// aesthetic: a vivid blue primary plus complementary 500-level accents that stay
-// legible as a card thumbnail strip in both light and dark themes.
-// Reference: https://dribbble.com/shots/15122028-Online-Courses-Platform
-const COURSE_BAND_COLORS = [
-  "#2050f8",
-  "#7c3aed",
-  "#0d9488",
-  "#d97706",
-  "#e11d48",
-  "#0891b2",
-  "#4f46e5",
-  "#ca8a04",
+// Dark enough for white text. A course keeps its colour and pattern everywhere.
+const BANDS = ["#0b6e52", "#1f5872", "#5b3b73", "#14666b", "#3f4c86", "#2f5d43", "#75375a", "#44546a"];
+const PATTERNS = [
+  "M0 12L12 0L24 12L12 24ZM6 12L12 6L18 12L12 18Z",
+  "M0 18L12 6L24 18M0 24L12 12L24 24M0 12L12 0L24 12",
+  "M0 0L12 12L0 24M12 0L24 12L12 24",
+  "M0 6H12V18H24M0 18H6M18 6H24M12 0V6M12 18V24",
 ];
 
-function courseBandColor(course: Course): string {
-  const source = `${course.code}-${course.id}`;
-  let hash = 0;
-  for (let i = 0; i < source.length; i += 1) {
-    hash = (hash * 31 + source.charCodeAt(i)) >>> 0;
-  }
-  return COURSE_BAND_COLORS[hash % COURSE_BAND_COLORS.length];
+/** The course's colour, and a quiet line pattern. */
+export function courseLook(course: { id: number }) {
+  return { band: BANDS[course.id % BANDS.length], pattern: PATTERNS[Math.floor(course.id / BANDS.length + course.id) % PATTERNS.length] };
 }
 
-export default function CoursePanel() {
+export function CoursePattern({ course }: { course: { id: number } }) {
+  const id = `pattern-${course.id}`;
+  return (
+    <svg aria-hidden="true">
+      <pattern id={id} width="24" height="24" patternUnits="userSpaceOnUse">
+        <path d={courseLook(course).pattern} fill="none" stroke="#fff" strokeOpacity="0.2" strokeWidth="2" />
+      </pattern>
+      <rect width="100%" height="100%" fill={`url(#${id})`} />
+    </svg>
+  );
+}
+
+const FIRST_SHOWN = 8;
+
+export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; onCourses?: (courses: Course[]) => void }) {
   const { isLoaded, isSignedIn } = useAuth();
   const [courses, setCourses] = useState<Course[] | null>(null);
   const [canCreate, setCanCreate] = useState(false);
   const [error, setError] = useState("");
+  const [showAll, setShowAll] = useState(false);
+  const [menuFor, setMenuFor] = useState<number | null>(null);
+  const tellParent = useRef(onCourses);
+  useEffect(() => { tellParent.current = onCourses; });
 
   const [createOpen, setCreateOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
-  const [joinChoiceOpen, setJoinChoiceOpen] = useState(false);
+  const [pending, setPending] = useState<{ id: number; code: string; title: string; status: string; reason: string; join_code: string | null }[]>([]);
 
   const [formCode, setFormCode] = useState("");
   const [formTitle, setFormTitle] = useState("");
   const [formInstitution, setFormInstitution] = useState("");
+  const [formPolicy, setFormPolicy] = useState<JoinPolicy>("open");
+  const [formGroups, setFormGroups] = useState("");
+  const [formGroupSize, setFormGroupSize] = useState("50");
   const [formError, setFormError] = useState("");
   const [formBusy, setFormBusy] = useState(false);
 
@@ -104,8 +105,11 @@ export default function CoursePanel() {
       const cRes = await fetch("/api/courses", { cache: "no-store" });
       if (cRes.ok) {
         const json = await cRes.json();
-        setCourses(Array.isArray(json.courses) ? json.courses : []);
+        const list: Course[] = Array.isArray(json.courses) ? json.courses : [];
+        setCourses(list);
+        tellParent.current?.(list);
         setCanCreate(Boolean(json.canCreate));
+        setPending(Array.isArray(json.requests) ? json.requests : []);
         setError("");
       } else {
         setError("Could not load your courses.");
@@ -136,19 +140,23 @@ export default function CoursePanel() {
       const res = await fetch("/api/courses", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "create", code, title, institution: formInstitution.trim() }),
+        body: JSON.stringify({
+          action: "create",
+          code,
+          title,
+          institution: formInstitution.trim(),
+          policy: formPolicy,
+          groupCount: Number(formGroups) || 0,
+          groupSize: Number(formGroupSize) || 50,
+        }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
         setFormError(json?.error || "Could not create the course.");
         return;
       }
-      setCreateOpen(false);
-      setFormCode("");
-      setFormTitle("");
-      setFormInstitution("");
-      showToast("Course created", "success");
-      await load();
+      // Straight to the QR code and link, the next thing a lecturer needs.
+      window.location.assign(`/course/${json.course.id}?invite=1`);
     } catch {
       setFormError("Could not create the course.");
     } finally {
@@ -157,9 +165,9 @@ export default function CoursePanel() {
   }
 
   async function joinCourse() {
-    const code = joinCodeInput.trim().toUpperCase();
+    const code = normalizeJoinCode(joinCodeInput);
     if (!code) {
-      setJoinError("Enter a join code.");
+      setJoinError("Enter the code or paste the link.");
       return;
     }
     setJoinBusy(true);
@@ -172,7 +180,23 @@ export default function CoursePanel() {
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
+        if (json?.needsStudentId) {
+          // The join page asks for the student number.
+          window.location.assign(`/join?code=${encodeURIComponent(code)}`);
+          return;
+        }
         setJoinError(json?.error || "Could not join this course.");
+        return;
+      }
+      if (json?.pending) {
+        setJoinOpen(false);
+        setJoinCodeInput("");
+        showToast("Request sent. Your lecturer will let you in.", "success");
+        await load();
+        return;
+      }
+      if (json?.courseId) {
+        window.location.assign(`/course/${json.courseId}`);
         return;
       }
       setJoinOpen(false);
@@ -256,174 +280,107 @@ export default function CoursePanel() {
     }
   }
 
-  if (!isLoaded) {
-    return (
-      <Card className="p-4">
-        <p className="text-sm text-muted-foreground">Loading courses…</p>
-      </Card>
-    );
-  }
+  useEffect(() => {
+    if (menuFor === null) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !(e.target as Element).closest?.("[data-course-menu]")) setMenuFor(null);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", close); };
+  }, [menuFor]);
 
-  const headerActions = (
-    <div className="flex flex-wrap items-center gap-2">
-      {canCreate ? (
-        <Button onClick={() => { setFormError(""); setCreateOpen(true); }}>
-          <PlusIcon aria-hidden="true" />
-          Create course
-        </Button>
-      ) : null}
-      <Button variant="outline" onClick={() => { setJoinError(""); setJoinChoiceOpen(true); }}>
-        <LogInIcon aria-hidden="true" />
-        Join a course
-      </Button>
-    </div>
-  );
+  const shown = showAll ? courses ?? [] : (courses ?? []).slice(0, FIRST_SHOWN);
+  const small = `${styles.secondary} ${styles.small}`;
 
   return (
-    <Card className="overflow-hidden">
-      <CardHeader className="flex-row items-center justify-between gap-3 border-b border-input px-4 py-3">
-        <div>
-          <CardTitle>My Courses</CardTitle>
-          <CardDescription className="mt-1 text-xs">
-            {courses === null ? "" : `${courses.length} course${courses.length === 1 ? "" : "s"}${canCreate ? " · teaching" : ""}`}
-          </CardDescription>
-        </div>
-        {isSignedIn ? headerActions : null}
-      </CardHeader>
-
-      <CardContent className="p-3">
-        {!isSignedIn ? (
-          <p className="px-1 py-2 text-xs text-muted-foreground">Sign in to see your courses.</p>
-        ) : error ? (
-          <p className="px-1 py-2 text-xs font-semibold text-destructive">{error}</p>
-        ) : courses === null ? (
-          <p className="px-1 py-2 text-xs text-muted-foreground">Loading courses…</p>
-        ) : courses && courses.length === 0 ? (
-          <div className="flex flex-col items-center px-3 py-5 text-center">
-            <p className="text-sm font-semibold">No courses yet</p>
-            <p className="mt-1 mb-3 text-xs text-muted-foreground">
-              {canCreate ? "Create a course and share its join link, or join one with a code." : "Join a course with the link or code your teacher shared."}
-            </p>
-            {headerActions}
+    <section id="courses" className={styles.section}>
+      <div className={styles.head}>
+        <h2>Your courses</h2>
+        {isSignedIn ? (
+          <div className={styles.actions}>
+            <button type="button" className={small} onClick={() => { setJoinError(""); setJoinOpen(true); }}>Join a course</button>
+            {canCreate ? <button type="button" className={small} onClick={() => { setFormError(""); setCreateOpen(true); }}>Create course</button> : null}
           </div>
-        ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3">
-            {(courses || []).map((course) => {
-              const band = courseBandColor(course);
+        ) : null}
+      </div>
+
+      {pending.map((c) => (
+        <p key={c.id} role="status" className={styles.note}>
+          {c.status === "pending" ? (
+            <>You asked to join {c.code} {c.title}. It appears here when your lecturer accepts you.</>
+          ) : (
+            <>
+              Your request to join {c.code} {c.title} was not accepted.
+              {c.reason ? <strong>{c.reason}</strong> : null}{" "}
+              {c.join_code ? <Link href={`/join?code=${c.join_code}`} className="font-medium text-primary underline">Ask again</Link> : null}
+            </>
+          )}
+        </p>
+      ))}
+
+      {!isLoaded ? (
+        <p className={styles.soft}>Loading your courses…</p>
+      ) : !isSignedIn ? (
+        <div className={styles.empty}>
+          <p>Does your lecturer use Studio? Sign in, then open the link or enter the code they gave you.</p>
+          <SignInButton mode="modal"><button type="button" className={small}>Sign in</button></SignInButton>
+        </div>
+      ) : error ? (
+        <div className={styles.empty}><p role="alert">{error}</p><button type="button" className={small} onClick={() => void load()}>Try again</button></div>
+      ) : courses === null ? (
+        <p className={styles.soft}>Loading your courses…</p>
+      ) : courses.length === 0 ? (
+        <div className={styles.empty}>
+          <p>{canCreate ? "You have no courses yet. Create one to get a link and QR code for your students." : "You are not in a course yet. Join with the link or code from your lecturer."}</p>
+        </div>
+      ) : (
+        <>
+          <ul className={styles.courses}>
+            {shown.map((course) => {
+              const next = due.find((d) => d.courseId === course.id);
               return (
-                <Card key={course.id} className="group justify-between gap-0 overflow-hidden transition-all hover:-translate-y-0.5 hover:shadow-md">
-                  <div
-                    aria-hidden="true"
-                    className="relative h-16 w-full shrink-0 overflow-hidden"
-                    style={{
-                      background: `linear-gradient(120deg, ${band} 0%, color-mix(in srgb, ${band} 55%, #0f172a) 100%)`,
-                    }}
-                  >
-                    <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-4xl font-bold tracking-tight text-white/15">
-                      {course.code.charAt(0).toUpperCase()}
-                    </span>
-                    <span className="absolute bottom-2 left-3 text-[0.65rem] font-bold tracking-[0.18em] text-white/90 uppercase">
-                      {course.code}
-                    </span>
-                  </div>
-                  <CardHeader className="pb-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <CardTitle className="truncate leading-snug">{course.title}</CardTitle>
-                        {course.institution ? (
-                          <CardDescription className="mt-1 truncate text-xs">
-                            {course.institution}
-                          </CardDescription>
-                        ) : null}
-                      </div>
-                      <Badge variant={course.is_teacher ? "secondary" : "outline"} className="shrink-0">
-                        {course.is_teacher ? "Teaching" : "Enrolled"}
-                      </Badge>
-                    </div>
-                  </CardHeader>
-
-                  <CardContent className="flex flex-1 flex-col gap-4 pt-0">
-                    <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <UsersIcon className="size-3.5" aria-hidden="true" />
-                      <span>
-                        {course.member_count} member{course.member_count === 1 ? "" : "s"}
-                        {course.my_role === "lecturer" ? " · lecturer" : course.my_role === "assistant" ? " · assistant" : ""}
-                      </span>
+                <li key={course.id} className={styles.course} style={{ "--band": courseLook(course).band } as CSSProperties}>
+                  <div className={styles.band}><CoursePattern course={course} /><span className={styles.code}>{course.code}</span></div>
+                  <div className={styles.about}>
+                    <h3><Link href={`/course/${course.id}`}>{course.title}</Link></h3>
+                    <p>
+                      {course.institution ? `${course.institution}, ` : ""}{course.member_count} member{course.member_count === 1 ? "" : "s"}
+                      {course.is_teacher ? ". You teach this course." : ""}
                     </p>
-
-                    <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-input pt-3">
-                      <Link
-                        href={`/course/${course.id}`}
-                        className={cn(buttonVariants({ variant: "default", size: "sm" }))}
-                      >
-                        <ExternalLinkIcon aria-hidden="true" />
-                        Open course
-                      </Link>
-                      {course.is_teacher ? (
-                        <>
-                          <Button variant="ghost" size="sm" onClick={() => openEdit(course)}>
-                            <PencilIcon aria-hidden="true" />
-                            Edit
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="text-destructive hover:bg-destructive/10"
-                            onClick={() => deleteCourse(course)}
-                          >
-                            <Trash2Icon aria-hidden="true" />
-                            Delete
-                          </Button>
-                        </>
+                    {course.waiting_count ? <p className={styles.next}>{course.waiting_count} waiting to join</p> : null}
+                    {course.group_waiting ? <p className={styles.next}>{course.group_waiting} waiting for a group</p> : null}
+                    {next ? <p className={styles.next}>{next.title}{next.dueAt ? `, ${next.state === "late" ? "was due" : "due"} ${formatDue(next.dueAt)}` : ""}</p> : null}
+                  </div>
+                  {course.is_teacher ? (
+                    <div className={styles.more} data-course-menu>
+                      <button type="button" aria-label={`Options for ${course.code}`} aria-expanded={menuFor === course.id} onClick={() => setMenuFor(menuFor === course.id ? null : course.id)}>
+                        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="currentColor"><circle cx="4" cy="10" r="1.8" /><circle cx="10" cy="10" r="1.8" /><circle cx="16" cy="10" r="1.8" /></svg>
+                      </button>
+                      {menuFor === course.id ? (
+                        <div className={styles.menu}>
+                          <button type="button" onClick={() => { setMenuFor(null); openEdit(course); }}>Edit details</button>
+                          <button type="button" onClick={() => { setMenuFor(null); void deleteCourse(course); }}>Delete course</button>
+                        </div>
                       ) : null}
                     </div>
-                  </CardContent>
-                </Card>
+                  ) : null}
+                </li>
               );
             })}
-          </div>
-        )}
-      </CardContent>
-
-      {/* Join choice dialog */}
-      <Dialog open={joinChoiceOpen} onOpenChange={setJoinChoiceOpen}>
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Join a course</DialogTitle>
-            <DialogDescription>Choose how you want to continue.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <button
-              type="button"
-              className="flex w-full flex-col items-start gap-1 rounded-lg border border-input bg-card p-3 text-left text-sm font-medium transition-colors hover:bg-muted"
-              onClick={() => { setJoinChoiceOpen(false); setJoinError(""); setJoinOpen(true); }}
-            >
-              <span className="text-sm font-semibold">Join as a student</span>
-              <span className="text-xs font-normal text-muted-foreground">Enter a join code from your teacher. You can join multiple courses.</span>
-            </button>
-            {canCreate ? (
-              <button
-                type="button"
-                className="flex w-full flex-col items-start gap-1 rounded-lg border border-input bg-card p-3 text-left text-sm font-medium transition-colors hover:bg-muted"
-                onClick={() => { setJoinChoiceOpen(false); setFormError(""); setCreateOpen(true); }}
-              >
-                <span className="text-sm font-semibold">I am a teacher</span>
-                <span className="text-xs font-normal text-muted-foreground">Create a course and generate its join link to share with students.</span>
-              </button>
-            ) : null}
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setJoinChoiceOpen(false)}>Cancel</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </ul>
+          {courses.length > FIRST_SHOWN ? (
+            <button type="button" className={`${small} ${styles.showAll}`} onClick={() => setShowAll((v) => !v)}>{showAll ? "Show fewer" : `Show all ${courses.length} courses`}</button>
+          ) : null}
+        </>
+      )}
 
       {/* Create course dialog */}
       <Dialog open={createOpen} onOpenChange={(open) => { setCreateOpen(open); if (!open) setFormError(""); }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Create a course</DialogTitle>
-            <DialogDescription>Teachers can create courses and share a join link with students.</DialogDescription>
+            <DialogDescription>Next you get a QR code and a link for your students.</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1.5">
@@ -438,12 +395,30 @@ export default function CoursePanel() {
               <Label htmlFor="course-institution">Institution (optional)</Label>
               <Input id="course-institution" value={formInstitution} onChange={(e) => setFormInstitution(e.target.value)} placeholder="e.g. UNESWA" />
             </div>
+            <fieldset>
+              <legend className="mb-1 text-sm font-medium">Who can join</legend>
+              {JOIN_POLICIES.map(([value, label]) => (
+                <label key={value} className="flex min-h-8 cursor-pointer items-center gap-2 text-sm">
+                  <input type="radio" name="new-course-policy" checked={formPolicy === value} onChange={() => setFormPolicy(value)} />
+                  {label}
+                </label>
+              ))}
+            </fieldset>
+            <div className="flex gap-3">
+              <div className="flex-1 space-y-1.5">
+                <Label htmlFor="course-groups">Practical groups (optional)</Label>
+                <Input id="course-groups" type="number" min={0} max={26} value={formGroups} onChange={(e) => setFormGroups(e.target.value)} placeholder="How many" />
+              </div>
+              <div className="flex-1 space-y-1.5">
+                <Label htmlFor="course-group-size">Students in each</Label>
+                <Input id="course-group-size" type="number" min={1} max={200} value={formGroupSize} onChange={(e) => setFormGroupSize(e.target.value)} disabled={!Number(formGroups)} />
+              </div>
+            </div>
             {formError ? <p className="text-xs font-semibold text-destructive">{formError}</p> : null}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
             <Button onClick={createCourse} disabled={formBusy}>
-              <PlusIcon aria-hidden="true" />
               {formBusy ? "Creating…" : "Create course"}
             </Button>
           </DialogFooter>
@@ -475,7 +450,6 @@ export default function CoursePanel() {
           <DialogFooter>
             <Button variant="outline" onClick={() => { setEditingCourse(null); setEditError(""); }}>Cancel</Button>
             <Button onClick={updateCourse} disabled={editBusy}>
-              <CheckIcon aria-hidden="true" />
               {editBusy ? "Saving…" : "Save changes"}
             </Button>
           </DialogFooter>
@@ -491,20 +465,19 @@ export default function CoursePanel() {
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1.5">
-              <Label htmlFor="join-code">Join code</Label>
-              <Input id="join-code" value={joinCodeInput} onChange={(e) => { setJoinCodeInput(e.target.value); setJoinError(""); }} placeholder="e.g. A1B2C3D4" className="uppercase" autoFocus />
+              <Label htmlFor="join-code">Join code or link</Label>
+              <Input id="join-code" value={joinCodeInput} onChange={(e) => { setJoinCodeInput(e.target.value); setJoinError(""); }} placeholder="e.g. AB3K9X" autoFocus />
             </div>
             {joinError ? <p className="text-xs font-semibold text-destructive">{joinError}</p> : null}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setJoinOpen(false)}>Cancel</Button>
             <Button onClick={joinCourse} disabled={joinBusy}>
-              <CheckIcon aria-hidden="true" />
               {joinBusy ? "Joining…" : "Join course"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </Card>
+    </section>
   );
 }

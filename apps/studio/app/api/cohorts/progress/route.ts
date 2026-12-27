@@ -26,7 +26,7 @@ export async function GET(request: Request) {
   if (!(await isCohortLecturer(userId, cohortId))) return jsonError("Only a lecturer of this cohort can view progress.", 403);
 
   const challenges = await db.query(
-    `SELECT id, slug, language, difficulty, points FROM wiserfiles_challenges ORDER BY CASE language WHEN 'python' THEN 0 ELSE 1 END, difficulty, id`
+    `SELECT id, slug, language, difficulty, points FROM wiserfiles_challenges WHERE course_id IS NULL ORDER BY CASE language WHEN 'python' THEN 0 ELSE 1 END, difficulty, id`
   );
 
   const members = await db.query(

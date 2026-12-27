@@ -21,7 +21,7 @@ async function githubJson(token: string, path: string): Promise<{ ok: boolean; s
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${token}`,
       "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "WiserFiles-Research-Studio",
+      "User-Agent": "Studio",
     },
   });
   return { ok: res.ok, status: res.status, data: await res.json().catch(() => null) };

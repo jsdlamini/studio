@@ -1,29 +1,156 @@
-// Standalone sandbox runner. Executes allowlisted commands and code jobs
-// (Python/C++) with execFile (no shell) in a fresh temp dir, a stripped-down
-// environment, a timeout, and a capped output buffer.
+// Standalone sandbox runner: the only place user-submitted code executes.
 //
-// Runs in its own container with NO app secrets and NO network route to the
-// database or the internet. The web container talks to it over a private
-// network via two endpoints:
-//   POST /run   { command, files }            -> { stdout, stderr, exitCode }
-//   POST /code  { language, files, mainPath } -> { output, error, exitCode }
+// Runs in its own container with no app secrets and no route to the database.
+// The web app reaches it over a private network:
+//   POST /run     { command, files }              one allowlisted command
+//   POST /code    { language, files, mainPath }   run a program
+//   POST /test    { mode, files, testFile... }    unit-test grading
+//   POST /figure  { code }                        matplotlib -> PNG (base64)
+//   POST /latex   { files, engine, rootFile }     LaTeX -> PDF (base64)
+//   POST /latex-install { pkg }                   add a TeX package
+//   POST /term... interactive terminal sessions
+//
+// Isolation: when the runner starts as root (see docker-compose.yml) every job
+// gets its own unprivileged uid and a 0700 working directory, so one student's
+// program cannot read another's files, signal its processes, or read the
+// runner's memory. Started without root it still works, but jobs share a user;
+// it logs a warning because that is only suitable for local development.
 
-import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { chmod, chown, lchown, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { promisify } from "node:util";
 
-const execFileAsync = promisify(execFile);
+// ── Per-job isolation ────────────────────────────────────────────────────
+const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
+const UID_BASE = 20_000;
+const UID_COUNT = 2_000;
+// Persistent LaTeX build dirs use a separate, stable uid range.
+const BUILD_UID_BASE = 40_000;
+const BUILD_UID_COUNT = 20_000;
+const INSTALL_UID = 19_999;
+const usedUids = new Set();
 
-// execFile's `input` option is unreliable (stdin never closes), so run
-// commands that need stdin via spawn and write to stdin manually.
-function execWithStdin(command, args, { stdin = "", timeout = CODE_TIMEOUT_MS, maxBuffer = MAX_OUTPUT, env, cwd } = {}) {
+if (!IS_ROOT) {
+  console.warn("[sandbox] not running as root: jobs share one user. Use this for local development only.");
+}
+
+function acquireUid() {
+  if (!IS_ROOT) return null;
+  for (let i = 0; i < UID_COUNT; i++) {
+    const uid = UID_BASE + ((acquireUid.next = ((acquireUid.next ?? -1) + 1) % UID_COUNT));
+    if (!usedUids.has(uid)) {
+      usedUids.add(uid);
+      return uid;
+    }
+  }
+  throw new Error("The sandbox is full. Try again shortly.");
+}
+
+// Kill everything still running as a job's uid (background processes, forks).
+function killUid(uid) {
+  if (uid == null) return;
+  for (let pass = 0; pass < 3; pass++) {
+    let found = false;
+    for (const name of readdirSync("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      try {
+        const m = /^Uid:\s+(\d+)/m.exec(readFileSync(`/proc/${name}/status`, "utf8"));
+        const state = /^State:\s+(\w)/m.exec(readFileSync(`/proc/${name}/status`, "utf8"));
+        if (m && Number(m[1]) === uid && state?.[1] !== "Z") {
+          found = true;
+          process.kill(Number(name), "SIGKILL");
+        }
+      } catch { /* process already gone */ }
+    }
+    if (!found) return;
+  }
+}
+
+async function chownTree(dir, uid) {
+  if (uid == null) return;
+  await chown(dir, uid, uid);
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) await chownTree(full, uid);
+    // lchown: never follow a link a job may have planted.
+    else await lchown(full, uid, uid);
+  }
+}
+
+async function createJob(prefix) {
+  const uid = acquireUid();
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  await chmod(dir, 0o700);
+  if (uid != null) await chown(dir, uid, uid);
+  return { uid, dir };
+}
+
+async function destroyJob(job) {
+  killUid(job.uid);
+  await rm(job.dir, { recursive: true, force: true }).catch(() => {});
+  if (job.uid != null) usedUids.delete(job.uid);
+}
+
+// Resource limits per job: processes, open files, single-file size, CPU time.
+// (No address-space limit: it breaks numpy and matplotlib; the container's
+// memory limit covers that.)
+let hasPrlimit = true;
+try { execFileSync("prlimit", ["--version"], { stdio: "ignore" }); } catch { hasPrlimit = false; }
+
+function limited(uid, command, args, { cpu = 60, nproc = 64 } = {}) {
+  if (!hasPrlimit || uid == null) return [command, args];
+  return ["prlimit", [`--nproc=${nproc}`, "--nofile=512", "--fsize=104857600", `--cpu=${cpu}`, "--core=0", "--", command, ...args]];
+}
+
+function identity(uid) {
+  return uid == null ? {} : { uid, gid: uid };
+}
+
+// ── Fair queue ───────────────────────────────────────────────────────────
+// A whole class pressing Run at once must wait in line, not exhaust memory.
+function createQueue(limit, maxWaiting) {
+  let active = 0;
+  const waiting = [];
+  return async function run(fn) {
+    if (active >= limit) {
+      if (waiting.length >= maxWaiting) {
+        throw Object.assign(new Error("The code runner is busy. Try again in a few seconds."), { status: 503 });
+      }
+      await new Promise((resolve) => waiting.push(resolve));
+    } else {
+      active += 1;
+    }
+    try {
+      return await fn();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active -= 1;
+    }
+  };
+}
+const codeQueue = createQueue(Number(process.env.SANDBOX_CODE_CONCURRENCY || 4), 200);
+const latexQueue = createQueue(Number(process.env.SANDBOX_LATEX_CONCURRENCY || 2), 40);
+
+// Optional shared secret so code running in the sandbox cannot call the runner.
+const TOKEN = process.env.SANDBOX_TOKEN || "";
+if (!TOKEN) console.warn("[sandbox] SANDBOX_TOKEN is not set: programs in the sandbox can call this service.");
+function authorized(req) {
+  if (!TOKEN) return true;
+  const given = Buffer.from(String(req.headers["x-sandbox-token"] || ""));
+  const want = Buffer.from(TOKEN);
+  return given.length === want.length && timingSafeEqual(given, want);
+}
+
+// Run one process as the job's user, feeding stdin and capping output.
+function execWithStdin(command, args, { stdin = "", timeout = CODE_TIMEOUT_MS, maxBuffer = MAX_OUTPUT, env, cwd, uid = null, cpu, nproc } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { env, cwd, stdio: ["pipe", "pipe", "pipe"] });
+    const [bin, argv] = limited(uid, command, args, { cpu, nproc });
+    const child = spawn(bin, argv, { env, cwd, stdio: ["pipe", "pipe", "pipe"], ...identity(uid) });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -33,7 +160,7 @@ function execWithStdin(command, args, { stdin = "", timeout = CODE_TIMEOUT_MS, m
     };
     child.stdout.on("data", (d) => { stdout += d; cap(); });
     child.stderr.on("data", (d) => { stderr += d; cap(); });
-    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeout);
+    const timer = setTimeout(() => { timedOut = true; killUid(uid); child.kill("SIGKILL"); }, timeout);
     child.on("error", (err) => { clearTimeout(timer); reject(err); });
     child.on("close", (code) => {
       clearTimeout(timer);
@@ -65,7 +192,7 @@ function cleanupTermSession(id) {
   if (s.idleTimer) clearTimeout(s.idleTimer);
   if (s.cleanupTimer) clearTimeout(s.cleanupTimer);
   termSessions.delete(id);
-  if (s.tempDir) rm(s.tempDir, { recursive: true, force: true }).catch(() => {});
+  if (s.job) destroyJob(s.job).catch(() => {});
 }
 
 // (Re)arm the idle watchdog. Every real activity (stdin, file sync) resets it;
@@ -133,7 +260,7 @@ function sanitizeRelPath(path) {
   return parts.length ? parts.join("/") : "main";
 }
 
-async function writeProjectFiles(files, tempDir) {
+async function writeProjectFiles(files, tempDir, uid = null) {
   for (const file of files) {
     if (!file || typeof file.path !== "string" || typeof file.content !== "string") continue;
     const safe = sanitizeRelPath(file.path);
@@ -141,6 +268,49 @@ async function writeProjectFiles(files, tempDir) {
     await mkdir(dirname(full), { recursive: true });
     await writeFile(full, file.content, "utf8");
   }
+  await chownTree(tempDir, uid);
+}
+
+// Re-sync files into a live terminal. The session is still running and could
+// swap in symlinks, so the write happens in a helper process with the
+// session's own identity, never as the runner.
+const SYNC_HELPER = `
+const fs = require("fs"), path = require("path");
+const { files, folders } = JSON.parse(fs.readFileSync(0, "utf8"));
+for (const f of folders) try { fs.mkdirSync(f, { recursive: true }); } catch {}
+for (const f of files) try {
+  fs.mkdirSync(path.dirname(f.path), { recursive: true });
+  fs.writeFileSync(f.path, f.content);
+} catch {}
+`;
+
+async function syncIntoLiveJob(files, folders, job) {
+  const payload = {
+    folders: folders.filter((f) => typeof f === "string").map(sanitizePath).filter(Boolean),
+    files: files
+      .filter((f) => f && typeof f.path === "string" && typeof f.content === "string")
+      .map((f) => ({ path: sanitizeRelPath(f.path), content: f.content })),
+  };
+  await execWithStdin(process.execPath, ["-e", SYNC_HELPER], {
+    stdin: JSON.stringify(payload),
+    uid: job.uid,
+    cwd: job.dir,
+    env: sandboxedEnv(job.dir),
+    timeout: 15_000,
+  });
+}
+
+async function isPlainPath(root, rel) {
+  let current = root;
+  for (const part of rel.split("/")) {
+    current = join(current, part);
+    try {
+      if ((await lstat(current)).isSymbolicLink()) return false;
+    } catch {
+      return true; // does not exist yet
+    }
+  }
+  return true;
 }
 
 function findMainPath(files, mainPath) {
@@ -172,11 +342,13 @@ function sandboxedEnv(tempDir, extra = {}) {
   };
 }
 
-async function runPython(mainPath, tempDir, stdin = "") {
+async function runPython(mainPath, { dir: tempDir, uid }, stdin = "") {
   const scriptPath = join(tempDir, mainPath);
   try {
     const result = await execWithStdin("python3", [scriptPath], {
       stdin,
+      uid,
+      cwd: tempDir,
       timeout: CODE_TIMEOUT_MS,
       env: sandboxedEnv(tempDir, { PYTHONDONTWRITEBYTECODE: "1" }),
     });
@@ -200,21 +372,23 @@ async function runPython(mainPath, tempDir, stdin = "") {
   }
 }
 
-async function runCpp(sourceFiles, tempDir, stdin = "") {
+async function runCpp(sourceFiles, { dir: tempDir, uid }, stdin = "") {
   const binaryPath = join(tempDir, "program");
   try {
-    await execFileAsync("g++", ["-std=c++17", "-O2", "-Wall", "-o", binaryPath, ...sourceFiles.map((f) => join(tempDir, f))], {
+    await execWithStdin("g++", ["-std=c++17", "-O1", "-Wall", "-o", binaryPath, ...sourceFiles.map((f) => join(tempDir, f))], {
+      uid,
+      cwd: tempDir,
       timeout: 30_000,
-      maxBuffer: MAX_OUTPUT,
       env: sandboxedEnv(tempDir),
     });
   } catch (err) {
     return { output: "", error: err.stderr || err.stdout || "Compilation failed.", exitCode: err.code ?? 1 };
   }
-  await chmod(binaryPath, 0o755);
   try {
     const result = await execWithStdin(binaryPath, [], {
       stdin,
+      uid,
+      cwd: tempDir,
       timeout: CODE_TIMEOUT_MS,
       env: sandboxedEnv(tempDir),
     });
@@ -244,11 +418,207 @@ async function readBody(req) {
   }
 }
 
-const server = createServer(async (req, res) => {
+// ── Figures ──────────────────────────────────────────────────────────────
+async function handleFigure(req, res) {
+  const body = await readBody(req);
+  const code = typeof body?.code === "string" ? body.code : "";
+  if (!code.trim()) return json(res, 400, { error: "Provide Python code." });
+  await codeQueue(async () => {
+    const job = await createJob("sandbox-fig-");
+    try {
+      await writeProjectFiles([{ path: "script.py", content: code }], job.dir, job.uid);
+      await execWithStdin("python3", [join(job.dir, "script.py")], {
+        uid: job.uid,
+        cwd: job.dir,
+        timeout: 30_000,
+        env: sandboxedEnv(job.dir, { MPLBACKEND: "Agg", MPLCONFIGDIR: job.dir }),
+      });
+      killUid(job.uid);
+      const png = await readJobFile(job.dir, "figure_0.png");
+      json(res, 200, { png: png.toString("base64") });
+    } catch (err) {
+      json(res, 200, { error: (err.stderr || err.message || "Figure generation failed.").slice(-4000) });
+    } finally {
+      await destroyJob(job);
+    }
+  });
+}
+
+// Read a job's output file without following a symlink out of its directory.
+async function readJobFile(dir, name, max = 100 * 1024 * 1024) {
+  const full = join(dir, name);
+  const info = await lstat(full);
+  if (!info.isFile() || info.size > max) throw new Error(`${name} is not a readable output file.`);
+  return readFile(full);
+}
+
+// ── LaTeX ────────────────────────────────────────────────────────────────
+// buildKey (optional) names a persistent build dir so latexmk can reuse its
+// work. Each key has a stable uid derived from it, so projects stay separate.
+const LATEX_ROOT = process.env.SANDBOX_LATEX_DIR || join(tmpdir(), "sandbox-latex");
+const TEXMF_SHARED = process.env.SANDBOX_TEXMF_DIR || join(tmpdir(), "sandbox-texmf");
+const LATEX_ENGINES = {
+  latexmk: (root) => ["latexmk", ["-pdf", "-synctex=1", "-interaction=nonstopmode", "-file-line-error", root]],
+  tectonic: (root) => ["tectonic", ["--keep-logs", "--outdir", ".", root]],
+};
+const STUB_EXT = /\.(nav|toc|snm|out|vrb)$/i;
+
+// Two different projects must never share a uid, so hash collisions probe on.
+const buildUids = new Map();
+const buildUidOwners = new Map();
+function buildUid(key) {
+  if (!IS_ROOT) return null;
+  if (buildUids.has(key)) return buildUids.get(key);
+  let slot = createHash("sha256").update(key).digest().readUInt32BE(0) % BUILD_UID_COUNT;
+  while (buildUidOwners.has(slot) && buildUidOwners.get(slot) !== key) slot = (slot + 1) % BUILD_UID_COUNT;
+  buildUidOwners.set(slot, key);
+  buildUids.set(key, BUILD_UID_BASE + slot);
+  return BUILD_UID_BASE + slot;
+}
+
+const buildLocks = new Map();
+async function withLock(key, fn) {
+  const previous = buildLocks.get(key) || Promise.resolve();
+  const current = previous.catch(() => {}).then(fn);
+  buildLocks.set(key, current);
+  try {
+    return await current;
+  } finally {
+    if (buildLocks.get(key) === current) buildLocks.delete(key);
+  }
+}
+
+async function handleLatex(req, res) {
+  const body = await readBody(req);
+  const engine = LATEX_ENGINES[body?.engine];
+  const rootFile = sanitizePath(body?.rootFile || "");
+  if (!engine || !rootFile || !/\.tex$/i.test(rootFile) || !Array.isArray(body.files)) {
+    return json(res, 400, { error: "engine, rootFile and files are required." });
+  }
+  const key = /^[a-f0-9]{64}$/.test(body.buildKey || "") ? body.buildKey : null;
+  const work = () => latexQueue(async () => {
+    let job;
+    if (key) {
+      const dir = join(LATEX_ROOT, key);
+      await mkdir(LATEX_ROOT, { recursive: true, mode: 0o711 });
+      if (body.fresh) await rm(dir, { recursive: true, force: true });
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      job = { uid: buildUid(key), dir, keep: true };
+    } else {
+      job = await createJob("sandbox-tex-");
+    }
+    try {
+      killUid(job.uid);
+      for (const file of body.files) {
+        const rel = typeof file?.path === "string" ? sanitizePath(file.path) : null;
+        if (!rel || typeof file.b64 !== "string" || !(await isPlainPath(job.dir, rel))) continue;
+        const full = join(job.dir, rel);
+        const bytes = Buffer.from(file.b64, "base64");
+        const existing = await readFile(full).catch(() => null);
+        // Unchanged files keep their mtime so latexmk can skip work, and an
+        // empty placeholder never replaces a table of contents already built.
+        if (existing && (existing.equals(bytes) || (!bytes.length && STUB_EXT.test(rel)))) continue;
+        await mkdir(dirname(full), { recursive: true });
+        await writeFile(full, bytes);
+      }
+      await chownTree(job.dir, job.uid);
+
+      const base = rootFile.split("/").pop().replace(/\.tex$/i, "");
+      const env = sandboxedEnv(job.dir, {
+        TEXMFHOME: TEXMF_SHARED,
+        TEXMFVAR: join(job.dir, ".texmf-var"),
+        openout_any: "p",
+        max_print_line: "1000",
+      });
+      const options = { uid: job.uid, cwd: job.dir, env, timeout: 300_000, maxBuffer: 4 * 1024 * 1024, cpu: 300, nproc: 128 };
+      let failure = null;
+      try {
+        await execWithStdin(...engine(rootFile), options);
+      } catch (err) {
+        if (err.code === "ENOENT" || err.code === 127 || /failed to execute|No such file or directory/.test(err.stderr || "") && !err.stdout) {
+          return json(res, 200, { missingEngine: true });
+        }
+        failure = err;
+      }
+      // latexmk stops after one pass when an input is missing. One more pass
+      // picks up the table of contents and references just written.
+      if (body.engine === "latexmk") {
+        await execWithStdin("pdflatex", ["-synctex=1", "-interaction=nonstopmode", "-file-line-error", rootFile], options).catch(() => {});
+      }
+      killUid(job.uid);
+      const read = (name) => readJobFile(job.dir, name).then((b) => b.toString("base64")).catch(() => null);
+      json(res, 200, {
+        pdf: await read(`${base}.pdf`),
+        log: await read(`${base}.log`),
+        synctex: await read(`${base}.synctex.gz`),
+        failed: Boolean(failure),
+        stdout: (failure?.stdout || "").slice(-20_000),
+        stderr: (failure?.killed ? "The compile ran out of time.\n" : "") + (failure?.stderr || "").slice(-20_000),
+      });
+    } finally {
+      killUid(job.uid);
+      if (!job.keep) await destroyJob(job);
+    }
+  });
+  await (key ? withLock(key, work) : work());
+}
+
+// Remove LaTeX build dirs nobody has used for a week.
+async function pruneBuilds() {
+  const cutoff = Date.now() - 7 * 86_400_000;
+  for (const name of await readdir(LATEX_ROOT).catch(() => [])) {
+    if (buildLocks.has(name)) continue;
+    const info = await stat(join(LATEX_ROOT, name)).catch(() => null);
+    if (info && info.mtimeMs < cutoff) await rm(join(LATEX_ROOT, name), { recursive: true, force: true }).catch(() => {});
+  }
+}
+setInterval(() => void pruneBuilds(), 6 * 3_600_000).unref();
+
+async function handleLatexInstall(req, res) {
+  const body = await readBody(req);
+  const pkg = String(body?.pkg || "");
+  if (!/^[a-z0-9][a-z0-9_-]{0,60}$/i.test(pkg)) return json(res, 400, { error: "Invalid package name." });
+  await withLock("latex-install", async () => {
+    // Installed packages are written by a dedicated user and only read by jobs.
+    await mkdir(TEXMF_SHARED, { recursive: true, mode: 0o755 });
+    if (IS_ROOT) await chown(TEXMF_SHARED, INSTALL_UID, INSTALL_UID);
+    const uid = IS_ROOT ? INSTALL_UID : null;
+    const env = sandboxedEnv(TEXMF_SHARED, { TEXMFHOME: TEXMF_SHARED });
+    const run = (args, timeout = 240_000) =>
+      execWithStdin("tlmgr", args, { uid, cwd: TEXMF_SHARED, env, timeout, maxBuffer: 1024 * 1024, cpu: 240, nproc: 128 });
+    const failures = [];
+    await run(["init-usertree"], 60_000).catch(() => {});
+    const year = await run(["--version"], 20_000)
+      .then((r) => /TeX Live\s+(\d{4})/i.exec(r.stdout + r.stderr)?.[1])
+      .catch(() => null);
+    const repos = [null, year ? `https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/${year}/tlnet-final` : null];
+    for (const [index, repo] of repos.entries()) {
+      if (index && !repo) continue;
+      try {
+        await run(["--usermode", ...(repo ? ["--repository", repo] : []), "install", pkg]);
+        return json(res, 200, { ok: true });
+      } catch (err) {
+        failures.push(`tlmgr install ${pkg}: ${(err.stderr || err.stdout || err.message).trim().split("\n").slice(-4).join("\n")}`);
+        if (!/older than remote repository/i.test(failures[0])) break;
+      }
+    }
+    json(res, 200, { ok: false, detail: failures.join("\n") });
+  });
+}
+
+async function handle(req, res) {
   if (req.method !== "POST") {
     json(res, 404, { error: "not found" });
     return;
   }
+  if (!authorized(req)) {
+    json(res, 401, { error: "unauthorized" });
+    return;
+  }
+
+  if (req.url === "/figure") return handleFigure(req, res);
+  if (req.url === "/latex") return handleLatex(req, res);
+  if (req.url === "/latex-install") return handleLatexInstall(req, res);
 
   if (req.url === "/run") {
     const body = await readBody(req);
@@ -273,18 +643,21 @@ const server = createServer(async (req, res) => {
       return json(res, 403, { error: `Command "${name}" is not allowed.` });
     }
 
-    const tempDir = await mkdtemp(join(tmpdir(), "sandbox-cmd-"));
+    await codeQueue(async () => {
+    const job = await createJob("sandbox-cmd-");
+    const tempDir = job.dir;
     try {
-      await writeProjectFiles(files, tempDir);
       for (const folder of folders) {
         if (typeof folder === "string") {
           const safe = sanitizePath(folder);
           if (safe) await mkdir(join(tempDir, safe), { recursive: true });
         }
       }
+      await writeProjectFiles(files, tempDir, job.uid);
       try {
         const result = await execWithStdin(name, argv.slice(1), {
           stdin,
+          uid: job.uid,
           cwd: tempDir,
           timeout: TIMEOUT_MS,
           env: sandboxedEnv(tempDir),
@@ -303,8 +676,9 @@ const server = createServer(async (req, res) => {
         });
       }
     } finally {
-      await rm(tempDir, { recursive: true, force: true });
+      await destroyJob(job);
     }
+    });
     return;
   }
 
@@ -320,16 +694,19 @@ const server = createServer(async (req, res) => {
     const files = Array.isArray(body.files) ? body.files : [];
     const folders = Array.isArray(body.folders) ? body.folders : [];
 
-    const tempDir = await mkdtemp(join(tmpdir(), "sandbox-term-"));
-    await writeProjectFiles(files, tempDir);
+    const job = await createJob("sandbox-term-");
+    const tempDir = job.dir;
     for (const folder of folders) {
       if (typeof folder === "string") {
         const safe = sanitizePath(folder);
         if (safe) await mkdir(join(tempDir, safe), { recursive: true });
       }
     }
+    await writeProjectFiles(files, tempDir, job.uid);
 
-    const child = spawn("script", ["-q", "-e", "-c", "bash --noprofile --norc", "/dev/null"], {
+    const [bin, argv] = limited(job.uid, "script", ["-q", "-e", "-c", "bash --noprofile --norc", "/dev/null"], { cpu: 600, nproc: 96 });
+    const child = spawn(bin, argv, {
+      ...identity(job.uid),
       cwd: tempDir,
       env: sandboxedEnv(tempDir, { PS1: "$ ", HOME: tempDir, TERM: "xterm-256color" }),
       stdio: ["pipe", "pipe", "pipe"],
@@ -339,7 +716,7 @@ const server = createServer(async (req, res) => {
     const id = randomBytes(8).toString("hex");
     const session = {
       child,
-      tempDir,
+      job,
       running: true,
       exitCode: null,
       stdout: "",
@@ -391,13 +768,7 @@ const server = createServer(async (req, res) => {
     if (!s) return json(res, 404, { error: "Session not found or expired." });
     const files = Array.isArray(body.files) ? body.files : [];
     const folders = Array.isArray(body.folders) ? body.folders : [];
-    await writeProjectFiles(files, s.tempDir);
-    for (const folder of folders) {
-      if (typeof folder === "string") {
-        const safe = sanitizePath(folder);
-        if (safe) await mkdir(join(s.tempDir, safe), { recursive: true });
-      }
-    }
+    await syncIntoLiveJob(files, folders, s.job);
     armTermIdle(id);
     return json(res, 200, { ok: true });
   }
@@ -444,9 +815,10 @@ const server = createServer(async (req, res) => {
     }
     if (!files.length) return json(res, 400, { error: "Provide at least one source file." });
 
-    const tempDir = await mkdtemp(join(tmpdir(), "sandbox-code-"));
+    await codeQueue(async () => {
+    const job = await createJob("sandbox-code-");
     try {
-      await writeProjectFiles(files, tempDir);
+      await writeProjectFiles(files, job.dir, job.uid);
       const main = findMainPath(files, mainPath);
 
       const sourceText = files.map((f) => f.content || "").join("\n");
@@ -454,13 +826,13 @@ const server = createServer(async (req, res) => {
 
       let result;
       if (language === "python") {
-        result = await runPython(main, tempDir, stdin);
+        result = await runPython(main, job, stdin);
       } else {
         const sourceFiles = files
           .map((f) => sanitizeRelPath(f.path))
           .filter((p) => /\.(cpp|cc|cxx|c)$/i.test(p));
         const sources = sourceFiles.includes(main) ? sourceFiles : [main, ...sourceFiles];
-        result = await runCpp(sources, tempDir, stdin);
+        result = await runCpp(sources, job, stdin);
       }
       // A program that reads stdin but was given none either crashes (Python
       // EOFError, already handled) or fails silently (C++ cin/scanf leaves the
@@ -474,8 +846,9 @@ const server = createServer(async (req, res) => {
       }
       json(res, 200, result);
     } finally {
-      await rm(tempDir, { recursive: true, force: true });
+      await destroyJob(job);
     }
+    });
     return;
   }
 
@@ -495,19 +868,21 @@ const server = createServer(async (req, res) => {
       return json(res, 400, { error: "mode, testFilePath and testFileContent are required." });
     }
 
-    const tempDir = await mkdtemp(join(tmpdir(), "sandbox-test-"));
+    await codeQueue(async () => {
+    const job = await createJob("sandbox-test-");
+    const { dir: tempDir, uid } = job;
     try {
-      await writeProjectFiles(files, tempDir);
       const safeTest = sanitizeRelPath(testFilePath);
-      await writeFile(join(tempDir, safeTest), testFileContent, "utf8");
+      // The hidden test is written last so a submission cannot replace it.
+      await writeProjectFiles([...files, { path: safeTest, content: testFileContent }], tempDir, uid);
 
       let result;
       if (mode === "pytest") {
         try {
-          const r = await execFileAsync("pytest", [safeTest, "-q", "--tb=short"], {
+          const r = await execWithStdin("python3", ["-m", "pytest", safeTest, "-q", "--tb=short", "-p", "no:cacheprovider"], {
+            uid,
             cwd: tempDir,
             timeout: CODE_TIMEOUT_MS,
-            maxBuffer: MAX_OUTPUT,
             env: sandboxedEnv(tempDir, { PYTHONDONTWRITEBYTECODE: "1" }),
           });
           result = { output: truncateOutput(r.stdout || ""), error: r.stderr || "", exitCode: 0 };
@@ -519,19 +894,18 @@ const server = createServer(async (req, res) => {
         // solution) with doctest.h, then run the binary.
         const binaryPath = join(tempDir, "program");
         try {
-          await execFileAsync("g++", ["-std=c++17", "-O2", "-I", "/doctest", "-o", binaryPath, safeTest], {
+          await execWithStdin("g++", ["-std=c++17", "-O1", "-I", "/doctest", "-o", binaryPath, safeTest], {
+            uid,
             cwd: tempDir,
             timeout: 30_000,
-            maxBuffer: MAX_OUTPUT,
             env: sandboxedEnv(tempDir),
           });
         } catch (err) {
           result = { output: "", error: err.stderr || err.stdout || "Compilation failed.", exitCode: err.code ?? 1 };
         }
         if (!result) {
-          await chmod(binaryPath, 0o755);
           try {
-            const r = await execWithStdin(binaryPath, [], { timeout: CODE_TIMEOUT_MS, env: sandboxedEnv(tempDir) });
+            const r = await execWithStdin(binaryPath, [], { uid, cwd: tempDir, timeout: CODE_TIMEOUT_MS, env: sandboxedEnv(tempDir) });
             result = { output: truncateOutput(r.stdout || ""), error: r.stderr || "", exitCode: 0 };
           } catch (err) {
             result = { output: truncateOutput(err.stdout || ""), error: err.stderr || `Tests failed (${err.code ?? 1}).`, exitCode: err.code ?? 1 };
@@ -540,12 +914,20 @@ const server = createServer(async (req, res) => {
       }
       json(res, 200, result);
     } finally {
-      await rm(tempDir, { recursive: true, force: true });
+      await destroyJob(job);
     }
+    });
     return;
   }
 
   json(res, 404, { error: "not found" });
+}
+
+const server = createServer((req, res) => {
+  handle(req, res).catch((err) => {
+    if (!err.status) console.error("[sandbox]", err);
+    if (!res.headersSent) json(res, err.status || 500, { error: err.status ? err.message : "The sandbox hit an unexpected error." });
+  });
 });
 
 server.listen(PORT, "0.0.0.0", () => {

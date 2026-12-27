@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { auth } from "@clerk/nextjs/server";
-import { getUserRole } from "@/lib/user-roles";
-import { getGroupRecord } from "@/lib/groups-store";
+import { getUserRole, isCourseTeacher } from "@/lib/user-roles";
+import { getGroupCourseId, getGroupRecord } from "@/lib/groups-store";
 import { buildMarksSheetTable, getRosterWithMarks, type RosterColumn, type RosterMarkRow } from "@/lib/assess-store";
 import { db } from "@/lib/db";
 
@@ -26,16 +26,18 @@ export async function GET(request: Request) {
   const { userId } = await auth();
   if (!userId) return Response.json({ error: "Sign in required." }, { status: 401 });
 
-  const role = await getUserRole(userId);
-  if (role !== "admin") {
-    return Response.json({ error: "Admin access required to download the roster." }, { status: 403 });
-  }
-
   const url = new URL(request.url);
   const groupId = url.searchParams.get("group") || "";
   const courseIdRaw = url.searchParams.get("courseId");
   const courseId = courseIdRaw ? Number(courseIdRaw) : null;
   const all = groupId === "all";
+
+  if ((await getUserRole(userId)) !== "admin") {
+    const owner = all ? courseId : await getGroupCourseId(groupId);
+    if (!owner || !(await isCourseTeacher(userId, owner))) {
+      return Response.json({ error: "Only this course's lecturer can download the roster." }, { status: 403 });
+    }
+  }
 
   let filename: string;
   let payload: SheetPayload;

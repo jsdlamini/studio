@@ -7,6 +7,7 @@ import { useEffect, useRef, type Ref } from "react";
 import {
   EditorState,
   Compartment,
+  Prec,
   StateEffect,
   StateField,
   type Extension,
@@ -17,21 +18,25 @@ import {
   keymap,
   lineNumbers,
   highlightActiveLine,
+  highlightActiveLineGutter,
+  highlightSpecialChars,
   drawSelection,
+  dropCursor,
+  rectangularSelection,
+  tooltips,
   type DecorationSet,
 } from "@codemirror/view";
-import { closeBrackets, autocompletion } from "@codemirror/autocomplete";
+import { closeBrackets, closeBracketsKeymap, autocompletion } from "@codemirror/autocomplete";
+import { forEachDiagnostic, lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { loadSpellcheckExtension } from "@/lib/spellcheck";
-import {
-  latexAutocompleteOverride,
-  type EditorLanguage,
-  type EditorCompletionContext,
-} from "@/lib/latex-completion";
+import type { EditorLanguage, EditorCompletionContext } from "@/lib/latex-completion";
+import { completionSourceFor, editingKeys, indentFor } from "@/lib/editor-support";
+import type { Problem } from "@/lib/problems";
 import {
   defaultKeymap,
   history,
+  historyField,
   historyKeymap,
-  indentWithTab,
 } from "@codemirror/commands";
 import {
   StreamLanguage,
@@ -39,12 +44,13 @@ import {
   syntaxHighlighting,
   bracketMatching,
   indentOnInput,
+  indentUnit,
 } from "@codemirror/language";
 import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { python } from "@codemirror/legacy-modes/mode/python";
 import { cpp } from "@codemirror/legacy-modes/mode/clike";
 import { tags } from "@lezer/highlight";
-import { selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
+import { highlightSelectionMatches, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
 
 export type { EditorLanguage, EditorCompletionContext };
 
@@ -53,6 +59,11 @@ export type EditorFindRange = { from: number; to: number };
 export type LatexEditorProps = {
   value: string;
   onChange: (value: string) => void;
+  /** Which document this is. Each one keeps its own undo history and cursor. */
+  documentKey?: string;
+  /** Mistakes to mark in the text, with their line numbers. */
+  problems?: Pick<Problem, "line" | "severity" | "message" | "tip">[];
+  onPaste?: (event: ClipboardEvent) => void;
   readOnly?: boolean;
   className?: string;
   language?: EditorLanguage;
@@ -72,13 +83,17 @@ export type LatexEditorProps = {
 };
 
 const languages: Record<EditorLanguage, Extension> = {
-  latex: StreamLanguage.define(stex),
+  latex: StreamLanguage.define({
+    ...stex,
+    languageData: { ...stex.languageData, closeBrackets: { brackets: ["(", "[", "{", "$"] } },
+  }),
   python: StreamLanguage.define(python),
   cpp: StreamLanguage.define(cpp),
 };
 
 // ── Selectable color themes (VSCode-style) ────────────────────────────────
 type ThemeColors = {
+  dark?: boolean;
   background: string;
   foreground: string;
   caret: string;
@@ -104,7 +119,19 @@ function buildTheme(c: ThemeColors): Extension {
     EditorView.theme({
       "&": { backgroundColor: c.background, color: c.foreground, height: "100%" },
       ".cm-content": { caretColor: c.caret },
-      ".cm-cursor, .cm-dropCursor": { borderLeftColor: c.caret },
+      ".cm-cursor, .cm-dropCursor": { borderLeftColor: c.caret, borderLeftWidth: "2px", marginLeft: "-1px" },
+      ".cm-selectionMatch": { backgroundColor: c.selection },
+      ".cm-tooltip": {
+        backgroundColor: c.gutterBackground, color: c.foreground,
+        border: `1px solid ${c.gutterForeground}66`, borderRadius: "8px", overflow: "hidden",
+        boxShadow: "var(--shadow-float)",
+      },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul": { fontFamily: "var(--font-mono)", fontSize: "13px", maxHeight: "15em" },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "4px 10px", lineHeight: "1.4" },
+      ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: c.selection, color: c.foreground },
+      ".cm-completionDetail": { fontFamily: "var(--font-body)", fontStyle: "normal", fontSize: "12px", color: c.gutterForeground, marginLeft: "12px" },
+      ".cm-completionMatchedText": { textDecoration: "none", fontWeight: "700", color: c.caret },
+      ".cm-diagnostic": { padding: "8px 12px", fontFamily: "var(--font-body)", fontSize: "13px", lineHeight: "1.5", maxWidth: "420px", whiteSpace: "pre-wrap" },
       "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
         { backgroundColor: c.selection },
       ".cm-gutters": {
@@ -113,10 +140,10 @@ function buildTheme(c: ThemeColors): Extension {
         border: "none",
       },
       ".cm-activeLine": { backgroundColor: c.activeLine },
-      ".cm-activeLineGutter": { backgroundColor: c.activeLine },
+      ".cm-activeLineGutter": { backgroundColor: c.activeLine, color: c.foreground },
       ".cm-matchingBracket": { backgroundColor: c.selection, outline: `1px solid ${c.bracket}` },
       ".cm-nonmatchingBracket": { outline: "1px solid rgba(239, 68, 68, 0.7)" },
-    }),
+    }, { dark: c.dark }),
     syntaxHighlighting(
       HighlightStyle.define([
         { tag: tags.comment, color: c.comment },
@@ -140,16 +167,44 @@ function buildTheme(c: ThemeColors): Extension {
   ];
 }
 
-export type EditorThemeId = "dark" | "light" | "one-dark" | "monokai" | "solarized-dark" | "nord" | "dracula" | "github";
+export type EditorThemeId = "studio-light" | "studio-dark" | "dark" | "light" | "one-dark" | "monokai" | "solarized-dark" | "nord" | "dracula" | "github";
 
 export const EDITOR_THEMES: Record<
   EditorThemeId,
   { label: string; dark: boolean; extension: Extension }
 > = {
+  "studio-light": {
+    label: "Studio Light",
+    dark: false,
+    extension: buildTheme({
+      background: "#ffffff", foreground: "#17231d", caret: "#0b6e52",
+      selection: "rgba(14,124,95,0.18)", gutterBackground: "#f7faf8",
+      gutterForeground: "#66766d", activeLine: "rgba(14,124,95,0.06)",
+      comment: "#5f7168", keyword: "#0b6e52", string: "#a3421a",
+      number: "#7a3db8", func: "#1e5fb3", type: "#0f6f84",
+      operator: "#4a5b52", bracket: "#4a5b52", property: "#1e5fb3",
+      atom: "#7a3db8", meta: "#8a4b00",
+    }),
+  },
+  "studio-dark": {
+    label: "Studio Dark",
+    dark: true,
+    extension: buildTheme({
+      dark: true,
+      background: "#0f1714", foreground: "#e4ede8", caret: "#ffc24b",
+      selection: "rgba(95,211,168,0.24)", gutterBackground: "#131d19",
+      gutterForeground: "#82958b", activeLine: "rgba(255,255,255,0.045)",
+      comment: "#8a9c93", keyword: "#5fd3a8", string: "#ffc27a",
+      number: "#c9a7ff", func: "#8cc8ff", type: "#7fdde8",
+      operator: "#b9c8c0", bracket: "#b9c8c0", property: "#8cc8ff",
+      atom: "#c9a7ff", meta: "#f2b45c",
+    }),
+  },
   dark: {
     label: "Dark",
     dark: true,
     extension: buildTheme({
+      dark: true,
       background: "#0d0f17", foreground: "#e2e8f0", caret: "#4ade80",
       selection: "rgba(74,222,128,0.22)", gutterBackground: "#131620",
       gutterForeground: "#64748b", activeLine: "rgba(255,255,255,0.03)",
@@ -176,6 +231,7 @@ export const EDITOR_THEMES: Record<
     label: "One Dark",
     dark: true,
     extension: buildTheme({
+      dark: true,
       background: "#282c34", foreground: "#abb2bf", caret: "#528bff",
       selection: "rgba(96,175,255,0.3)", gutterBackground: "#21252b",
       gutterForeground: "#636d83", activeLine: "rgba(255,255,255,0.05)",
@@ -189,6 +245,7 @@ export const EDITOR_THEMES: Record<
     label: "Monokai",
     dark: true,
     extension: buildTheme({
+      dark: true,
       background: "#272822", foreground: "#f8f8f2", caret: "#f8f8f0",
       selection: "rgba(73,72,62,0.9)", gutterBackground: "#1e1f1c",
       gutterForeground: "#75715e", activeLine: "rgba(255,255,255,0.05)",
@@ -202,6 +259,7 @@ export const EDITOR_THEMES: Record<
     label: "Solarized Dark",
     dark: true,
     extension: buildTheme({
+      dark: true,
       background: "#002b36", foreground: "#839496", caret: "#268bd2",
       selection: "rgba(38,139,210,0.3)", gutterBackground: "#073642",
       gutterForeground: "#586e75", activeLine: "rgba(255,255,255,0.02)",
@@ -215,6 +273,7 @@ export const EDITOR_THEMES: Record<
     label: "Nord",
     dark: true,
     extension: buildTheme({
+      dark: true,
       background: "#2e3440", foreground: "#d8dee9", caret: "#88c0d0",
       selection: "rgba(136,192,208,0.25)", gutterBackground: "#272c36",
       gutterForeground: "#4c566a", activeLine: "rgba(255,255,255,0.03)",
@@ -228,6 +287,7 @@ export const EDITOR_THEMES: Record<
     label: "Dracula",
     dark: true,
     extension: buildTheme({
+      dark: true,
       background: "#282a36", foreground: "#f8f8f2", caret: "#f8f8f2",
       selection: "rgba(68,71,90,0.9)", gutterBackground: "#21222c",
       gutterForeground: "#6272a4", activeLine: "rgba(255,255,255,0.05)",
@@ -252,6 +312,11 @@ export const EDITOR_THEMES: Record<
   },
 };
 
+/** "auto" follows the light or dark look of the page. */
+export type EditorThemeChoice = EditorThemeId | "auto";
+export const resolveEditorTheme = (choice: EditorThemeChoice, page: "light" | "dark"): EditorThemeId =>
+  choice === "auto" ? (page === "dark" ? "studio-dark" : "studio-light") : choice;
+
 // ── Find-match highlighting (all occurrences in the current file) ──────────
 const setFindHighlights = StateEffect.define<EditorFindRange[]>();
 const findHighlightField = StateField.define<DecorationSet>({
@@ -274,6 +339,21 @@ const findHighlightField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+/** The smallest single change that turns `from` into `to`. */
+export function textChange(before: string, after: string): { from: number; to: number; insert: string } {
+  let from = 0;
+  while (from < before.length && from < after.length && before[from] === after[from]) from += 1;
+  let to = before.length;
+  let end = after.length;
+  while (to > from && end > from && before[to - 1] === after[end - 1]) {
+    to -= 1;
+    end -= 1;
+  }
+  return { from, to, insert: after.slice(from, end) };
+}
+
+const clipRanges = (ranges: EditorFindRange[], length: number) => ranges.filter((r) => r.from < r.to && r.to <= length);
+
 const readOnlyCompartment = new Compartment();
 const languageCompartment = new Compartment();
 const autocompleteCompartment = new Compartment();
@@ -284,8 +364,27 @@ function buildAutocompleteExtension(
   language: EditorLanguage,
   getData: () => EditorCompletionContext | undefined
 ): Extension {
-  const override = latexAutocompleteOverride(language, getData);
-  return override ? autocompletion({ override: [override] }) : autocompletion();
+  return [
+    indentUnit.of(indentFor(language)),
+    autocompletion({
+      override: [completionSourceFor(language, getData)],
+      defaultKeymap: false,
+      maxRenderedOptions: 40,
+      icons: false,
+    }),
+  ];
+}
+
+/** Turns problems with line numbers into marks under the text of that line. */
+function toDiagnostics(state: EditorState, problems: LatexEditorProps["problems"]): Diagnostic[] {
+  return (problems ?? [])
+    .filter((p) => p.line)
+    .map((p): Diagnostic => {
+      const line = state.doc.line(Math.min(Math.max(1, p.line!), state.doc.lines));
+      const from = line.from + (/^\s*/.exec(line.text)?.[0].length ?? 0);
+      return { from: Math.min(from, line.to), to: line.to, severity: p.severity, message: p.tip || p.message };
+    })
+    .sort((a, b) => a.from - b.from);
 }
 
 // ── Font-size controls (buttons, Shift +/-, Shift/Ctrl/Cmd + wheel) ──────────
@@ -307,6 +406,9 @@ function fontSizeKeyDelta(event: KeyboardEvent): number {
 export function LatexEditor({
   value,
   onChange,
+  documentKey = "",
+  problems,
+  onPaste,
   readOnly = false,
   className,
   language = "latex",
@@ -343,54 +445,49 @@ export function LatexEditor({
   onDropRef.current = onDrop;
   const completionContextRef = useRef<EditorCompletionContext | undefined>(undefined);
   completionContextRef.current = completionContext;
+  const onPasteRef = useRef(onPaste);
+  onPasteRef.current = onPaste;
+  const languageRef = useRef(language);
+  languageRef.current = language;
+  const buildStateRef = useRef<((doc: string, saved?: unknown) => EditorState) | null>(null);
+  const documentKeyRef = useRef(documentKey);
+  // Undo history and cursor of the documents that are not on screen.
+  const savedStatesRef = useRef(new Map<string, { doc: string; json: unknown; scrollTop: number }>());
+  const highlightRangesRef = useRef(highlightRanges);
+  highlightRangesRef.current = highlightRanges;
+  const spellcheckRef = useRef<Extension>([]);
   const fontSizeRef = useRef(fontSize);
   fontSizeRef.current = fontSize;
   const onFontSizeChangeRef = useRef(onFontSizeChange);
   onFontSizeChangeRef.current = onFontSizeChange;
 
-  useEffect(() => {
+  buildStateRef.current = (doc, saved) => {
     const themeExtension =
       EDITOR_THEMES[theme]?.extension ?? EDITOR_THEMES.dark.extension;
-    const state = EditorState.create({
-      doc: value,
-      extensions: [
+    const extensionsForState = [
         languageCompartment.of(languages[language]),
         themeCompartment.of(themeExtension),
         findHighlightField,
         lineNumbers(),
+        lintGutter(),
+        highlightActiveLineGutter(),
         highlightActiveLine(),
+        highlightSpecialChars(),
+        highlightSelectionMatches({ minSelectionLength: 2 }),
+        // Needed for Ctrl/Cmd+D to edit several places at once.
+        EditorState.allowMultipleSelections.of(true),
         drawSelection(),
+        dropCursor(),
+        rectangularSelection(),
+        tooltips({ parent: document.body }),
         history(),
-        keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+        Prec.high(keymap.of(editingKeys(() => languageRef.current))),
+        keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap]),
         // VSCode-style multi-cursor: Ctrl/Cmd+D selects the next occurrence,
         // Ctrl/Cmd+Shift+L selects all matches.
         keymap.of([
           { key: "Mod-d", run: selectNextOccurrence },
           { key: "Mod-Shift-l", run: selectSelectionMatches },
-        ]),
-        // Auto-close LaTeX environments: Enter right after \begin{env} inserts
-        // a matching \end{env} and puts the cursor on the indented blank line.
-        keymap.of([
-          {
-            key: "Enter",
-            run: (view) => {
-              const { state } = view;
-              const { from, to } = state.selection.main;
-              if (from !== to) return false;
-              const line = state.doc.lineAt(from);
-              const lineText = state.doc.sliceString(line.from, line.to);
-              const m = /^\s*\\begin\{([^}]*)\}\s*$/.exec(lineText);
-              if (!m) return false;
-              const env = m[1];
-              const head = `\\begin{${env}}\n\t`;
-              view.dispatch({
-                changes: { from: line.from, to: line.to, insert: `${head}\n\\end{${env}}` },
-                selection: { anchor: line.from + head.length },
-                scrollIntoView: true,
-              });
-              return true;
-            },
-          },
         ]),
         bracketMatching(),
         indentOnInput(),
@@ -400,16 +497,29 @@ export function LatexEditor({
         ),
         EditorView.lineWrapping,
         readOnlyCompartment.of(EditorState.readOnly.of(readOnly)),
-        spellcheckCompartment.of([]),
+        spellcheckCompartment.of(spellcheckRef.current),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             onChangeRef.current(update.state.doc.toString());
+            // A mark goes away once its line is edited.
+            let stale = false;
+            const keep: Diagnostic[] = [];
+            forEachDiagnostic(update.state, (d, from, to) => {
+              if (update.changes.touchesRange(update.changes.invertedDesc.mapPos(from), update.changes.invertedDesc.mapPos(to))) stale = true;
+              else keep.push({ ...d, from, to });
+            });
+            if (stale) queueMicrotask(() => {
+              const v = viewRef.current;
+              if (v?.state.doc.eq(update.state.doc)) v.dispatch(setDiagnostics(v.state, keep));
+            });
           }
           if (update.selectionSet || update.docChanged) {
             onSelectionChangeRef.current?.(update.state.selection.main.head);
           }
         }),
-        EditorView.domEventHandlers({
+        // The studio's own shortcuts come first, otherwise the editor's
+        // defaults swallow keys such as Ctrl+Enter and Ctrl+I.
+        Prec.highest(EditorView.domEventHandlers({
           keydown: (event) => {
             const delta = fontSizeKeyDelta(event);
             if (delta) {
@@ -434,18 +544,28 @@ export function LatexEditor({
             onMouseMoveRef.current?.(event);
             return false;
           },
+          paste: (event) => {
+            onPasteRef.current?.(event);
+            return event.defaultPrevented;
+          },
           dragover: (event) => {
             onDragOverRef.current?.(event);
             return false;
           },
           drop: (event) => {
             onDropRef.current?.(event);
-            return false;
+            return event.defaultPrevented;
           },
-        }),
+        })),
         ...extensions,
-      ],
-    });
+    ];
+    return saved
+      ? EditorState.fromJSON(saved, { extensions: extensionsForState }, { history: historyField })
+      : EditorState.create({ doc, extensions: extensionsForState });
+  };
+
+  useEffect(() => {
+    const state = buildStateRef.current!(value);
     const view = new EditorView({ state, parent: containerRef.current! });
     viewRef.current = view;
     onViewReadyRef.current?.(view);
@@ -463,6 +583,7 @@ export function LatexEditor({
     const view = viewRef.current;
     if (!view) return;
     if (!spellcheckEnabled || language !== "latex") {
+      spellcheckRef.current = [];
       view.dispatch({ effects: spellcheckCompartment.reconfigure([]) });
       return;
     }
@@ -470,8 +591,8 @@ export function LatexEditor({
     void loadSpellcheckExtension()
       .then((ext) => {
         if (cancelled) return;
-        const v = viewRef.current;
-        if (v) v.dispatch({ effects: spellcheckCompartment.reconfigure(ext) });
+        spellcheckRef.current = ext;
+        viewRef.current?.dispatch({ effects: spellcheckCompartment.reconfigure(ext) });
       })
       .catch(() => {
         /* spell check is optional */
@@ -481,23 +602,43 @@ export function LatexEditor({
     };
   }, [spellcheckEnabled, language]);
 
-  // Sync external value changes (file switch, collaboration pull, AI edit).
+  // Another document was opened: give it its own undo history, so undo can
+  // never bring one file's text into another.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || documentKeyRef.current === documentKey) return;
+    const saved = savedStatesRef.current;
+    saved.set(documentKeyRef.current, {
+      doc: view.state.doc.toString(),
+      json: view.state.toJSON({ history: historyField }),
+      scrollTop: view.scrollDOM.scrollTop,
+    });
+    if (saved.size > 30) saved.delete(saved.keys().next().value!);
+    documentKeyRef.current = documentKey;
+    const known = saved.get(documentKey);
+    const reuse = known?.doc === value ? known : undefined;
+    view.setState(buildStateRef.current!(value, reuse?.json));
+    view.dispatch({ effects: setFindHighlights.of(clipRanges(highlightRangesRef.current, value.length)) });
+    view.requestMeasure({ read: () => null, write: () => { view.scrollDOM.scrollTop = reuse?.scrollTop ?? 0; } });
+    onSelectionChangeRef.current?.(view.state.selection.main.head);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [documentKey]);
+
+  // Text changed from outside (AI edit, collaborator, toolbar button): replace
+  // only the part that differs, so the cursor and scroll position stay put.
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     const current = view.state.doc.toString();
-    if (current !== value) {
-      // Preserve scroll + cursor so a full-document replace doesn't yank the
-      // user back to the top of the file.
-      const scrollTop = view.scrollDOM.scrollTop;
-      const cursor = view.state.selection.main.head;
-      view.dispatch({
-        changes: { from: 0, to: current.length, insert: value },
-      });
-      view.scrollDOM.scrollTop = scrollTop;
-      view.dispatch({ selection: { anchor: Math.min(cursor, value.length) } });
-    }
+    if (current === value) return;
+    view.dispatch({ changes: textChange(current, value) });
   }, [value]);
+
+  // Mark the lines that the last run or compile complained about.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (view) view.dispatch(setDiagnostics(view.state, toDiagnostics(view.state, problems)));
+  }, [problems, documentKey]);
 
   // Toggle read-only without recreating the editor.
   useEffect(() => {
@@ -539,7 +680,7 @@ export function LatexEditor({
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    view.dispatch({ effects: setFindHighlights.of(highlightRanges) });
+    view.dispatch({ effects: setFindHighlights.of(clipRanges(highlightRanges, view.state.doc.length)) });
   }, [highlightRanges]);
 
   const lineHeight = Math.round(fontSize * 1.6);

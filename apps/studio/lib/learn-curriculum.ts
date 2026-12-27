@@ -4,6 +4,8 @@ export type LearnChallenge = {
   prompt: string; // markdown
   starter: string; // skeleton code loaded into the editor
   expectedOutput: string; // exact stdout (trimmed) a correct answer prints
+  /** Inputs to test with. Without these the program runs once with no input. */
+  tests?: { stdin: string; expected: string }[];
   hint?: string;
   kind?: "drill" | "word";
 };
@@ -15,6 +17,7 @@ export type LearnLesson = {
   title: string;
   explanation: string; // markdown
   example: string; // runnable example shown read-only
+  hint: string; // nudge shown when an exercise has none of its own
   challenges: LearnChallenge[];
 };
 
@@ -44,6 +47,39 @@ function wordCpp(prompt: string, expectedOutput: string, starter?: string): Lear
   return { kind: "word", prompt, starter: starter ?? '#include <iostream>\nint main() {\n    // your solution here\n    return 0;\n}\n', expectedOutput };
 }
 
+const CPP_READ = "#include <iostream>\n#include <string>\nint main() {\n    // read the input, then print the answer\n    return 0;\n}\n";
+
+/** An exercise that really reads input, checked with several different inputs. */
+function reads(language: LearnLanguage, prompt: string, tests: [string, string][], kind?: "word"): LearnChallenge {
+  return {
+    prompt,
+    kind,
+    starter: language === "python" ? "# read the input, then print the answer\n" : CPP_READ,
+    expectedOutput: tests[0][1],
+    tests: tests.map(([stdin, expected]) => ({ stdin, expected })),
+  };
+}
+
+// The same exercises in both languages, so a student can compare them.
+function inputExercises(language: LearnLanguage): LearnChallenge[] {
+  const r = (prompt: string, tests: [string, string][], kind?: "word") => reads(language, prompt, tests, kind);
+  return [
+    r("Read one word and print it back.", [["Manzini\n", "Manzini"], ["Lobamba\n", "Lobamba"]]),
+    r("Read a name and print `Hello, ` followed by the name, like `Hello, Thandi`.", [["Thandi\n", "Hello, Thandi"], ["Sipho\n", "Hello, Sipho"]]),
+    r("Read a whole number and print the number that comes after it.", [["41\n", "42"], ["-1\n", "0"]]),
+    r("Read a whole number and print double its value.", [["21\n", "42"], ["0\n", "0"]]),
+    r("Read two whole numbers, each on its own line, and print their sum.", [["7\n8\n", "15"], ["-5\n12\n", "7"]]),
+    r("Read two whole numbers, each on its own line. Print the first minus the second.", [["100\n25\n", "75"], ["4\n9\n", "-5"]]),
+    r("Read the length and width of a field as whole numbers, each on its own line. Print its area.", [["12\n5\n", "60"], ["9\n9\n", "81"]]),
+    r("Read a number of minutes. Print the whole hours, then the minutes left over, on one line with a space between. `135` gives `2 15`.", [["135\n", "2 15"], ["59\n", "0 59"]]),
+    r("Read three whole numbers, each on its own line, and print their whole-number average.", [["20\n24\n22\n", "22"], ["1\n2\n2\n", "1"]]),
+    r("Read a decimal number and print half of it. `7.0` gives `3.5`.", [["7.0\n", "3.5"], ["2.5\n", "1.25"]]),
+    r("A shop sells airtime. Read the price of one voucher and how many the customer wants, each on its own line. Print the total.", [["10\n4\n", "40"], ["25\n3\n", "75"]], "word"),
+    r("A lecturer enters three marks, each on its own line. Print the total.", [["68\n74\n59\n", "201"], ["50\n0\n100\n", "150"]], "word"),
+    r("A kombi holds 15 passengers. Read how many people are waiting. Print how many full kombis leave, then how many people are left behind, on one line with a space between.", [["47\n", "3 2"], ["30\n", "2 0"], ["9\n", "0 9"]], "word"),
+  ];
+}
+
 export const LEARN_LESSONS: LearnLesson[] = [
   // ─────────────────────────── Python ───────────────────────────
   {
@@ -51,6 +87,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "python",
     order: 1,
     title: "Hello, World",
+    hint: "Text goes inside quotes. Check capitals, spaces and punctuation: the output must match exactly.",
     explanation:
       "Every program does three things: takes input, does work, and writes output. We start with output.\n\nIn Python, `print()` writes text to the screen. Text inside quotes is a **string**. You can print several things in one `print` by separating them with commas — Python adds a space between them. Each new `print()` starts on a new line.\n\n`print(\"Hello\")` → `Hello`",
     example: 'print("Hello, world!")\nprint("Farmers", "plant", "maize")\n',
@@ -75,6 +112,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "python",
     order: 2,
     title: "Variables & Types",
+    hint: "Create the variable on one line, then print its name without quotes on the next.",
     explanation:
       "Printing fixed text is limited — programs need to remember values. A **variable** is a named box that stores a value.\n\nYou create one with `name = value` (read the `=` as \"becomes\"). Python works out the type for you:\n\n- whole numbers → `int`\n- decimals → `float`\n- text → `str`\n- true/false → `bool`\n\nYou can reuse a variable as often as you like, and overwrite it by assigning again: `count = 1` then `count = 2`.",
     example: 'name = "Sam"\nage = 21\nprice = 12.50\nis_hot = True\nprint(name, age, price, is_hot)\n',
@@ -99,6 +137,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "python",
     order: 3,
     title: "Arithmetic",
+    hint: "// gives the whole part of a division and % gives what is left over.",
     explanation:
       "Programs compute. Python uses `+ - * /` like a calculator, plus three extras:\n\n- `//` — whole-number division (drops the remainder)\n- `%` — the remainder\n- `**` — a power\n\nOrder of operations (brackets, powers, then ×÷, then +−) applies; use parentheses to be explicit. Store the result in a variable or print it directly.",
     example: 'bags = 1250 // 50\nleftover = 1250 % 50\nprint(bags, leftover)\nprint((2 + 3) * 4)\n',
@@ -123,30 +162,18 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "python",
     order: 4,
     title: "Input & Conversion",
+    hint: "input() always gives text. Wrap it in int(...) or float(...) before doing maths.",
     explanation:
-      "Programs that never change are boring. `input()` pauses and reads what the user types — but it **always returns a string**.\n\nBefore doing maths on it you must convert:\n\n- `int(\"42\")` → `42`\n- `float(\"3.5\")` → `3.5`\n- `str(42)` → `\"42\"`\n\n(The practice editor runs without a keyboard, so challenges use fixed values — the example shows the input pattern.)",
+      "Programs that never change are boring. `input()` pauses and reads what the user types — but it **always returns a string**.\n\nBefore doing maths on it you must convert:\n\n- `int(\"42\")` → `42`\n- `float(\"3.5\")` → `3.5`\n- `str(42)` → `\"42\"`\n\nIn these exercises your program is given the input for you, one value per line. Don't put a message inside `input()`: anything it prints counts as part of your answer.",
     example: 'age = int(input("Age? "))\nprint(age + 1)\n',
-    challenges: [
-      py("Convert `\"42\"` to an integer and print it.", "42", 'value = "42"\n# convert and print\n'),
-      py("Convert `\"42\"` to an integer, add `8`, and print the result.", "50", 'value = "42"\n# convert, add 8, print\n'),
-      py("Convert `\"3.5\"` to a float and print it.", "3.5"),
-      py("Convert `\"3.5\"` to a float, double it, print the result.", "7.0"),
-      py("Convert `\"100\"` to an int, subtract `25`, print the result.", "75"),
-      py("Convert `\"7\"` and `\"8\"` to ints and print their sum.", "15"),
-      py("Convert `\"12\"` to an int and print `12 * 12`.", "144"),
-      py("Convert `\"50\"` to an int and print its whole-number half (`// 2`).", "25"),
-      py("Convert `\"9\"` to an int and print `9 ** 2`.", "81"),
-      py("Convert `\"2024\"` to an int, add `1`, print the result.", "2025"),
-      wordPy("A sensor logs three temperature readings as text: `20`, `24` and `22`. Convert each to a number and print their whole-number average (use floor division).", "22"),
-      wordPy("A form stores a student's marks in three subjects as text: `68`, `74` and `59`. Convert each to a number and print the total.", "201"),
-      wordPy("A receipt stores a price as `1250` (in cents) and a quantity as `4`. Convert both, multiply to get the total in cents, then print the amount in whole currency units (divide by 100).", "50"),
-    ],
+    challenges: inputExercises("python"),
   },
   {
     id: "py-if",
     language: "python",
     order: 5,
     title: "If / Elif / Else",
+    hint: "End the if line with a colon and indent the line below it. Which condition should be checked first?",
     explanation:
       "Real programs choose. `if` runs a block only when a condition is true; `elif` checks more conditions in order; `else` catches everything left over.\n\nIndentation (4 spaces) groups the lines of each block. Comparisons: `==` equal, `!=` not equal, `>`, `<`, `>=`, `<=`.\n\nChain them to build a decision ladder.",
     example: 'temp = 15\nif temp > 30:\n    print("Hot")\nelif temp > 20:\n    print("Warm")\nelse:\n    print("Cool")\n',
@@ -171,6 +198,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "python",
     order: 6,
     title: "For Loops & Range",
+    hint: "range(1, 6) stops before 6. Which last number do you need?",
     explanation:
       "Repetition is what makes code powerful. A `for` loop runs a block once for each item in a sequence.\n\n`range(a, b)` gives `a, a+1, …, b-1`, so `range(1, 11)` is 1..10. The loop variable (`i` below) takes each value in turn. Use it inside the block to do something with each number.",
     example: 'total = 0\nfor i in range(1, 6):\n    total = total + i\nprint(total)\n',
@@ -195,6 +223,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "python",
     order: 7,
     title: "While Loops",
+    hint: "Three parts: a starting value, a condition, and a line that changes the value each time.",
     explanation:
       "A `while` loop repeats **as long as a condition stays true** — useful when you don't know the count in advance.\n\nYou must update the condition's variable inside the loop, or it runs forever.\n\n```python\nn = 1\nwhile n <= 5:\n    print(n)\n    n = n + 1\n```",
     example: 'n = 1\nwhile n <= 5:\n    print(n)\n    n = n + 1\n',
@@ -219,6 +248,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "python",
     order: 8,
     title: "Lists",
+    hint: "Positions start at 0. len(...) tells you how many items there are.",
     explanation:
       "A **list** holds many values in one variable, in order: `[a, b, c]`.\n\nAccess an item by index (starting at 0): `nums[0]` is the first. Helpers do the common work:\n\n- `len()` — how many items\n- `sum()` — total\n- `max()` / `min()` — biggest / smallest\n\nLists let you process a whole collection instead of one value at a time.",
     example: 'yields = [2.1, 3.4, 1.8]\nprint(sum(yields))\nprint(max(yields))\n',
@@ -243,6 +273,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "python",
     order: 9,
     title: "Dictionaries",
+    hint: "Use the key in square brackets to get its value.",
     explanation:
       "A **dictionary** maps keys to values — like a real dictionary maps words to meanings.\n\n- `{}` creates one: `d = {'maize': 12}`\n- Read a value: `d['maize']`\n- Add or change: `d['beans'] = 15`\n- Check membership: `'maize' in d`\n- Loop: `for k, v in d.items():`\n\nUse `d.get(key, default)` to read safely when a key might be missing.",
     example: 'prices = {"maize": 12, "beans": 15, "rice": 20}\nprint(prices["maize"])\nprices["sorghum"] = 14\nfor item, price in prices.items():\n    print(item, price)\n',
@@ -267,6 +298,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "python",
     order: 10,
     title: "Functions",
+    hint: "return hands a value back. You still need to call the function and print the result.",
     explanation:
       "Functions give a block of code a name so you can call it repeatedly.\n\n`def name(args):` starts a function; `return` sends a result back to the caller.\n\n```python\ndef double(x):\n    return x * 2\n```\n\n`print(double(21))` → `42`. Functions are the heart of abstraction: you decide **what** a thing does once, then use it anywhere.",
     example: 'def double(x):\n    return x * 2\n\nprint(double(21))\n',
@@ -291,6 +323,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "python",
     order: 11,
     title: "Classes",
+    hint: "Every method takes self first. Store values on self inside __init__.",
     explanation:
       "A **class** is a blueprint for objects.\n\n- `class Name:` defines one\n- `__init__(self, ...)` is the constructor that stores attributes\n- methods are functions that take `self` first\n\nCreate an instance with `Name(...)` and access members with a dot: `obj.attr`, `obj.method()`.",
     example: 'class Farmer:\n    def __init__(self, name, plots):\n        self.name = name\n        self.plots = plots\n    def describe(self):\n        return f"{self.name} has {self.plots} plots"\n\nf = Farmer("Sam", 3)\nprint(f.describe())\n',
@@ -315,6 +348,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "python",
     order: 12,
     title: "Challenge: FizzBuzz",
+    hint: "Test the \"both\" case before the single cases. Why does the order matter?",
     explanation:
       "Time to combine loops and conditions. `n % 3 == 0` is true when `n` is divisible by 3 (the `%` operator gives the remainder).\n\nFizzBuzz asks you to chain three rules into one small algorithm — checking the most specific rule (divisible by 3 **and** 5) first. This is a classic interview question because it tests whether you can hold several conditions in your head at once.",
     example: 'for i in range(1, 8):\n    if i % 2 == 0:\n        print(i, "even")\n    else:\n        print(i, "odd")\n',
@@ -341,6 +375,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "cpp",
     order: 1,
     title: "Hello, World",
+    hint: "Text goes in double quotes after std::cout <<. End each statement with a semicolon.",
     explanation:
       "Every program takes input, does work, and writes output. In C++ you print with `std::cout << ...`.\n\nEvery C++ program needs:\n\n- `#include <iostream>` (the input/output library)\n- `int main() { ... }` (where execution starts)\n- `return 0;` (\"success\")\n\n`std::endl` (or `\\n`) moves to a new line. Statements end with a semicolon `;`.",
     example: '#include <iostream>\nint main() {\n    std::cout << "Hello, world!" << std::endl;\n    return 0;\n}\n',
@@ -365,6 +400,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "cpp",
     order: 2,
     title: "Variables & Types",
+    hint: "Write the type, the name, then the value: int age = 21;",
     explanation:
       "A **variable** is a named box that stores a value. Unlike Python, C++ requires you to declare a **type** for every variable:\n\n- `int` — whole numbers\n- `double` — decimals\n- `char` — a single character\n- `bool` — true/false\n\nAssign with `=`: `int age = 21;`. You can overwrite a variable later with another assignment.",
     example: '#include <iostream>\nint main() {\n    int age = 21;\n    double price = 12.50;\n    std::cout << age << " " << price << std::endl;\n    return 0;\n}\n',
@@ -389,6 +425,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "cpp",
     order: 3,
     title: "Arithmetic",
+    hint: "Dividing two int values drops the decimals. Use double when you need them.",
     explanation:
       "C++ uses `+ - * /` for maths. With integers, `/` drops the remainder, and `%` gives the remainder.\n\n`1250 / 50` → `25`, `1250 % 50` → `0`.\n\nUse parentheses to control order. Results can be stored in a variable or printed directly with `std::cout <<`.",
     example: '#include <iostream>\nint main() {\n    int bags = 1250 / 50;\n    int leftover = 1250 % 50;\n    std::cout << bags << std::endl << leftover << std::endl;\n    return 0;\n}\n',
@@ -413,30 +450,18 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "cpp",
     order: 4,
     title: "Input with cin",
+    hint: "Create the variable first, then read into it with std::cin >> name;",
     explanation:
-      "`std::cin` reads typed input into a variable:\n\n```cpp\nint age;\nstd::cin >> age;\n```\n\nReads a whole number. For decimals use `double`, for text use `std::string`.\n\n(The practice editor runs without a keyboard, so challenges use fixed values.)",
+      "`std::cin` reads typed input into a variable:\n\n```cpp\nint age;\nstd::cin >> age;\n```\n\nReads a whole number. For decimals use `double`, for text use `std::string`.\n\nIn these exercises your program is given the input for you. Print only the answer, with no messages such as `Enter a number`.",
     example: '#include <iostream>\nint main() {\n    int age;\n    std::cin >> age;\n    std::cout << "Age: " << age << std::endl;\n    return 0;\n}\n',
-    challenges: [
-      cpp("Create `int number = 42;` and print it.", "42", '#include <iostream>\nint main() {\n    int number = 42;\n    // print it\n    return 0;\n}\n'),
-      cpp("Print `42 + 8`.", "50"),
-      cpp("Print `42 * 2`.", "84"),
-      cpp("Print `100 - 25`.", "75"),
-      cpp("Print the sum of `7` and `8`.", "15"),
-      cpp("Print `12 * 12`.", "144"),
-      cpp("Print `50 / 2`.", "25"),
-      cpp("Print `9 * 9`.", "81"),
-      cpp("Print `2024 + 1`.", "2025"),
-      cpp("Print the whole-number average of 84, 91 and 76.", "83"),
-      wordCpp("A sensor logs three temperature readings as text: `20`, `24` and `22`. Convert each to a number and print their whole-number average (use floor division).", "22"),
-      wordCpp("A form stores a student's marks in three subjects as text: `68`, `74` and `59`. Convert each to a number and print the total.", "201"),
-      wordCpp("A receipt stores a price as `1250` (in cents) and a quantity as `4`. Convert both, multiply to get the total in cents, then print the amount in whole currency units (divide by 100).", "50"),
-    ],
+    challenges: inputExercises("cpp"),
   },
   {
     id: "cpp-if",
     language: "cpp",
     order: 5,
     title: "If / Else If / Else",
+    hint: "Put the condition in round brackets and use == to compare. Which condition should come first?",
     explanation:
       "`if`, `else if`, and `else` make decisions.\n\n```cpp\nif (cond) { ... }\nelse if (cond) { ... }\nelse { ... }\n```\n\nConditions use `>`, `<`, `>=`, `<=`, `==`, `!=`. Braces `{}` group each block.",
     example: '#include <iostream>\nint main() {\n    int temp = 15;\n    if (temp > 30) {\n        std::cout << "Hot" << std::endl;\n    } else if (temp > 20) {\n        std::cout << "Warm" << std::endl;\n    } else {\n        std::cout << "Cool" << std::endl;\n    }\n    return 0;\n}\n',
@@ -461,6 +486,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "cpp",
     order: 6,
     title: "For Loops",
+    hint: "A for loop has three parts: start; keep going while; change each time.",
     explanation:
       "A `for` loop has three parts: start, condition, update.\n\n```cpp\nfor (int i = 1; i <= 10; i++) { ... }\n```\n\nReads: \"start at 1; keep going while i ≤ 10; add 1 each time.\" Use the loop variable `i` inside the block.",
     example: '#include <iostream>\nint main() {\n    int total = 0;\n    for (int i = 1; i <= 5; i++) {\n        total += i;\n    }\n    std::cout << total << std::endl;\n    return 0;\n}\n',
@@ -485,6 +511,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "cpp",
     order: 7,
     title: "While Loops",
+    hint: "Three parts: a starting value, a condition, and a line that changes the value each time.",
     explanation:
       "A `while` loop repeats while a condition is true.\n\n```cpp\nint n = 1;\nwhile (n <= 5) {\n    std::cout << n << std::endl;\n    n++;\n}\n```\n\nUpdate the variable inside the loop (`n++`) so the condition eventually fails.",
     example: '#include <iostream>\nint main() {\n    int n = 1;\n    while (n <= 5) {\n        std::cout << n << std::endl;\n        n++;\n    }\n    return 0;\n}\n',
@@ -509,6 +536,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "cpp",
     order: 8,
     title: "Arrays",
+    hint: "Positions start at 0, so the last position is the size minus 1.",
     explanation:
       "An **array** holds a fixed number of values of the same type.\n\n```cpp\nint nums[4] = {2, 4, 6, 8};\n```\n\nIndexes start at 0: `nums[0]` is the first element. Loop with an index to visit every element.",
     example: '#include <iostream>\nint main() {\n    int nums[4] = {2, 4, 6, 8};\n    int total = 0;\n    for (int i = 0; i < 4; i++) total += nums[i];\n    std::cout << total << std::endl;\n    return 0;\n}\n',
@@ -533,6 +561,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "cpp",
     order: 9,
     title: "Maps",
+    hint: "Include <map>, then use the key in square brackets.",
     explanation:
       "A `std::map` is C++'s key-to-value store (like a dictionary).\n\n- `#include <map>`\n- `std::map<std::string, int> m;`\n- Write: `m[\"maize\"] = 12;`\n- Read: `m[\"maize\"]`\n- Loop: `for (auto& p : m)` — `p.first` is the key, `p.second` the value.",
     example: '#include <iostream>\n#include <map>\n#include <string>\nint main() {\n    std::map<std::string, int> prices;\n    prices["maize"] = 12;\n    prices["beans"] = 15;\n    std::cout << prices["maize"] << std::endl;\n    for (auto& p : prices) std::cout << p.first << " " << p.second << std::endl;\n    return 0;\n}\n',
@@ -557,6 +586,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "cpp",
     order: 10,
     title: "Functions",
+    hint: "Write the function above main, give it a return type, and print what it returns.",
     explanation:
       "A **function** packages reusable code. Declare it **before** `main`, then call it.\n\n```cpp\nint area(int length, int width) {\n    return length * width;\n}\n```\n\n`return` sends a result back. Functions are how you abstract: decide what a thing does once, then call it anywhere.",
     example: '#include <iostream>\nint area(int length, int width) {\n    return length * width;\n}\nint main() {\n    std::cout << area(8, 5) << std::endl;\n    return 0;\n}\n',
@@ -581,6 +611,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "cpp",
     order: 11,
     title: "Classes",
+    hint: "Members are private unless you write public: first. End the class with };",
     explanation:
       "A **class** bundles data and functions into one type.\n\n```cpp\nclass Box {\npublic:\n    int w, h;\n    Box(int a, int b) : w(a), h(b) {}\n    int area() { return w * h; }\n};\n```\n\nCreate an instance with `Box b(3, 4);` and call members with a dot.",
     example: '#include <iostream>\n#include <string>\nclass Farmer {\npublic:\n    std::string name;\n    int plots;\n    Farmer(std::string n, int p) : name(n), plots(p) {}\n    std::string describe() { return name + " has " + std::to_string(plots) + " plots"; }\n};\nint main() {\n    Farmer f("Sam", 3);\n    std::cout << f.describe() << std::endl;\n    return 0;\n}\n',
@@ -605,6 +636,7 @@ export const LEARN_LESSONS: LearnLesson[] = [
     language: "cpp",
     order: 12,
     title: "Challenge: FizzBuzz",
+    hint: "Test the \"both\" case before the single cases. Why does the order matter?",
     explanation:
       "Combine loops and conditions. `i % 3 == 0` is true when `i` is divisible by 3.\n\nFizzBuzz chains three rules into one algorithm — check the most specific rule (divisible by 3 **and** 5) first. It is a classic interview question because it tests whether you can hold several conditions in your head at once.",
     example: '#include <iostream>\nint main() {\n    for (int i = 1; i <= 7; i++) {\n        if (i % 2 == 0) std::cout << i << " even" << std::endl;\n        else std::cout << i << " odd" << std::endl;\n    }\n    return 0;\n}\n',
@@ -638,3 +670,14 @@ export const LEARN_SECTIONS: LearnSection[] = [
     lessons: LEARN_LESSONS.filter((l) => l.language === "cpp").sort((a, b) => a.order - b.order),
   },
 ];
+
+export const solvedIn = (lesson: LearnLesson, solved: Set<string>) =>
+  lesson.challenges.filter((_, i) => solved.has(`${lesson.id}:${i}`)).length;
+
+/** The lesson to carry on with: the first unfinished one after the last one
+ *  the student touched, so skipping ahead is respected. */
+export function currentLesson(lessons: LearnLesson[], solved: Set<string>): LearnLesson | undefined {
+  const started = lessons.findLastIndex((l) => solvedIn(l, solved) > 0);
+  const unfinished = (l: LearnLesson) => solvedIn(l, solved) < l.challenges.length;
+  return lessons.slice(Math.max(0, started)).find(unfinished) ?? lessons.find(unfinished);
+}

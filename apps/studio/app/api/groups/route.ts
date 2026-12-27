@@ -1,5 +1,5 @@
 import { auth } from "@clerk/nextjs/server";
-import { getUserRole, isCourseTeacher, resolveUserIdByEmail, getEmailForUser } from "@/lib/user-roles";
+import { getUserRole, isCourseMember, isCourseTeacher, resolveUserIdByEmail, getEmailForUser } from "@/lib/user-roles";
 import {
   listGroups,
   joinGroup,
@@ -14,6 +14,18 @@ import {
   listGroupStaff,
   assignStaff,
   unassignStaff,
+  setGroupOpen,
+  createGroupSet,
+  knownStudentDetails,
+  groupHasFixedRules,
+  getGroupPolicy,
+  setGroupPolicy,
+  requestGroup,
+  getMyGroupRequest,
+  cancelGroupRequest,
+  listGroupRequests,
+  acceptGroupRequests,
+  declineGroupRequest,
 } from "@/lib/groups-store";
 
 export const runtime = "nodejs";
@@ -25,6 +37,7 @@ function jsonError(message: string, status: number) {
 
 export async function GET(request: Request) {
   const { userId } = await auth();
+  if (!userId) return jsonError("Sign in required.", 401);
   const url = new URL(request.url);
   const courseIdRaw = url.searchParams.get("courseId");
   const courseId = courseIdRaw ? Number(courseIdRaw) : null;
@@ -51,9 +64,21 @@ export async function GET(request: Request) {
     }
   }
 
-  const withAccess = groups.map((g) => ({
+  // Practical groups belong to a class: only its members and staff see them.
+  const courseAccess = new Map<number, boolean>();
+  const visible = [];
+  for (const g of groups) {
+    let ok = role === "admin" || canManage || assigned.has(g.id) || g.joined;
+    if (!ok && g.courseId != null) {
+      if (!courseAccess.has(g.courseId)) courseAccess.set(g.courseId, await isCourseMember(userId, g.courseId));
+      ok = courseAccess.get(g.courseId) === true;
+    }
+    if (ok) visible.push(g);
+  }
+
+  const withAccess = visible.map((g) => ({
     ...g,
-    canAssess: role === "admin" || assigned.has(g.id),
+    canAssess: role === "admin" || canManage || assigned.has(g.id),
   }));
 
   return Response.json({
@@ -63,6 +88,14 @@ export async function GET(request: Request) {
     isAssistant: role === "assistant",
     isCourseTeacher: canManage,
     role,
+    me: await knownStudentDetails(userId),
+    ...(courseId != null && (canManage || visible.length)
+      ? {
+          policy: await getGroupPolicy(courseId),
+          myRequest: await getMyGroupRequest(userId, courseId),
+          requests: canManage ? await listGroupRequests(courseId) : [],
+        }
+      : {}),
   });
 }
 
@@ -87,7 +120,45 @@ export async function POST(request: Request) {
     sessionCount?: number;
     testCount?: number;
     examCount?: number;
+    count?: number;
+    isOpen?: boolean;
+    policy?: string;
+    userIds?: string[];
+    reason?: string;
   } | null;
+
+  // ── Several groups at once ─────────────────────────────────────
+  if (body?.action === "create-set") {
+    const target = Number(body.courseId);
+    if (!target) return jsonError("courseId is required.", 400);
+    if (!(await isCourseTeacher(userId, target))) return jsonError("Teacher access required.", 403);
+    const created = await createGroupSet(target, Number(body.count) || 1, Number(body.capacity) || 50);
+    return Response.json({ ok: true, created });
+  }
+
+  // ── Requests: what the lecturer answers, and what a student takes back ──
+  if (body?.action === "set-policy" || body?.action === "accept-requests" || body?.action === "decline-request") {
+    const target = Number(body.courseId);
+    if (!target) return jsonError("courseId is required.", 400);
+    if (!(await isCourseTeacher(userId, target))) return jsonError("Teacher access required.", 403);
+    if (body.action === "set-policy") {
+      if (body.policy !== "open" && body.policy !== "approve") return jsonError("Unknown setting.", 400);
+      return Response.json({ ok: true, ...(await setGroupPolicy(target, body.policy)) });
+    }
+    if (body.action === "accept-requests") {
+      const ids = Array.isArray(body.userIds) ? body.userIds.map(String).slice(0, 1000) : [];
+      return Response.json({ ok: true, ...(await acceptGroupRequests(target, ids)) });
+    }
+    const reason = String(body.reason || "").trim();
+    if (!reason) return jsonError("Give the student a reason.", 400);
+    const answered = await declineGroupRequest(target, String(body.memberUserId || ""), reason);
+    return answered ? Response.json({ ok: true }) : jsonError("That request was already answered.", 409);
+  }
+  if (body?.action === "cancel-request") {
+    if (!Number(body.courseId)) return jsonError("courseId is required.", 400);
+    await cancelGroupRequest(userId, Number(body.courseId));
+    return Response.json({ ok: true });
+  }
   if (!body || typeof body.groupId !== "string") return jsonError("Invalid payload.", 400);
 
   const courseId = typeof body.courseId === "number" ? body.courseId : null;
@@ -138,14 +209,29 @@ export async function POST(request: Request) {
     return Response.json({ ok: true });
   }
 
+  if (body.action === "set-open") {
+    const gCourseId = await groupCourseId();
+    if (gCourseId == null) return jsonError("Group not found.", 404);
+    if (!(await isCourseTeacher(userId, gCourseId))) return jsonError("Teacher access required.", 403);
+    await setGroupOpen(groupId, body.isOpen === true);
+    return Response.json({ ok: true, isOpen: body.isOpen === true });
+  }
+
   if (body.action === "join") {
     if (courseId == null) return jsonError("courseId is required.", 400);
-    const result = await joinGroup(userId, body.groupId, courseId, {
+    const isTeacher = await isCourseTeacher(userId, courseId);
+    if (!isTeacher && !(await isCourseMember(userId, courseId))) return jsonError("Join this course before choosing a group.", 403);
+    const details = {
       name: typeof body.name === "string" ? body.name : "",
       surname: typeof body.surname === "string" ? body.surname : "",
       programme: typeof body.programme === "string" ? body.programme : "",
       studentId: typeof body.studentId === "string" ? body.studentId : "",
-    });
+    };
+    if (!isTeacher && (await getGroupPolicy(courseId)) === "approve") {
+      const asked = await requestGroup(userId, groupId, courseId, details);
+      return asked.ok ? Response.json({ ok: true, pending: true }) : jsonError(asked.error || "Could not send your request.", 409);
+    }
+    const result = await joinGroup(userId, body.groupId, courseId, details);
     if (!result.ok) return jsonError(result.error || "Could not join the group.", 409);
     return Response.json({ ok: true, joined: true, members: result.members });
   }
@@ -153,29 +239,41 @@ export async function POST(request: Request) {
   if (body.action === "switch") {
     if (typeof body.toGroupId !== "string") return jsonError("Target group required.", 400);
     if (courseId == null) return jsonError("courseId is required.", 400);
+    if (!(await isCourseMember(userId, courseId))) return jsonError("Join this course before choosing a group.", 403);
+    if (!(await isCourseTeacher(userId, courseId)) && (await getGroupPolicy(courseId)) === "approve") {
+      // Only someone already in a group can move; a first choice needs their details.
+      const mine = (await listGroups(userId, courseId)).some((g) => g.id === groupId && g.joined);
+      if (!mine) return jsonError("You are not a member of that group.", 409);
+      const asked = await requestGroup(userId, body.toGroupId, courseId, { name: "", surname: "", programme: "", studentId: "" });
+      return asked.ok ? Response.json({ ok: true, pending: true }) : jsonError(asked.error || "Could not send your request.", 409);
+    }
     const result = await switchGroup(userId, body.groupId, body.toGroupId, courseId);
     if (!result.ok) return jsonError(result.error || "Could not switch groups.", 409);
     return Response.json({ ok: true, joined: true });
   }
 
   if (body.action === "update-member") {
-    const role = await getUserRole(userId);
-    if (role !== "admin") return jsonError("Admin access required.", 403);
+    const gCourseId = await groupCourseId();
+    if ((await getUserRole(userId)) !== "admin" && !(gCourseId != null && (await isCourseTeacher(userId, gCourseId)))) {
+      return jsonError("Teacher access required.", 403);
+    }
     if (typeof body.memberUserId !== "string") return jsonError("Invalid payload.", 400);
     const result = await updateGroupMember(body.groupId, body.memberUserId, {
       name: typeof body.name === "string" ? body.name : "",
       surname: typeof body.surname === "string" ? body.surname : "",
       programme: typeof body.programme === "string" ? body.programme : "",
       studentId: typeof body.studentId === "string" ? body.studentId : "",
-    });
+    }, await groupHasFixedRules(body.groupId));
     if (result.notFound) return jsonError(result.error || "Student not found.", 404);
     if (!result.ok) return jsonError(result.error || "Could not update the student.", 400);
     return Response.json({ ok: true });
   }
 
   if (body.action === "delete-member") {
-    const role = await getUserRole(userId);
-    if (role !== "admin") return jsonError("Admin access required.", 403);
+    const gCourseId = await groupCourseId();
+    if ((await getUserRole(userId)) !== "admin" && !(gCourseId != null && (await isCourseTeacher(userId, gCourseId)))) {
+      return jsonError("Teacher access required.", 403);
+    }
     if (typeof body.memberUserId !== "string") return jsonError("Invalid payload.", 400);
     const result = await deleteGroupMember(body.groupId, body.memberUserId);
     if (result.notFound) return jsonError(result.error || "Student not found.", 404);

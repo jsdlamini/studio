@@ -48,10 +48,10 @@ Behavior:
   5) Executes remote ./deploy.sh.
 
 Examples:
-  ./ship.sh --target johns@idealsoftwaresolutions --publish --tag main
-  ./ship.sh --target johns@idealsoftwaresolutions --commit "chore: release" --publish
-  ./ship.sh --target johns@idealsoftwaresolutions --commit-all "chore: release" --publish
-  ./ship.sh --target johns@idealsoftwaresolutions --image ghcr.io/acme/wiserfiles-studio:abc1234
+  ./ship.sh --target johns@spanway.si --publish --tag main
+  ./ship.sh --target johns@spanway.si --commit "chore: release" --publish
+  ./ship.sh --target johns@spanway.si --commit-all "chore: release" --publish
+  ./ship.sh --target johns@spanway.si --image ghcr.io/acme/wiserfiles-studio:abc1234
 EOF
 }
 

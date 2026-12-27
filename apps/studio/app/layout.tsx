@@ -17,7 +17,7 @@ import AnalyticsTracker from "@/components/analytics-client";
 import { OfflineIndicator, ToastContainer } from "@wiserfiles/ui";
 import "./globals.css";
 
-const SITE_NAME = "WiserFiles";
+const SITE_NAME = "Studio";
 const DEFAULT_SITE_URL = "http://localhost:3000";
 
 function getSiteUrl() {
@@ -34,8 +34,8 @@ const siteUrl = getSiteUrl();
 export const metadata: Metadata = {
   metadataBase: siteUrl,
   title: {
-    default: "WiserFiles Research Studio | Online LaTeX Editor with Live PDF Preview",
-    template: "%s | WiserFiles",
+    default: "Studio | Online LaTeX Editor with Live PDF Preview",
+    template: "%s | Studio",
   },
   description:
     "Write, compile, and collaborate on LaTeX, Python, and C++ projects with live PDF preview, version history, and AI assistance.",
@@ -52,7 +52,7 @@ export const metadata: Metadata = {
     "GitHub LaTeX",
     "collaborative LaTeX",
     "research writing",
-    "WiserFiles",
+    "Studio",
   ],
   category: "technology",
   icons: {
@@ -71,7 +71,7 @@ export const metadata: Metadata = {
     type: "website",
     url: "/",
     siteName: SITE_NAME,
-    title: "WiserFiles Research Studio — LaTeX Editor with Live PDF Preview",
+    title: "Studio — LaTeX Editor with Live PDF Preview",
     description:
       "Write, compile, and collaborate on LaTeX, Python, and C++ with live PDF preview, GitHub sync, version history, and AI assistance.",
     images: [
@@ -79,13 +79,13 @@ export const metadata: Metadata = {
         url: "/opengraph-image",
         width: 1200,
         height: 630,
-        alt: "WiserFiles Research Studio",
+        alt: "Studio",
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "WiserFiles Research Studio — LaTeX Editor with Live PDF Preview",
+    title: "Studio — LaTeX Editor with Live PDF Preview",
     description:
       "Write, compile, and collaborate on LaTeX, Python, and C++ with live PDF preview, GitHub sync, and AI assistance.",
     images: ["/opengraph-image"],
@@ -134,7 +134,7 @@ try {
         {/* Skip-to-content link for keyboard users */}
         <a
           href="#main-content"
-          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-xl focus:bg-[#1e40af] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg focus:outline-none"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-lg focus:bg-[#0b6e52] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:outline-none"
         >
           Skip to content
         </a>

@@ -11,7 +11,7 @@ Each script is 30–45 seconds: hook, three-beat story, and a clear call to acti
 "Write LaTeX and watch the PDF update as you type."
 
 **VO:**
-"WiserFiles Research Studio gives you LaTeX, Python, and C++ in one editor with a live PDF beside your source. Save a change and the PDF recompiles in a fraction of a second."
+"Studio gives you LaTeX, Python, and C++ in one editor with a live PDF beside your source. Save a change and the PDF recompiles in a fraction of a second."
 
 **Visual:**
 - 0–3s: Source code on the left, PDF on the right.

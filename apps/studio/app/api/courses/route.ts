@@ -1,7 +1,12 @@
 import { auth } from "@clerk/nextjs/server";
 import { randomBytes } from "node:crypto";
+import { removeCourseFiles } from "@/lib/course-teaching";
 import { db, ensureMigrated } from "@/lib/db";
-import { isLecturerOrAdmin, isCourseTeacher } from "@/lib/user-roles";
+import { newJoinCode } from "@/lib/join-code";
+import { claimClassListPlaces } from "@/lib/course-enrolment";
+import { readJoinPolicy } from "@/lib/class-list";
+import { createGroupSet } from "@/lib/groups-store";
+import { getUserRole, isLecturerOrAdmin, isCourseTeacher } from "@/lib/user-roles";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,9 +15,6 @@ function jsonError(msg: string, status: number) {
   return Response.json({ error: msg }, { status });
 }
 
-function joinCode(): string {
-  return randomBytes(4).toString("hex").toUpperCase().slice(0, 8);
-}
 
 function slug(): string {
   return `course-${randomBytes(4).toString("hex")}`;
@@ -27,8 +29,8 @@ async function courseCohortId(courseId: number): Promise<number | null> {
   return r.rows.length ? Number(r.rows[0].id) : null;
 }
 
-// GET: list the caller's courses (teacher view = all courses for a lecturer/
-// admin; student view = owned or enrolled courses), or fetch one course.
+// GET: list the caller's courses (everyone sees only courses they own or
+// belong to; admins see all), or fetch one course.
 export async function GET(request: Request) {
   const { userId } = await auth();
   if (!userId) return jsonError("Sign in required.", 401);
@@ -86,7 +88,10 @@ export async function GET(request: Request) {
   }
 
   // ── List ────────────────────────────────────────────────────────
-  const isTeacher = await isLecturerOrAdmin(userId);
+  // Students on a class list are enrolled here, the first time they look.
+  await claimClassListPlaces(userId).catch((error) => console.error("[courses] class list:", error));
+  const isAdmin = (await getUserRole(userId)) === "admin";
+  const canCreate = isAdmin || (await isLecturerOrAdmin(userId));
   const courses = await db.query(
     `SELECT c.id, c.code, c.title, c.institution, c.owner_id,
             (SELECT id FROM wiserfiles_cohorts WHERE course_id = c.id ORDER BY id LIMIT 1) AS cohort_id,
@@ -97,7 +102,11 @@ export async function GET(request: Request) {
               ORDER BY e.joined_at DESC LIMIT 1) AS my_role,
             (SELECT COUNT(*)::int FROM wiserfiles_enrollments e2
               JOIN wiserfiles_cohorts ch2 ON ch2.id = e2.cohort_id
-              WHERE ch2.course_id = c.id AND e2.status = 'active') AS member_count
+              WHERE ch2.course_id = c.id AND e2.status = 'active') AS member_count,
+            (SELECT COUNT(*)::int FROM wiserfiles_enrollments e4
+              JOIN wiserfiles_cohorts ch4 ON ch4.id = e4.cohort_id
+              WHERE ch4.course_id = c.id AND e4.status = 'pending') AS waiting_count,
+            (SELECT COUNT(*)::int FROM wiserfiles_group_requests r WHERE r.course_id = c.id AND r.status = 'pending') AS group_waiting
      FROM wiserfiles_courses c
      WHERE $1::boolean
         OR c.owner_id = $2
@@ -105,13 +114,23 @@ export async function GET(request: Request) {
                    JOIN wiserfiles_cohorts ch3 ON ch3.id = e3.cohort_id
                    WHERE ch3.course_id = c.id AND e3.user_id = $2 AND e3.status = 'active')
      ORDER BY c.id DESC`,
-    [isTeacher, userId]
+    [isAdmin, userId]
+  );
+
+  // Courses this student asked to join, so a request never looks lost.
+  const asked = await db.query(
+    `SELECT c.id, c.code, c.title, e.status, e.decline_reason AS reason, ch.join_code FROM wiserfiles_enrollments e
+     JOIN wiserfiles_cohorts ch ON ch.id = e.cohort_id JOIN wiserfiles_courses c ON c.id = ch.course_id
+     WHERE e.user_id = $1 AND e.status IN ('pending', 'declined') ORDER BY e.joined_at`,
+    [userId]
   );
 
   return Response.json({
-    canCreate: isTeacher,
+    canCreate,
+    // The code goes back only to someone who already used it, to ask again.
+    requests: asked.rows,
     courses: courses.rows.map((r) => {
-      const canManage = isTeacher || r.owner_id === userId || r.my_role === "lecturer";
+      const canManage = isAdmin || r.owner_id === userId || r.my_role === "lecturer";
       return {
         id: r.id,
         code: r.code,
@@ -120,6 +139,8 @@ export async function GET(request: Request) {
         owner_id: r.owner_id,
         cohort_id: r.cohort_id,
         member_count: r.member_count,
+        waiting_count: canManage ? r.waiting_count : 0,
+        group_waiting: canManage ? r.group_waiting : 0,
         my_role: r.my_role,
         is_owner: r.owner_id === userId,
         is_teacher: canManage,
@@ -127,6 +148,17 @@ export async function GET(request: Request) {
       };
     }),
   });
+}
+
+/** Each code can be used once per institution, so say how to get past that. */
+async function codeInUse(code: string, institution: string, exceptId = 0): Promise<Response | null> {
+  const same = await db.query(
+    `SELECT 1 FROM wiserfiles_courses WHERE code = $1 AND institution = $2 AND id <> $3`,
+    [code, institution, exceptId]
+  );
+  if (!same.rows.length) return null;
+  const where = institution ? ` at ${institution}` : "";
+  return jsonError(`There is already a course with the code ${code}${where}. Add the year or class, like ${code} ${new Date().getFullYear() + 1}.`, 409);
 }
 
 // POST { action: "create" | "regenerate-join-code" | "revoke-join", ... }
@@ -148,6 +180,8 @@ export async function POST(request: Request) {
     if (!code || !title) return jsonError("Course code and title are required.", 400);
 
     const institution = String(body.institution || "").trim();
+    const taken = await codeInUse(code, institution);
+    if (taken) return taken;
     const course = await db.query(
       `INSERT INTO wiserfiles_courses (code, title, institution, owner_id)
        VALUES ($1, $2, $3, $4)
@@ -157,10 +191,10 @@ export async function POST(request: Request) {
 
     const courseId = Number(course.rows[0].id);
     const cohort = await db.query(
-      `INSERT INTO wiserfiles_cohorts (name, join_code, slug, course_id, created_by)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO wiserfiles_cohorts (name, join_code, slug, course_id, created_by, join_policy)
+       VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, name, join_code, slug`,
-      [title, joinCode(), slug(), courseId, userId]
+      [title, newJoinCode(), slug(), courseId, userId, readJoinPolicy(body.policy)]
     );
 
     await db.query(
@@ -169,6 +203,9 @@ export async function POST(request: Request) {
        ON CONFLICT (user_id, cohort_id) DO UPDATE SET role = 'lecturer', status = 'active'`,
       [userId, cohort.rows[0].id]
     );
+
+    const groupCount = Math.max(0, Math.min(26, Math.round(Number(body.groupCount)) || 0));
+    if (groupCount) await createGroupSet(courseId, groupCount, Number(body.groupSize) || 50);
 
     return Response.json({ course: course.rows[0], cohort: cohort.rows[0] });
   }
@@ -194,7 +231,7 @@ export async function POST(request: Request) {
        RETURNING join_code`,
       [
         courseId,
-        joinCode(),
+        newJoinCode(),
         maxUses,
         expiresInDays ? new Date(Date.now() + expiresInDays * 86_400_000).toISOString() : null,
       ]
@@ -235,6 +272,8 @@ export async function POST(request: Request) {
     }
 
     const institution = String(body.institution || "").trim();
+    const taken = await codeInUse(code, institution, courseId);
+    if (taken) return taken;
     const updated = await db.query(
       `UPDATE wiserfiles_courses SET code = $2, title = $3, institution = $4 WHERE id = $1
        RETURNING id, code, title, institution, owner_id, created_at`,
@@ -263,6 +302,7 @@ export async function POST(request: Request) {
     // The course delete then cascades to groups → group_staff and problem sets.
     await db.query(`DELETE FROM wiserfiles_cohorts WHERE course_id = $1`, [courseId]);
     await db.query(`DELETE FROM wiserfiles_courses WHERE id = $1`, [courseId]);
+    await removeCourseFiles(courseId).catch((error) => console.error("[courses] files:", error));
     return Response.json({ ok: true });
   }
 

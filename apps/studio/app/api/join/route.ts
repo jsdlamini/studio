@@ -1,8 +1,14 @@
 import { auth } from "@clerk/nextjs/server";
 import { db, ensureMigrated } from "@/lib/db";
+import { normalizeJoinCode } from "@/lib/class-list";
+import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+// Generous, because a whole lab can share one address; still far too slow to
+// guess a code from 31^6 combinations.
+const checkRateLimit = createRateLimiter(60_000, 240);
 
 function jsonError(msg: string, status: number) {
   return Response.json({ error: msg }, { status });
@@ -13,13 +19,18 @@ function jsonError(msg: string, status: number) {
 // the /join landing page can render before the visitor signs in, while still
 // enforcing the same revoked / expired / use-limit states as the join action.
 export async function GET(request: Request) {
-  const code = new URL(request.url).searchParams.get("code")?.trim().toUpperCase() || "";
+  const rawCode = new URL(request.url).searchParams.get("code") || "";
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (!checkRateLimit(`join-lookup:${forwarded?.split(",")[0]?.trim() || "unknown"}`)) {
+    return jsonError("Too many tries. Wait a minute and try again.", 429);
+  }
+  const code = normalizeJoinCode(rawCode);
   if (!code) return jsonError("Enter a join code to continue.", 400);
 
   await ensureMigrated();
 
   const cohort = await db.query(
-    `SELECT c.id AS cohort_id, c.join_code_expires_at, c.join_code_max_uses, c.join_code_uses, c.name,
+    `SELECT c.id AS cohort_id, c.join_code_expires_at, c.join_code_max_uses, c.join_code_uses, c.name, c.join_policy,
             co.id AS course_id, co.code, co.title, co.institution,
             (SELECT COUNT(*)::int FROM wiserfiles_enrollments e WHERE e.cohort_id = c.id AND e.status = 'active') AS member_count
      FROM wiserfiles_cohorts c
@@ -43,12 +54,16 @@ export async function GET(request: Request) {
 
   const { userId } = await auth();
   let alreadyMember = false;
+  let pending = false;
+  let declined: string | null = null;
   if (userId) {
     const member = await db.query(
-      `SELECT 1 FROM wiserfiles_enrollments WHERE cohort_id = $1 AND user_id = $2 AND status = 'active'`,
+      `SELECT status, decline_reason FROM wiserfiles_enrollments WHERE cohort_id = $1 AND user_id = $2`,
       [row.cohort_id, userId]
     );
-    alreadyMember = member.rows.length > 0;
+    alreadyMember = member.rows[0]?.status === "active";
+    pending = member.rows[0]?.status === "pending";
+    if (member.rows[0]?.status === "declined") declined = member.rows[0].decline_reason || "";
   }
 
   return Response.json({
@@ -63,6 +78,10 @@ export async function GET(request: Request) {
       name: row.name,
       member_count: row.member_count,
     },
+    classListOnly: row.join_policy === "list",
+    needsApproval: row.join_policy === "approve",
     alreadyMember,
+    pending,
+    declined,
   });
 }

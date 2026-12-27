@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { db } from "@/lib/db";
+import { allows, getProjectAccess } from "@/lib/project-access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,6 +18,10 @@ export async function GET(request: Request) {
   const projectId = url.searchParams.get("projectId");
   if (!projectId || !/^[a-zA-Z0-9_-]{1,100}$/.test(projectId)) {
     return Response.json({ error: "Missing or invalid projectId" }, { status: 400 });
+  }
+
+  if (!allows(await getProjectAccess(userId, projectId), "read")) {
+    return Response.json({ error: "You don't have access to this project." }, { status: 403 });
   }
 
   const client = await db.connect();

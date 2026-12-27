@@ -2,7 +2,6 @@ import { EditorState } from "@codemirror/state";
 import { CompletionContext } from "@codemirror/autocomplete";
 import { describe, expect, it } from "vitest";
 import {
-  latexAutocompleteOverride,
   latexCompletionSource,
   type EditorCompletionContext,
 } from "./latex-completion";
@@ -60,24 +59,14 @@ describe("latexCompletionSource", () => {
       latexCompletionSource(completionContext("\\cite{ei"), { bibKeys: [], labels: [], figures: [] })
     ).toBeNull();
   });
-});
 
-describe("latexAutocompleteOverride", () => {
-  it("is disabled for Python and C++", () => {
-    expect(latexAutocompleteOverride("python", () => data)).toBeNull();
-    expect(latexAutocompleteOverride("cpp", () => data)).toBeNull();
+  it("keeps earlier keys when citing several", () => {
+    const result = latexCompletionSource(completionContext("\\cite{einstein1905, di"), data);
+    expect(result!.from).toBe("\\cite{einstein1905, ".length);
   });
 
-  it("is enabled for LaTeX and still matches LaTeX commands", () => {
-    const override = latexAutocompleteOverride("latex", () => data);
-    expect(override).not.toBeNull();
-    const result = override!(completionContext("\\cite{ei"));
-    expect(result).not.toBeNull();
-    expect(result!.options.map((o) => o.label)).toEqual(["einstein1905", "dirac1928"]);
-  });
-
-  it("does not leak LaTeX completions into non-LaTeX contexts", () => {
-    const pythonOverride = latexAutocompleteOverride("python", () => data);
-    expect(pythonOverride).toBeNull();
+  it("finds a reference by a word in its author or title", () => {
+    const result = latexCompletionSource(completionContext("\\cite{elec"), { ...data, bibDetails: { einstein1905: "Einstein, 1905, On the electrodynamics of moving bodies" } });
+    expect(result!.options).toContainEqual(expect.objectContaining({ label: "electrodynamics", apply: "einstein1905" }));
   });
 });

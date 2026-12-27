@@ -5,7 +5,7 @@
 // and a DDL round-trip on every request, with several error paths leaking the
 // pool. One shared pool and a lazy, idempotent migration removes all of that.
 
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { execSync } from "node:child_process";
 
 // NOTE: do not throw at import time. `next build` imports every route that
@@ -84,6 +84,22 @@ export const db = {
     return pool.connect();
   },
 };
+
+/** Runs `work` as one step: everything is saved, or nothing is. */
+export async function inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await work(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => { /* the connection is gone */ });
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 // Backfill assistant group-staff assignments: every user enrolled with
 // role = 'assistant' in a course cohort is assigned to every practical group
@@ -561,6 +577,164 @@ export const MIGRATIONS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS wiserfiles_course_materials_course_created_idx
    ON wiserfiles_course_materials (course_id, created_at DESC)`,
+
+  // ── Joining a course ────────────────────────────────────────────
+  // join_policy 'open': anyone with the link. 'approve': the lecturer accepts
+  // each request (enrollment status 'pending'). 'list': class list only.
+  `ALTER TABLE wiserfiles_cohorts ADD COLUMN IF NOT EXISTS join_policy TEXT NOT NULL DEFAULT 'open'`,
+  `ALTER TABLE wiserfiles_roster ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT ''`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_roster_email_idx ON wiserfiles_roster (email) WHERE email <> '' AND claimed_by IS NULL`,
+
+  // ── Project membership (who may collaborate on a project id) ─────
+  `CREATE TABLE IF NOT EXISTS wiserfiles_project_members (
+    project_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    access TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (project_id, user_id)
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS wiserfiles_project_members_owner_key
+   ON wiserfiles_project_members (project_id) WHERE access = 'owner'`,
+  `ALTER TABLE wiserfiles_shared_projects ADD COLUMN IF NOT EXISTS granted_access TEXT`,
+  // One-time backfill: whoever saved a project first owns it; people already
+  // holding the same project are its existing collaborators. Guarded by a
+  // settings row so a later copy of a project id never gains access on restart.
+  `INSERT INTO wiserfiles_project_members (project_id, user_id, access)
+   SELECT id, user_id, CASE WHEN rn = 1 THEN 'owner' ELSE 'write' END
+   FROM (SELECT id, user_id, ROW_NUMBER() OVER (PARTITION BY id ORDER BY created_at, user_id) AS rn
+         FROM wiserfiles_research_projects) p
+   WHERE NOT EXISTS (SELECT 1 FROM wiserfiles_settings WHERE key = 'project_members_backfilled')
+   ON CONFLICT DO NOTHING`,
+  `INSERT INTO wiserfiles_settings (key, value) VALUES ('project_members_backfilled', '1') ON CONFLICT (key) DO NOTHING`,
+
+  // ── Learn: progress saved to the account ────────────────────────
+  `CREATE TABLE IF NOT EXISTS wiserfiles_learn_solves (
+    user_id TEXT NOT NULL,
+    exercise_key TEXT NOT NULL,
+    xp INTEGER NOT NULL,
+    imported BOOLEAN NOT NULL DEFAULT FALSE,
+    solved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, exercise_key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS wiserfiles_learn_attempts (
+    user_id TEXT NOT NULL,
+    exercise_key TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    hints INTEGER NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, exercise_key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS wiserfiles_learn_days (
+    user_id TEXT NOT NULL,
+    day DATE NOT NULL,
+    xp INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
+  )`,
+  `CREATE TABLE IF NOT EXISTS wiserfiles_learn_profiles (
+    user_id TEXT PRIMARY KEY,
+    streak INTEGER NOT NULL DEFAULT 0,
+    last_active DATE,
+    rest_days INTEGER NOT NULL DEFAULT 1,
+    daily_goal INTEGER NOT NULL DEFAULT 30
+  )`,
+
+  // ── Assignments ─────────────────────────────────────────────────
+  // A lecturer's own exercises live beside the library, tied to their course.
+  // Every query that lists the public library must ask for course_id IS NULL.
+  `ALTER TABLE wiserfiles_challenges ADD COLUMN IF NOT EXISTS course_id INTEGER REFERENCES wiserfiles_courses(id) ON DELETE CASCADE`,
+  `ALTER TABLE wiserfiles_challenges ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS opens_at TIMESTAMPTZ`,
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS allow_late BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS part_marks BOOLEAN NOT NULL DEFAULT TRUE`,
+  // One row per student and exercise: their best result, and their last code.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_assignment_work (
+    problem_set_id INTEGER NOT NULL REFERENCES wiserfiles_problem_sets(id) ON DELETE CASCADE,
+    challenge_id INTEGER NOT NULL REFERENCES wiserfiles_challenges(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    best_passed INTEGER NOT NULL DEFAULT 0,
+    tests_total INTEGER NOT NULL DEFAULT 0,
+    best_code TEXT NOT NULL DEFAULT '',
+    best_late BOOLEAN NOT NULL DEFAULT FALSE,
+    code_hash TEXT,
+    last_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (problem_set_id, challenge_id, user_id)
+  )`,
+
+  // Why a lecturer turned down a request to join (enrollment status 'declined').
+  `ALTER TABLE wiserfiles_enrollments ADD COLUMN IF NOT EXISTS decline_reason TEXT NOT NULL DEFAULT ''`,
+
+  // A closed group keeps its students, and lets nobody else in.
+  `ALTER TABLE wiserfiles_groups ADD COLUMN IF NOT EXISTS is_open BOOLEAN NOT NULL DEFAULT TRUE`,
+
+  // Practical groups: 'approve', the lecturer accepts each student, or 'open',
+  // students go straight into any open group with space.
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS group_policy TEXT NOT NULL DEFAULT 'approve'`,
+  // One request at a time for each student in a course. A student who wants to
+  // move keeps their place in the old group until the lecturer accepts.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_group_requests (
+    user_id TEXT NOT NULL,
+    course_id INTEGER NOT NULL REFERENCES wiserfiles_courses(id) ON DELETE CASCADE,
+    group_id TEXT NOT NULL REFERENCES wiserfiles_groups(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '',
+    surname TEXT NOT NULL DEFAULT '',
+    programme TEXT NOT NULL DEFAULT '',
+    student_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, course_id)
+  )`,
+
+  // ── Teaching a course ───────────────────────────────────────────
+  // Notes and files belong to a topic ("Week 3"); a draft is for staff only.
+  `ALTER TABLE wiserfiles_course_materials ADD COLUMN IF NOT EXISTS topic TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE wiserfiles_course_materials ADD COLUMN IF NOT EXISTS is_draft BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE wiserfiles_course_materials ADD COLUMN IF NOT EXISTS file_name TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE wiserfiles_course_materials ADD COLUMN IF NOT EXISTS file_size INTEGER NOT NULL DEFAULT 0`,
+  // quiz_key is a fingerprint of the question and its answers, so changing
+  // them starts a new count.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_quiz_answers (
+    material_id INTEGER NOT NULL REFERENCES wiserfiles_course_materials(id) ON DELETE CASCADE,
+    quiz_key TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    choice INTEGER NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (material_id, quiz_key, user_id)
+  )`,
+  // Online classes, on any service that gives a link.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_course_sessions (
+    id SERIAL PRIMARY KEY,
+    course_id INTEGER NOT NULL REFERENCES wiserfiles_courses(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    link TEXT NOT NULL,
+    starts_at TIMESTAMPTZ NOT NULL,
+    minutes INTEGER NOT NULL DEFAULT 60,
+    weekly BOOLEAN NOT NULL DEFAULT FALSE,
+    until TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_course_sessions_course_idx ON wiserfiles_course_sessions (course_id)`,
+  `CREATE TABLE IF NOT EXISTS wiserfiles_course_notices (
+    id SERIAL PRIMARY KEY,
+    course_id INTEGER NOT NULL REFERENCES wiserfiles_courses(id) ON DELETE CASCADE,
+    author_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_course_notices_course_idx ON wiserfiles_course_notices (course_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS wiserfiles_course_questions (
+    id SERIAL PRIMARY KEY,
+    course_id INTEGER NOT NULL REFERENCES wiserfiles_courses(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    material_id INTEGER REFERENCES wiserfiles_course_materials(id) ON DELETE SET NULL,
+    body TEXT NOT NULL,
+    code TEXT NOT NULL DEFAULT '',
+    answer TEXT NOT NULL DEFAULT '',
+    answered_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_course_questions_course_idx ON wiserfiles_course_questions (course_id, created_at DESC)`,
 ];
 
 let migrationPromise: Promise<void> | null = null;

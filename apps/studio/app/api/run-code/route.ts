@@ -1,10 +1,9 @@
 import { auth } from "@clerk/nextjs/server";
+import { callSandbox } from "@/lib/sandbox-client";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const SANDBOX_URL = process.env.SANDBOX_URL || "http://sandbox:3100";
 
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 30;
@@ -57,40 +56,15 @@ export async function POST(request: Request) {
     return jsonError("Source files exceed the 4MB total limit.", 400);
   }
 
-  const allCode = files.map((f) => f.content).join("\n");
-
-  if (payload.language === "python") {
-    const dangerousPatterns = [
-      /\bos\.system\b/, /\bsubprocess\b/, /\bexec\b/, /\beval\b/, /\bcompile\b/,
-      /\b__import__\b/, /\bopen\b/, /\bshutil\b/, /\bsocket\b/, /\brequests\b/,
-    ];
-    for (const pattern of dangerousPatterns) {
-      if (pattern.test(allCode)) return jsonError("Code contains restricted operations.", 403);
-    }
-  }
-
-  if (payload.language === "cpp") {
-    const blockedIncludes = [
-      /#include\s*[<"]filesystem[>"]/, /#include\s*[<"]fstream[>"]/,
-      /#include\s*[<"]cstdio[>"]/, /#include\s*[<"]unistd\.h[>"]/, /#include\s*[<"]fcntl\.h[>"]/,
-    ];
-    for (const pattern of blockedIncludes) {
-      if (pattern.test(allCode)) return jsonError("Code contains restricted includes.", 403);
-    }
-  }
-
-  try {
-    const res = await fetch(`${SANDBOX_URL}/code`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ language: payload.language, files, mainPath: payload.mainPath || files[0].path, stdin: payload.stdin || "" }),
-    });
-    const data = (await res.json().catch(() => null)) as { output?: string; error?: string; exitCode?: number } | null;
-    if (!res.ok || !data) {
-      return jsonError(data?.error || "The sandbox is unavailable.", 502);
-    }
-    return Response.json(data);
-  } catch {
-    return jsonError("The sandbox is unavailable right now. Try again shortly.", 503);
-  }
+  // No keyword blocklist here: it rejected ordinary lessons (open(), <fstream>,
+  // even the word "open" in a comment) without stopping anyone. The sandbox's
+  // per-run user, limits and network separation are the security boundary.
+  const data = await callSandbox<{ output?: string; exitCode?: number | string }>("/code", {
+    language: payload.language,
+    files,
+    mainPath: payload.mainPath || files[0].path,
+    stdin: typeof payload.stdin === "string" ? payload.stdin.slice(0, 100_000) : "",
+  });
+  if (!("exitCode" in data)) return jsonError(data.error || "The sandbox is unavailable.", 503);
+  return Response.json(data);
 }

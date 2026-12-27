@@ -1,4 +1,4 @@
-# WiserFiles — Research Studio
+# Studio
 
 The Research Studio app (LaTeX/Python/C++ editor, courses, groups, dashboard).
 Formerly `apps/studio` of the `pdf-saas` monorepo; now its own repository.
@@ -56,7 +56,8 @@ docker compose up -d --build
 ```
 
 The stack runs three services: `db` (Postgres), `studio` (port 3001), and
-`sandbox` (isolated user-code runner reusing the studio image).
+`sandbox` (isolated runner for all student code, figures and LaTeX, reusing the studio image).
+Set `SANDBOX_TOKEN` in `.env` first; see `docs/UPGRADE-learn-security.md`.
 
 Deploy on the VPS with `./deploy.sh` (`DEPLOY_MODE=git` default; `registry`
 pulls a prebuilt `STUDIO_IMAGE`). See `env.compose.example` for all variables

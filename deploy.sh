@@ -32,6 +32,13 @@ if [ -z "${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:-}" ]; then
   exit 1
 fi
 
+# The app and the code sandbox share this secret. Compose refuses to start
+# without it, so say so before anything is touched.
+if [ -z "${SANDBOX_TOKEN:-}" ]; then
+  echo "ERROR: SANDBOX_TOKEN is not set in $ENV_FILE. Add one: SANDBOX_TOKEN=$(openssl rand -hex 32 2>/dev/null || echo '<64 random hex characters>')" >&2
+  exit 1
+fi
+
 # Validate DB inputs used by compose to construct DATABASE_URL.
 if [ -z "${POSTGRES_DB:-}" ] || [ -z "${POSTGRES_USER:-}" ] || [ -z "${POSTGRES_PASSWORD:-}" ]; then
   echo "ERROR: POSTGRES_DB, POSTGRES_USER, and POSTGRES_PASSWORD must be set in $ENV_FILE." >&2
@@ -75,10 +82,12 @@ case "$DEPLOY_MODE" in
     echo "Resetting repository to $TARGET_REF"
     git -C "$APP_DIR" reset --hard "$TARGET_REF"
 
-    # Rebuild and restart from source.
-    echo "Rebuilding and restarting containers from source..."
-    docker compose -f "$COMPOSE_FILE" down 2>/dev/null || true
-    docker compose -f "$COMPOSE_FILE" up -d --build
+    # Build first, while the old containers keep serving. A failed build stops
+    # here and changes nothing; the database container is never taken down.
+    echo "Building the new image..."
+    docker compose -f "$COMPOSE_FILE" build
+    echo "Switching to the new containers..."
+    docker compose -f "$COMPOSE_FILE" up -d
     ;;
   registry)
     # Pull prebuilt image and start without local build.
@@ -91,7 +100,6 @@ case "$DEPLOY_MODE" in
     docker compose -f "$COMPOSE_FILE" pull studio
 
     echo "Restarting containers from registry image..."
-    docker compose -f "$COMPOSE_FILE" down 2>/dev/null || true
     docker compose -f "$COMPOSE_FILE" up -d
     ;;
   *)

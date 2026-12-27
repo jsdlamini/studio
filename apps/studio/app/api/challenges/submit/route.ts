@@ -1,10 +1,13 @@
 import { auth } from "@clerk/nextjs/server";
+import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 import { createHash } from "node:crypto";
 import { db, ensureMigrated } from "@/lib/db";
 import { gradeIoSubmission, gradeUnitSubmission, resolveCohortId, resolveTeamId, activeSeasonId, type HiddenTest, type UnitTestSpec } from "@/lib/challenges";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const checkRateLimit = createRateLimiter(60_000, 20);
 
 function jsonError(msg: string, status: number) {
   return Response.json({ error: msg }, { status });
@@ -15,6 +18,7 @@ function jsonError(msg: string, status: number) {
 export async function POST(request: Request) {
   const { userId } = await auth();
   if (!userId) return jsonError("Sign in required.", 401);
+  if (!checkRateLimit(`submit:${userId}`)) return jsonError("Too many submissions. Wait a minute and try again.", 429);
 
   const body = (await request.json().catch(() => null)) as {
     challengeId?: number;
@@ -29,9 +33,24 @@ export async function POST(request: Request) {
   }
 
   await ensureMigrated();
-  const ch = await db.query(`SELECT * FROM wiserfiles_challenges WHERE id = $1`, [body.challengeId]);
+  const ch = await db.query(`SELECT * FROM wiserfiles_challenges WHERE id = $1 AND course_id IS NULL`, [body.challengeId]);
   if (!ch.rows.length) return jsonError("Challenge not found.", 404);
   const challenge = ch.rows[0];
+
+  if (body.language !== challenge.language) {
+    return jsonError(`This challenge must be solved in ${challenge.language === "cpp" ? "C++" : "Python"}.`, 400);
+  }
+
+  const cohortId = await resolveCohortId(userId);
+  const seasonId = await activeSeasonId();
+  if (!body.practice) {
+    const contest = await db.query(`SELECT starts_at, ends_at FROM wiserfiles_cohorts WHERE id = $1`, [cohortId]);
+    const { starts_at: startsAt, ends_at: endsAt } = contest.rows[0] ?? {};
+    if (startsAt && new Date(startsAt).getTime() > Date.now()) return jsonError("This contest hasn't started yet.", 403);
+    if (endsAt && new Date(endsAt).getTime() < Date.now()) {
+      return jsonError("This contest has ended. You can still practise without points.", 403);
+    }
+  }
 
   const mode = (challenge.test_mode as "io" | "pytest" | "doctest") || "io";
   let result;
@@ -43,9 +62,6 @@ export async function POST(request: Request) {
     result = await gradeUnitSubmission(mode, body.files, spec.test_file_path, spec.test_file);
   }
   const passed = result.total > 0 && result.passed === result.total;
-
-  const cohortId = await resolveCohortId(userId);
-  const seasonId = await activeSeasonId();
 
   // Team contests require the competitor to be on a team to submit.
   const teamId = await resolveTeamId(userId, cohortId);
@@ -128,5 +144,11 @@ export async function POST(request: Request) {
     }
   }
 
-  return Response.json({ passed, firstSolve, total: result.total, results: result.results });
+  // Show the first failing test so the student can learn from it; keep the rest
+  // hidden so answers can't be typed in one test at a time.
+  const firstFail = result.results.findIndex((r) => !r.ok);
+  const results = result.results.map((r, i) =>
+    r.ok || i === firstFail ? r : { ok: false, hidden: true, input: "", expected: "", actual: "" }
+  );
+  return Response.json({ passed, firstSolve, total: result.total, results });
 }

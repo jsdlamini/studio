@@ -1,13 +1,12 @@
-import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
-import { promisify } from "node:util";
 import { auth } from "@clerk/nextjs/server";
+import { latexProblems, type Problem } from "@/lib/problems";
 import { diagnoseLatexErrors, diagnoseMissingFigures, isBinaryAssetName, looksLikeBase64, stripDataUrlPrefix, validMagicBytes } from "@/lib/latex-diagnostics";
+import { callSandbox } from "@/lib/sandbox-client";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
-
-const execFileAsync = promisify(execFile);
 
 const ASSETS_ROOT = process.env.PROJECT_ASSETS_DIR || "/app/data/assets";
 // The persistent build dir lives in /tmp (writable by the non-root app user;
@@ -140,18 +139,22 @@ type CompileRequestPayload = {
   clean?: boolean;
 };
 
-type LatexEngine = {
-  name: "texliveonfly" | "tectonic" | "latexmk";
-  binary: string;
-  buildArgs: (rootFile: string) => string[];
+type SandboxLatexResult = {
+  missingEngine?: boolean;
+  failed?: boolean;
+  pdf?: string | null;
+  log?: string | null;
+  synctex?: string | null;
+  stdout?: string;
+  stderr?: string;
 };
+
+type LatexEngine = { name: "latexmk" | "tectonic" };
 
 type AutoInstallResult =
   | {
       ok: true;
-      manager: "tlmgr" | "apt";
       packageName: string;
-      mode?: "system" | "usermode";
     }
   | {
       ok: false;
@@ -184,29 +187,7 @@ const STY_TO_TLMGR_HINTS: Record<string, string[]> = {
   fontawesome5: ["fontawesome5"],
 };
 
-const ENGINES: LatexEngine[] = [
-  {
-    name: "latexmk",
-    binary: "latexmk",
-    buildArgs: (rootFile) => ["-pdf", "-synctex=1", "-interaction=nonstopmode", "-file-line-error", rootFile],
-  },
-  {
-    name: "texliveonfly",
-    binary: "texliveonfly",
-    buildArgs: (rootFile) => [
-      "--compiler",
-      "latexmk",
-      "--arguments",
-      "-pdf -synctex=1 -interaction=nonstopmode -file-line-error",
-      rootFile,
-    ],
-  },
-  {
-    name: "tectonic",
-    binary: "tectonic",
-    buildArgs: (rootFile) => ["--keep-logs", "--outdir", ".", rootFile],
-  },
-];
+const ENGINES: LatexEngine[] = [{ name: "latexmk" }, { name: "tectonic" }];
 
 function jsonError(message: string, status: number, mainLog?: string, mainLogFileName?: string) {
   return Response.json(
@@ -317,251 +298,82 @@ function getTlmgrPackageCandidates(sty: string) {
   return Array.from(new Set([normalized, ...mapped])).filter(Boolean);
 }
 
-function getTlmgrHistoricRepository(year: string) {
-  return `https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/${year}/tlnet-final`;
-}
-
-function extractTeXLiveYear(text: string) {
-  const match = text.match(/TeX Live\s+(\d{4})/i);
-  return match?.[1] ?? "";
-}
-
-function isCrossReleaseTlmgrError(detail: string) {
-  return /Local TeX Live \(\d{4}\) is older than remote repository \(\d{4}\)/i.test(detail);
-}
-
-function canUseAptGet() {
-  // The runtime user no longer has passwordless sudo (it was a privilege-
-  // escalation path for user-submitted code). apt-get auto-install is disabled;
-  // missing .sty packages install into the user's own texmf tree via tlmgr.
-  return false;
-}
-
-async function detectLocalTeXLiveYear() {
-  try {
-    const result = await execFileAsync("tlmgr", ["--version"], {
-      timeout: 20_000,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    const combined = `${result.stdout || ""}\n${result.stderr || ""}`;
-    return extractTeXLiveYear(combined);
-  } catch {
-    return "";
-  }
-}
-
-async function tryInstallWithTlmgrArgs(args: string[]) {
-  try {
-    await execFileAsync("tlmgr", args, {
-      timeout: 240_000,
-      maxBuffer: 32 * 1024 * 1024,
-    });
-    return { ok: true as const };
-  } catch (error) {
-    return {
-      ok: false as const,
-      detail: `tlmgr ${args.join(" ")}: ${extractErrorDetail(error)}`,
-    };
-  }
-}
-
-async function tryInstallWithTlmgr(sty: string): Promise<AutoInstallResult> {
-  const candidates = getTlmgrPackageCandidates(sty);
-  const failures: string[] = [];
-  const localYear = await detectLocalTeXLiveYear();
-  const historicRepo = localYear ? getTlmgrHistoricRepository(localYear) : "";
-
-  for (const pkg of candidates) {
-    const systemInstall = await tryInstallWithTlmgrArgs(["install", pkg]);
-    if (systemInstall.ok) {
-      return {
-        ok: true,
-        manager: "tlmgr",
-        packageName: pkg,
-        mode: "system",
-      };
-    }
-    failures.push(systemInstall.detail);
-
-    if (historicRepo && isCrossReleaseTlmgrError(systemInstall.detail)) {
-      const pinnedSystemInstall = await tryInstallWithTlmgrArgs(["--repository", historicRepo, "install", pkg]);
-      if (pinnedSystemInstall.ok) {
-        return {
-          ok: true,
-          manager: "tlmgr",
-          packageName: pkg,
-          mode: "system",
-        };
-      }
-      failures.push(pinnedSystemInstall.detail);
-    }
-
-    try {
-      await execFileAsync("tlmgr", ["init-usertree"], {
-        timeout: 60_000,
-        maxBuffer: 8 * 1024 * 1024,
-      }).catch(() => {
-        // user tree might already be initialized
-      });
-    } catch (error) {
-      failures.push(`tlmgr init-usertree: ${extractErrorDetail(error)}`);
-    }
-
-    const userInstall = await tryInstallWithTlmgrArgs(["--usermode", "install", pkg]);
-    if (userInstall.ok) {
-      return {
-        ok: true,
-        manager: "tlmgr",
-        packageName: pkg,
-        mode: "usermode",
-      };
-    }
-    failures.push(userInstall.detail);
-
-    if (historicRepo && isCrossReleaseTlmgrError(userInstall.detail)) {
-      const pinnedUserInstall = await tryInstallWithTlmgrArgs([
-        "--usermode",
-        "--repository",
-        historicRepo,
-        "install",
-        pkg,
-      ]);
-      if (pinnedUserInstall.ok) {
-        return {
-          ok: true,
-          manager: "tlmgr",
-          packageName: pkg,
-          mode: "usermode",
-        };
-      }
-      failures.push(pinnedUserInstall.detail);
-    }
-  }
-
-  return {
-    ok: false,
-    detail: failures.length
-      ? failures.slice(0, 6).join("\n")
-      : `tlmgr could not install '${sty}' (no candidate succeeded).`,
-  };
-}
-
-async function tryInstallWithApt(sty: string): Promise<AutoInstallResult> {
-  if (!canUseAptGet()) {
-    return {
-      ok: false,
-      detail: "apt-get fallback skipped: server process is not running as root.",
-    };
-  }
-
-  const aptPackages = STY_TO_APT_HINTS[sty] ?? [];
-
-  // No specific hint: install the broad TeX Live collections that cover the
-  // vast majority of packages used in academic papers.
-  const targets = aptPackages.length
-    ? aptPackages
-    : [
-        "texlive-latex-extra",
-        "texlive-science",
-        "texlive-pictures",
-        "texlive-bibtex-extra",
-        "texlive-fonts-extra",
-        "texlive-publishers",
-      ];
-
-  try {
-    // Refresh package lists first (image clears them to stay small)
-    await execFileAsync("sudo", ["apt-get", "update"], {
-      timeout: 120_000,
-      maxBuffer: 16 * 1024 * 1024,
-      env: { ...process.env, DEBIAN_FRONTEND: "noninteractive" },
-    }).catch(() => {
-      // non-fatal; proceed with existing lists
-    });
-
-    await execFileAsync("sudo", ["apt-get", "install", "-y", "--no-install-recommends", ...targets], {
-      timeout: 420_000,
-      maxBuffer: 32 * 1024 * 1024,
-      env: { ...process.env, DEBIAN_FRONTEND: "noninteractive" },
-    });
-
-    return {
-      ok: true,
-      manager: "apt",
-      packageName: targets.join(" "),
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      detail: `apt-get install ${targets.join(" ")}: ${extractErrorDetail(error)}`,
-    };
-  }
-}
-
+// Missing packages are installed inside the sandbox, never in this container.
 async function tryAutoInstallMissingSty(sty: string): Promise<AutoInstallResult> {
-  // apt-get first: Debian repos are reachable and reliable, while tlmgr's CTAN
-  // mirror is often unreachable from this container. This matches how a managed
-  // TeX Live (Overleaf-style) resolves packages on the fly.
-  const aptResult = await tryInstallWithApt(sty);
-  if (aptResult.ok) {
-    return aptResult;
+  const failures: string[] = [];
+  for (const pkg of getTlmgrPackageCandidates(sty)) {
+    const result = await callSandbox<{ ok?: boolean; detail?: string }>("/latex-install", { pkg });
+    if ("ok" in result && result.ok) return { ok: true, packageName: pkg };
+    failures.push(("detail" in result && result.detail) || result.error || `Could not install ${pkg}.`);
   }
-
-  const tlmgrResult = await tryInstallWithTlmgr(sty);
-  if (tlmgrResult.ok) {
-    return tlmgrResult;
-  }
-
-  return {
-    ok: false,
-    detail: `${aptResult.detail}\n${tlmgrResult.detail}`,
-  };
+  return { ok: false, detail: failures.join("\n") || `Could not install '${sty}'.` };
 }
 
+const GENERATED_EXT = /\.(pdf|log|synctex\.gz|aux|fdb_latexmk|fls)$/i;
+
+async function collectFiles(dir: string, rootFile: string, prefix = ""): Promise<Array<{ path: string; b64: string }>> {
+  const out: Array<{ path: string; b64: string }> = [];
+  const rootBase = basename(rootFile).replace(/\.tex$/i, "");
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      out.push(...(await collectFiles(join(dir, entry.name), rootFile, rel)));
+    } else if (entry.isFile()) {
+      // Our own copies of the last build's output are not project inputs.
+      if (!prefix && entry.name.startsWith(`${rootBase}.`) && GENERATED_EXT.test(entry.name)) continue;
+      out.push({ path: rel, b64: (await readFile(join(dir, entry.name))).toString("base64") });
+    }
+  }
+  return out;
+}
+
+// Compile in the sandbox container. LaTeX can read files and run programs, so
+// it must not run next to the app's secrets. The outputs are copied back into
+// tempDir for the log, SyncTeX and PDF readers below.
 async function compileWithEngine(
   tempDir: string,
   rootFile: string,
-  engine: LatexEngine
-): Promise<{ pdfBytes: Buffer; warnings: string[] }> {
+  engine: LatexEngine,
+  persistent = false
+): Promise<{ pdfBytes: Buffer; warnings: string[]; problems: Problem[] }> {
   const pdfPath = join(tempDir, buildPdfOutputPath(rootFile));
-  let engineError: unknown = null;
-  try {
-    await execFileAsync(engine.binary, engine.buildArgs(rootFile), {
-      cwd: tempDir,
-      timeout: 300_000,
-      maxBuffer: 32 * 1024 * 1024,
-    });
-  } catch (error) {
-    // -interaction=nonstopmode continues past document errors and still writes
-    // a PDF. If one was produced, return it with the real errors surfaced as
-    // warnings instead of failing the whole compile on a missing icon or an
-    // undefined environment (the misleading "Missing input file .nav" noise).
-    engineError = error;
+  const marker = join(tempDir, ".sandbox-build");
+  const fresh = !(await stat(marker).then(() => true).catch(() => false));
+  const files = (await collectFiles(tempDir, rootFile)).filter((f) => f.path !== ".sandbox-build");
+  const result = await callSandbox<SandboxLatexResult>("/latex", {
+    engine: engine.name,
+    rootFile,
+    files,
+    fresh,
+    buildKey: persistent ? createHash("sha256").update(tempDir).digest("hex") : undefined,
+  });
+  if ("missingEngine" in result && result.missingEngine) {
+    throw Object.assign(new Error(`${engine.name} is not installed in the sandbox.`), { code: "ENOENT", syscall: "spawn" });
   }
+  if (!("failed" in result)) throw new Error(result.error || "The compiler is unavailable right now.");
 
-  // latexmk aborts after a single pass when it sees a missing input file (for
-  // example an image referenced by \includegraphics). Beamer writes .toc/.nav
-  // at \end{document} but reads them on the next pass, so that abort leaves the
-  // Outline and "Where we are" tables of contents empty. Run one explicit
-  // pdflatex pass to consume the .toc/.nav/.aux that were just written so the
-  // section map and cross-references resolve even when latexmk gave up early.
-  if (engine.name === "latexmk" || engine.name === "texliveonfly") {
-    try {
-      await execFileAsync(
-        "pdflatex",
-        ["-synctex=1", "-interaction=nonstopmode", "-file-line-error", rootFile],
-        { cwd: tempDir, timeout: 300_000, maxBuffer: 32 * 1024 * 1024 }
-      );
-    } catch {
-      // Non-zero exit is fine; the PDF may still have been written.
-    }
+  const outputs: Array<[string, string | null | undefined]> = [
+    [pdfPath, result.pdf],
+    [join(tempDir, buildLogOutputPath(rootFile)), result.log],
+    [join(tempDir, buildSynctexPath(rootFile)), result.synctex],
+  ];
+  for (const [path, b64] of outputs) {
+    if (b64) await writeFile(path, Buffer.from(b64, "base64"));
+    else await rm(path, { force: true });
   }
+  if (persistent) await writeFile(marker, "");
+
+  // -interaction=nonstopmode continues past document errors and still writes a
+  // PDF. If one was produced, return it with the errors surfaced as warnings.
+  const engineError: unknown = result.failed
+    ? Object.assign(new Error("The LaTeX compiler reported errors."), { stdout: result.stdout, stderr: result.stderr })
+    : null;
 
   try {
     const pdfBytes = await readFile(pdfPath);
     const logData = await readMainLogIfAvailable(tempDir, rootFile);
     const warnings = engineError && logData ? diagnoseLatexErrors(logData.text) : [];
-    return { pdfBytes, warnings };
+    return { pdfBytes, warnings, problems: logData ? latexProblems(logData.text, rootFile) : [] };
   } catch (error) {
     throw engineError ?? error;
   }
@@ -708,6 +520,21 @@ export async function GET(request: Request) {
   }
 }
 
+// Headers only carry plain ASCII. One accented letter or curly quote in the
+// log used to make the whole compile fail.
+const headerSafe = (text: string) => text.replace(/[^\x20-\x7e]+/g, "?").slice(0, 2000);
+
+/** As many problems as fit in a header that every proxy accepts. */
+function problemsHeader(problems: Problem[]): string {
+  const list = problems.map((p) => ({ ...p, message: p.message.slice(0, 200) }));
+  let encoded = encodeURIComponent(JSON.stringify(list));
+  while (encoded.length > 3500 && list.length > 1) {
+    list.pop();
+    encoded = encodeURIComponent(JSON.stringify(list));
+  }
+  return encoded;
+}
+
 export async function POST(request: Request) {
   const { userId } = await auth();
   // Guests may compile a limited number of times (gated client-side too);
@@ -794,7 +621,7 @@ export async function POST(request: Request) {
       const persistent = engine.name === "latexmk" && usePersistentBuild;
       tempDir = await prepareCompileDir(files, rootFile, userId, payload.projectId, corruptFigures, persistent);
       tempDirPersistent = persistent;
-      const { pdfBytes, warnings } = await compileWithEngine(tempDir, rootFile, engine);
+      const { pdfBytes, warnings, problems } = await compileWithEngine(tempDir, rootFile, engine, persistent);
       const outputName = sanitizeFileName(buildPdfOutputPath(rootFile));
 
       const headers: Record<string, string> = {
@@ -804,8 +631,9 @@ export async function POST(request: Request) {
         "X-Latex-Engine": engine.name,
       };
       if (warnings.length) {
-        headers["X-Latex-Warnings"] = warnings.join(" | ");
+        headers["X-Latex-Warnings"] = headerSafe(warnings.join(" | "));
       }
+      if (problems.length) headers["X-Latex-Problems"] = problemsHeader(problems);
 
       return new Response(new Uint8Array(pdfBytes), { status: 200, headers });
     } catch (error) {
@@ -833,7 +661,7 @@ export async function POST(request: Request) {
         missingEngineDetails.push(`${engine.name}: ${detail || "spawn failed"}`);
         console.error(
           "[latex-compile] spawn ENOENT",
-          engine.binary,
+          engine.name,
           JSON.stringify({ code: maybeCode.code, message: error instanceof Error ? error.message : String(error) })
         );
         continue;
@@ -848,7 +676,7 @@ export async function POST(request: Request) {
           let retryDir: string | null = null;
           try {
             retryDir = await prepareCompileDir(files, rootFile, userId, payload.projectId, corruptFigures);
-            const { pdfBytes, warnings } = await compileWithEngine(retryDir, rootFile, engine);
+            const { pdfBytes, warnings, problems } = await compileWithEngine(retryDir, rootFile, engine);
             const outputName = sanitizeFileName(buildPdfOutputPath(rootFile));
 
             const retryHeaders: Record<string, string> = {
@@ -856,14 +684,12 @@ export async function POST(request: Request) {
               "Content-Disposition": `attachment; filename="${outputName}"`,
               "Cache-Control": "no-store",
               "X-Latex-Engine": engine.name,
-              "X-Latex-Autoinstall":
-                installResult.manager === "tlmgr"
-                  ? `tlmgr:${installResult.mode}:${installResult.packageName}`
-                  : `apt:${installResult.packageName}`,
+              "X-Latex-Autoinstall": `tlmgr:${installResult.packageName}`,
             };
             if (warnings.length) {
-              retryHeaders["X-Latex-Warnings"] = warnings.join(" | ");
+              retryHeaders["X-Latex-Warnings"] = headerSafe(warnings.join(" | "));
             }
+            if (problems.length) retryHeaders["X-Latex-Problems"] = problemsHeader(problems);
 
             return new Response(new Uint8Array(pdfBytes), { status: 200, headers: retryHeaders });
           } catch (retryError) {
@@ -902,7 +728,7 @@ export async function POST(request: Request) {
       ? `\n\nEngine diagnostics:\n${missingEngineDetails.join("\n")}`
       : "";
     return jsonError(
-      `No LaTeX engine available. Install texliveonfly, tectonic, or latexmk on the server host.${engineDetail}`,
+      `No LaTeX engine is available in the sandbox. Install latexmk or tectonic in its image.${engineDetail}`,
       503,
       lastLogData?.text,
       lastLogData?.fileName

@@ -61,7 +61,7 @@ export async function POST(request: Request) {
     // Only a lecturer in this cohort or an admin may change an existing ID.
     const role = await getUserRole(userId);
     const lecturer = await db.query(
-      `SELECT 1 FROM wiserfiles_enrollments WHERE cohort_id = $1 AND role = 'lecturer' AND user_id = $2`,
+      `SELECT 1 FROM wiserfiles_enrollments WHERE cohort_id = $1 AND role = 'lecturer' AND status = 'active' AND user_id = $2`,
       [cohortId, userId]
     );
     if (role !== "admin" && !lecturer.rows.length) {

@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { db, ensureMigrated } from "@/lib/db";
+import { allows, getProjectAccess } from "@/lib/project-access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,17 +20,18 @@ export async function GET(request: Request) {
   const projectId = url.searchParams.get("projectId");
   const filePath = url.searchParams.get("filePath") || "main.tex";
   if (!projectId) return jsonError("Missing projectId", 400);
+  if (!allows(await getProjectAccess(userId, projectId), "read")) return jsonError("You don't have access to this project.", 403);
 
   await ensureMigrated();
   const result = await db.query(
-    `SELECT content, revision FROM wiserfiles_collab_docs WHERE project_id = $1 AND file_path = $2`,
+    `SELECT content, revision, updated_at FROM wiserfiles_collab_docs WHERE project_id = $1 AND file_path = $2`,
     [projectId, filePath]
   );
 
   if (!result.rows.length) {
     return Response.json({ content: null, revision: 0 });
   }
-  return Response.json({ content: result.rows[0].content, revision: result.rows[0].revision });
+  return Response.json({ content: result.rows[0].content, revision: result.rows[0].revision, updatedAt: result.rows[0].updated_at });
 }
 
 // POST my file content with optimistic concurrency (baseRevision)
@@ -46,6 +48,7 @@ export async function POST(request: Request) {
 
   const projectId = body?.projectId;
   if (!projectId) return jsonError("Missing projectId", 400);
+  if (!allows(await getProjectAccess(userId, projectId), "write")) return jsonError("You have read-only access to this project.", 403);
   const filePath = body?.filePath || "main.tex";
   const content = typeof body?.content === "string" ? body.content : "";
   if (Buffer.byteLength(content, "utf8") > MAX_CONTENT_BYTES) {
@@ -55,7 +58,7 @@ export async function POST(request: Request) {
 
   await ensureMigrated();
   const current = await db.query(
-    `SELECT content, revision FROM wiserfiles_collab_docs WHERE project_id = $1 AND file_path = $2`,
+    `SELECT content, revision, updated_at FROM wiserfiles_collab_docs WHERE project_id = $1 AND file_path = $2`,
     [projectId, filePath]
   );
 
@@ -64,6 +67,7 @@ export async function POST(request: Request) {
       conflict: true,
       content: current.rows[0].content,
       revision: current.rows[0].revision,
+      updatedAt: current.rows[0].updated_at,
     });
   }
 

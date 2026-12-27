@@ -37,7 +37,7 @@ async function githubRequest(token: string, path: string, options: RequestInit =
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${token}`,
       "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "WiserFiles-Research-Studio",
+      "User-Agent": "Studio",
       ...(options.headers || {}),
     },
   });
@@ -70,7 +70,7 @@ async function ensureRepo(token: string, owner: string, repoName: string, isPriv
         name: repoName,
         private: isPrivate,
         auto_init: true,
-        description: "Created from WiserFiles Research Studio",
+        description: "Created from Studio",
       }),
     });
     if (!createRes.ok && createRes.status !== 422) {
@@ -96,8 +96,8 @@ async function initializeRepoIfEmpty(token: string, owner: string, repoName: str
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        message: "Initial commit from WiserFiles",
-        content: Buffer.from("# Created by WiserFiles\n").toString("base64"),
+        message: "Initial commit from Studio",
+        content: Buffer.from("# Created by Studio\n").toString("base64"),
       }),
     });
     if (!initRes.ok && initRes.status !== 422) {
@@ -199,7 +199,7 @@ export async function POST(request: Request) {
     // action === "commit"
     const blobs = Array.isArray(body.blobs) ? body.blobs : [];
     const deletes = Array.isArray(body.deletes) ? body.deletes : [];
-    const message = (body.message || "Update from WiserFiles Research Studio").trim();
+    const message = (body.message || "Update from Studio").trim();
 
     await ensureRepo(token, owner, repoName, Boolean(body.isPrivate));
     await initializeRepoIfEmpty(token, owner, repoName);

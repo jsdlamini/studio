@@ -30,6 +30,7 @@ export async function GET(request: Request) {
             ROUND(100.0 * COUNT(*) FILTER (WHERE s.passed) / NULLIF(COUNT(*), 0), 1) AS pass_rate
      FROM wiserfiles_challenges c
      LEFT JOIN wiserfiles_submissions s ON s.challenge_id = c.id AND s.cohort_id = $1 AND s.practice = FALSE
+     WHERE c.course_id IS NULL
      GROUP BY c.id, c.slug, c.language, c.points
      ORDER BY pass_rate ASC NULLS FIRST, attempts DESC`,
     [cohortId]

@@ -1,7 +1,7 @@
-// WiserFiles Research Studio Service Worker — caches the app shell for
+// Studio Service Worker — caches the app shell for
 // offline access. Bump CACHE_NAME on every deploy so existing clients drop
 // the old cache (activate deletes anything that isn't the current name).
-const CACHE_NAME = "wiserfiles-studio-v3";
+const CACHE_NAME = "wiserfiles-studio-v5";
 
 const APP_SHELL = [
   "/research-studio",
@@ -40,6 +40,10 @@ self.addEventListener("fetch", (event) => {
   // Never cache API requests or Clerk auth.
   if (url.pathname.startsWith("/api/")) return;
   if (url.pathname.includes("clerk")) return;
+
+  // Class pages are private: never leave a copy behind on a shared lab
+  // computer, where the next person could open it offline.
+  if (/^\/(course|dashboard|history|join|contest)(\/|$)/.test(url.pathname)) return;
 
   // Network-first: always fetch fresh pages and /_next/static JS/CSS so a
   // deploy's new bundles are picked up on the next normal reload. Only fall

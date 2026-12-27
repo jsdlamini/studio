@@ -1,5 +1,5 @@
 import { auth } from "@clerk/nextjs/server";
-import { db, ensureMigrated } from "@/lib/db";
+import { db } from "@/lib/db";
 import { seedChallenges } from "@/lib/challenges";
 
 export const runtime = "nodejs";
@@ -18,9 +18,19 @@ export async function GET() {
 
   const res = await db.query(
     `SELECT id, slug, language, difficulty, points, statement_md, starter_code, test_mode, sample_input, hints, hint_cost
-     FROM wiserfiles_challenges
+     FROM wiserfiles_challenges ch
+     -- Copies 2 to 5 of each generated problem were identical. They stay in the
+     -- table for old results, and are listed only if a contest still uses them.
+     WHERE course_id IS NULL
+       AND (slug !~ '-gen-.+-[2-5]$'
+            OR EXISTS (SELECT 1 FROM wiserfiles_contest_challenges cc WHERE cc.challenge_id = ch.id))
      ORDER BY CASE language WHEN 'python' THEN 0 ELSE 1 END, CASE difficulty WHEN 'easy' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, points, id`
   );
 
-  return Response.json({ challenges: res.rows });
+  // Send how many hints there are, not the hints: revealing one costs points.
+  const challenges = res.rows.map((row) => ({
+    ...row,
+    hints: Array.isArray(row.hints) ? row.hints.map(() => "") : [],
+  }));
+  return Response.json({ challenges });
 }

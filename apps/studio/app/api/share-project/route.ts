@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { db, ensureMigrated } from "@/lib/db";
+import { allows, getProjectAccess, grantProjectAccess } from "@/lib/project-access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,7 +14,7 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const { projectData, accessLevel } = body as {
-      projectData?: { name?: string; entries?: unknown[] };
+      projectData?: { id?: string; name?: string; entries?: unknown[] };
       accessLevel?: string;
     };
 
@@ -23,18 +24,28 @@ export async function POST(request: Request) {
 
     const access = accessLevel === "write" || accessLevel === "admin" ? accessLevel : "read";
 
+    // A link can only pass on access the sharer has: members may share a
+    // read-only link, the owner or an admin may share editing.
+    const projectId = typeof projectData.id === "string" ? projectData.id : "";
+    if (projectId) {
+      const mine = await getProjectAccess(userId, projectId);
+      if (!allows(mine, access === "read" ? "read" : "admin")) {
+        return Response.json({ error: "You can't share this project." }, { status: 403 });
+      }
+    }
+
     await ensureMigrated();
 
     // Full UUID: 122 bits of entropy. An 8-char slice is only 32 bits —
     // enumerable by scanning, and collides on the primary key under load.
     const shareId = crypto.randomUUID();
     await db.query(
-      `INSERT INTO wiserfiles_shared_projects (id, data) VALUES ($1, $2)`,
-      [shareId, JSON.stringify({ ...projectData, accessLevel: access })]
+      `INSERT INTO wiserfiles_shared_projects (id, data, granted_access) VALUES ($1, $2, $3)`,
+      [shareId, JSON.stringify({ ...projectData, accessLevel: access }), access]
     );
 
     return Response.json({ shareId });
-  } catch (e) {
+  } catch {
     return Response.json({ error: "Failed to create share link" }, { status: 500 });
   }
 }
@@ -47,7 +58,7 @@ export async function GET(request: Request) {
   try {
     await ensureMigrated();
     const result = await db.query(
-      `SELECT data FROM wiserfiles_shared_projects WHERE id = $1`,
+      `SELECT data, granted_access FROM wiserfiles_shared_projects WHERE id = $1`,
       [id]
     );
 
@@ -55,8 +66,18 @@ export async function GET(request: Request) {
       return Response.json({ error: "Shared project not found" }, { status: 404 });
     }
 
-    return Response.json({ project: result.rows[0].data });
-  } catch (e) {
+    // Opening the link while signed in makes you a collaborator at the level
+    // the link carries. (Links made before granted_access existed store it in
+    // the project data.)
+    const project = result.rows[0].data as { id?: string; accessLevel?: string };
+    const { userId } = await auth();
+    if (userId && project.id) {
+      const level = String(result.rows[0].granted_access || project.accessLevel || "read");
+      await grantProjectAccess(userId, project.id, level === "write" || level === "admin" ? level : "read");
+    }
+
+    return Response.json({ project });
+  } catch {
     return Response.json({ error: "Failed to load shared project" }, { status: 500 });
   }
 }

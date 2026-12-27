@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { db, ensureMigrated } from "@/lib/db";
+import { allows, getProjectAccess } from "@/lib/project-access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,6 +17,7 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const projectId = url.searchParams.get("projectId");
   if (!projectId) return jsonError("Missing projectId", 400);
+  if (!allows(await getProjectAccess(userId, projectId), "read")) return jsonError("You don't have access to this project.", 403);
 
   await ensureMigrated();
   const result = await db.query(
@@ -53,6 +55,7 @@ export async function POST(request: Request) {
 
   const projectId = body?.projectId;
   if (!projectId) return jsonError("Missing projectId", 400);
+  if (!allows(await getProjectAccess(userId, projectId), "read")) return jsonError("You don't have access to this project.", 403);
 
   await ensureMigrated();
   const cursorPos = typeof body?.cursorPos === "number" && body.cursorPos >= 0 ? body.cursorPos : 0;

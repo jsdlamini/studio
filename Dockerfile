@@ -38,7 +38,7 @@ ENV HOSTNAME=0.0.0.0
 # .sty packages install into the app user's own texmf tree via tlmgr (no root).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      python3 python3-pip \
+      python3 python3-pip python3-pytest \
       latexmk texlive-extra-utils texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended texlive-fonts-extra texlive-science texlive-publishers texlive-pictures texlive-bibtex-extra biber pandoc python3-matplotlib g++ \
  && pip3 install --no-cache-dir --break-system-packages openpyxl==3.1.5 \
  && rm -rf /var/lib/apt/lists/* \

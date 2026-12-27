@@ -1,7 +1,6 @@
 "use client";
 
 import { SignInButton, UserButton, useAuth } from "@clerk/nextjs";
-import Link from "next/link";
 
 export default function AccountControls() {
   const { isLoaded, userId } = useAuth();
@@ -9,26 +8,11 @@ export default function AccountControls() {
 
   return (
     <div className="flex items-center gap-2">
-      <Link
-        href="/history"
-        className="hidden rounded-full border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-600 transition hover:border-cyan-300 hover:bg-cyan-50 hover:text-cyan-900 md:inline-flex"
-      >
-        History
-      </Link>
-      {isSignedIn ? (
-        <Link
-          href="/research-studio"
-          className="hidden rounded-full border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 transition hover:border-cyan-300 hover:bg-cyan-50 hover:text-cyan-900 md:inline-flex"
-        >
-          Projects
-        </Link>
-      ) : null}
-
       {isLoaded && !userId ? (
         <SignInButton mode="modal">
           <button
             type="button"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-800 transition hover:border-cyan-300 hover:bg-cyan-50 hover:text-cyan-900"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-border text-foreground hover:bg-muted"
             aria-label="Sign in or create account"
             title="Sign in or create account"
           >

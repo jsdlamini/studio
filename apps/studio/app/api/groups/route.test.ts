@@ -3,11 +3,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const authMock = vi.hoisted(() => vi.fn());
 const getUserRoleMock = vi.hoisted(() => vi.fn());
 const isCourseTeacherMock = vi.hoisted(() => vi.fn());
+const isCourseMemberMock = vi.hoisted(() => vi.fn());
 const resolveUserIdByEmailMock = vi.hoisted(() => vi.fn());
 const getEmailForUserMock = vi.hoisted(() => vi.fn());
 const listGroupsMock = vi.hoisted(() => vi.fn());
 const joinGroupMock = vi.hoisted(() => vi.fn());
 const switchGroupMock = vi.hoisted(() => vi.fn());
+const getGroupPolicyMock = vi.hoisted(() => vi.fn(async () => "approve"));
+const requestGroupMock = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
+const setGroupPolicyMock = vi.hoisted(() => vi.fn(async () => ({ accepted: 0, failed: [] })));
+const acceptGroupRequestsMock = vi.hoisted(() => vi.fn(async () => ({ accepted: 1, failed: [] })));
 const updateGroupMock = vi.hoisted(() => vi.fn());
 const createGroupMock = vi.hoisted(() => vi.fn());
 const deleteGroupMock = vi.hoisted(() => vi.fn());
@@ -26,6 +31,7 @@ vi.mock("@clerk/nextjs/server", () => ({
 vi.mock("@/lib/user-roles", () => ({
   getUserRole: getUserRoleMock,
   isCourseTeacher: isCourseTeacherMock,
+  isCourseMember: isCourseMemberMock,
   resolveUserIdByEmail: resolveUserIdByEmailMock,
   getEmailForUser: getEmailForUserMock,
 }));
@@ -44,6 +50,18 @@ vi.mock("@/lib/groups-store", () => ({
   listGroupStaff: listGroupStaffMock,
   assignStaff: assignStaffMock,
   unassignStaff: unassignStaffMock,
+  setGroupOpen: vi.fn(async () => true),
+  createGroupSet: vi.fn(async () => 3),
+  groupHasFixedRules: async () => true,
+  getGroupPolicy: getGroupPolicyMock,
+  requestGroup: requestGroupMock,
+  setGroupPolicy: setGroupPolicyMock,
+  acceptGroupRequests: acceptGroupRequestsMock,
+  declineGroupRequest: vi.fn(async () => true),
+  cancelGroupRequest: vi.fn(async () => undefined),
+  getMyGroupRequest: vi.fn(async () => null),
+  listGroupRequests: vi.fn(async () => [{ userId: "waiting" }]),
+  knownStudentDetails: vi.fn(async () => ({ name: "", surname: "", programme: "", studentId: "" })),
 }));
 
 import { GET, POST } from "./route";
@@ -75,6 +93,7 @@ beforeEach(() => {
   authMock.mockResolvedValue({ userId: "admin1" });
   getUserRoleMock.mockResolvedValue("admin");
   isCourseTeacherMock.mockResolvedValue(true);
+  isCourseMemberMock.mockResolvedValue(true);
   resolveUserIdByEmailMock.mockResolvedValue(null);
   getEmailForUserMock.mockResolvedValue("staff@example.com");
   getGroupCourseIdMock.mockResolvedValue(1);
@@ -132,10 +151,11 @@ describe("groups route update-member", () => {
       surname: "Dlamini",
       programme: "BSc IT",
       studentId: "654321",
-    });
+    }, true);
   });
 
   it("rejects assistants with 403", async () => {
+    isCourseTeacherMock.mockResolvedValue(false);
     getUserRoleMock.mockResolvedValue("assistant");
 
     const res = await POST(postRequest(validBody));
@@ -145,6 +165,7 @@ describe("groups route update-member", () => {
   });
 
   it("rejects plain users with 403", async () => {
+    isCourseTeacherMock.mockResolvedValue(false);
     getUserRoleMock.mockResolvedValue("user");
 
     const res = await POST(postRequest(validBody));
@@ -207,6 +228,7 @@ describe("groups route delete-member", () => {
   });
 
   it("rejects assistants with 403", async () => {
+    isCourseTeacherMock.mockResolvedValue(false);
     getUserRoleMock.mockResolvedValue("assistant");
 
     const res = await POST(postRequest(validDeleteBody));
@@ -216,6 +238,7 @@ describe("groups route delete-member", () => {
   });
 
   it("rejects plain users with 403", async () => {
+    isCourseTeacherMock.mockResolvedValue(false);
     getUserRoleMock.mockResolvedValue("user");
 
     const res = await POST(postRequest(validDeleteBody));
@@ -440,6 +463,30 @@ describe("groups route join/switch are course-scoped", () => {
   });
 });
 
+describe("groups route approval", () => {
+  const ask = { action: "join", groupId: "group-a", courseId: 1, name: "T", surname: "D", programme: "BSc IT", studentId: "654321" };
+
+  it("sends a student's choice to the lecturer, and lets them straight in when the groups are open", async () => {
+    isCourseTeacherMock.mockResolvedValue(false);
+    isCourseMemberMock.mockResolvedValue(true);
+    getGroupPolicyMock.mockResolvedValue("approve");
+    requestGroupMock.mockResolvedValue({ ok: true });
+    joinGroupMock.mockClear();
+    joinGroupMock.mockResolvedValue({ ok: true, members: 1 });
+    expect(await (await POST(postRequest(ask))).json()).toMatchObject({ pending: true });
+    expect(joinGroupMock).not.toHaveBeenCalled();
+    getGroupPolicyMock.mockResolvedValue("open");
+    expect(await (await POST(postRequest(ask))).json()).toMatchObject({ joined: true });
+  });
+
+  it("lets nobody but a course teacher answer requests or change the setting", async () => {
+    isCourseTeacherMock.mockResolvedValue(false);
+    for (const action of ["accept-requests", "decline-request", "set-policy"]) {
+      expect((await POST(postRequest({ action, courseId: 1, policy: "open", userIds: ["me"], memberUserId: "me", reason: "x" }))).status).toBe(403);
+    }
+  });
+});
+
 describe("groups route staff assignment", () => {
   it("assigns staff by memberUserId for a course teacher", async () => {
     const res = await POST(
@@ -463,7 +510,8 @@ describe("groups route staff assignment", () => {
   });
 
   it("rejects staff assignment without a resolvable user", async () => {
-    resolveUserIdByEmailMock.mockResolvedValue(null);
+    isCourseMemberMock.mockResolvedValue(true);
+  resolveUserIdByEmailMock.mockResolvedValue(null);
 
     const res = await POST(
       postRequest({ action: "assign-staff", groupId: "group-a", email: "nobody@example.com" })
@@ -501,5 +549,30 @@ describe("groups route staff assignment", () => {
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.staff).toEqual([{ userId: "u2", role: "assistant", email: "staff@example.com" }]);
+  });
+});
+
+describe("groups stay inside the class", () => {
+  beforeEach(() => {
+    getUserRoleMock.mockResolvedValue("user");
+    isCourseTeacherMock.mockResolvedValue(false);
+    isCourseMemberMock.mockResolvedValue(false);
+    listGroupsMock.mockResolvedValue([{ id: "g1", name: "A", courseId: 1, joined: false }]);
+  });
+
+  it("shows guests nothing", async () => {
+    authMock.mockResolvedValue({ userId: null });
+    expect((await GET(getRequest("http://localhost:3000/api/groups?courseId=1"))).status).toBe(401);
+  });
+
+  it("hides a course's groups from someone outside it", async () => {
+    const res = await GET(getRequest("http://localhost:3000/api/groups?courseId=1"));
+    expect((await res.json()).groups).toEqual([]);
+  });
+
+  it("does not let someone outside the course join a group", async () => {
+    const res = await POST(postRequest({ action: "join", groupId: "g1", courseId: 1 }));
+    expect(res.status).toBe(403);
+    expect(joinGroupMock).not.toHaveBeenCalled();
   });
 });

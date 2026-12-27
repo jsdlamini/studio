@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { SignInButton, useAuth, useUser } from "@clerk/nextjs";
 import { Button } from "@wiserfiles/ui/button";
 import {
@@ -30,7 +31,8 @@ import {
   UserPlusIcon,
   PlusIcon,
 } from "lucide-react";
-import { CLASS_ASSESS_GROUP, VALID_PROGRAMMES } from "@/lib/groups";
+import { CLASS_ASSESS_GROUP, VALID_PROGRAMMES, checkStudentDetails, hasFixedStudentRules } from "@/lib/groups";
+import type { MyGroupRequest } from "@/lib/groups-store";
 import { filterAssessStudents } from "@/lib/assess-filter";
 import { capTest3, computeContinuousAssessment, formatCa, TEST3_CAP } from "@/lib/assessment-ca";
 
@@ -46,6 +48,7 @@ type GroupItem = {
   joined: boolean;
   courseId: number | null;
   canAssess: boolean;
+  isOpen: boolean;
 };
 
 type AssessData = {
@@ -65,10 +68,25 @@ type AssessData = {
   lockedItemIds: number[];
 };
 
+/** An empty box means the usual number. Zero really means none. */
+const countOr = (text: string, usual: number) => (text.trim() === "" || Number.isNaN(Number(text)) ? usual : Number(text));
+
 type StaffMember = { userId: string; role: string; email: string };
 
-export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: number; courseCode: string }) {
+export default function CourseGroupsPanel({
+  courseId,
+  courseCode,
+  institution,
+  label = "Practical groups",
+}: {
+  courseId: number;
+  courseCode: string;
+  institution: string;
+  label?: string;
+}) {
+  const fixedRules = hasFixedStudentRules(institution);
   const { isSignedIn } = useAuth();
+  const router = useRouter();
   const { user: clerkUser } = useUser();
 
   const [open, setOpen] = useState(false);
@@ -79,6 +97,11 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
   const [isCourseTeacher, setIsCourseTeacher] = useState(false);
   const [buttons, setButtons] = useState<Record<string, boolean> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [me, setMe] = useState({ name: "", surname: "", programme: "", studentId: "" });
+  const [needsApproval, setNeedsApproval] = useState(false);
+  const [myRequest, setMyRequest] = useState<MyGroupRequest | null>(null);
+  const [setCount, setSetCount] = useState("4");
+  const [setSize, setSetSize] = useState("50");
 
   // join dialog
   const [joinGroupId, setJoinGroupId] = useState<string | null>(null);
@@ -156,12 +179,18 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
         isAdmin?: boolean;
         isAssistant?: boolean;
         isCourseTeacher?: boolean;
+        me?: typeof me;
+        policy?: string;
+        myRequest?: MyGroupRequest | null;
       } | null;
       if (!gRes.ok || !gData?.groups) {
         setError("Couldn't load the groups. Please try again.");
         return;
       }
       setGroups(gData.groups);
+      if (gData.me) setMe(gData.me);
+      setNeedsApproval(gData.policy === "approve" && !gData.isCourseTeacher);
+      setMyRequest(gData.myRequest ?? null);
       setIsAdmin(Boolean(gData.isAdmin));
       setIsCourseTeacher(Boolean(gData.isCourseTeacher));
       setError("");
@@ -186,10 +215,10 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
 
   function openJoinGroup(g: GroupItem) {
     setJoinGroupId(g.id);
-    setJoinName(clerkUser?.firstName || "");
-    setJoinSurname(clerkUser?.lastName || "");
-    setJoinProgramme("");
-    setJoinStudentId("");
+    setJoinName(me.name || clerkUser?.firstName || "");
+    setJoinSurname(me.surname || clerkUser?.lastName || "");
+    setJoinProgramme(me.programme);
+    setJoinStudentId(me.studentId);
     setJoinError("");
   }
 
@@ -198,9 +227,8 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
     if (!groupId) return;
     const name = joinName.trim();
     const surname = joinSurname.trim();
-    if (!name || !surname) return setJoinError("Name and surname are required.");
-    if (!joinProgramme) return setJoinError("Choose a programme.");
-    if (!/^\d{6}$|^\d{9}$/.test(joinStudentId.trim())) return setJoinError("Student ID must be 6 or 9 digits.");
+    const wrong = checkStudentDetails({ name, surname, programme: joinProgramme, studentId: joinStudentId }, fixedRules);
+    if (wrong) return setJoinError(wrong);
     setJoinError("");
     setBusy(groupId);
     try {
@@ -209,10 +237,10 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "join", groupId, courseId, name, surname, programme: joinProgramme, studentId: joinStudentId.trim() }),
       });
-      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      const data = (await res.json().catch(() => null)) as { error?: string; pending?: boolean } | null;
       if (!res.ok) setJoinError(data?.error || "Could not join the group.");
       else {
-        showToast("Joined the group.", "success");
+        showToast(data?.pending ? "Request sent. Your lecturer will answer it." : "Joined the group.", "success");
         setJoinGroupId(null);
       }
       await loadGroups();
@@ -238,11 +266,11 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "switch", groupId: switchFromGroupId, toGroupId, courseId }),
       });
-      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      const data = (await res.json().catch(() => null)) as { error?: string; pending?: boolean } | null;
       if (!res.ok) setSwitchError(data?.error || "Could not switch groups.");
       else {
         setSwitchFromGroupId(null);
-        showToast("Switched group — your marks moved with you.", "success");
+        showToast(data?.pending ? "Request sent. You stay in your group until your lecturer accepts." : "Switched group. Your marks moved with you.", "success");
         await loadGroups();
       }
     } catch {
@@ -359,9 +387,8 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
     if (!target) return;
     const name = editStudentName.trim();
     const surname = editStudentSurname.trim();
-    if (!name || !surname) return setEditStudentError("Name and surname are required.");
-    if (!/^\d{6}$|^\d{9}$/.test(editStudentId.trim())) return setEditStudentError("Student ID must be 6 or 9 digits.");
-    if (!editStudentProgramme) return setEditStudentError("Choose a programme.");
+    const wrong = checkStudentDetails({ name, surname, programme: editStudentProgramme, studentId: editStudentId }, fixedRules);
+    if (wrong) return setEditStudentError(wrong);
     setEditStudentError("");
     setEditStudentBusy(true);
     try {
@@ -450,9 +477,9 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
           name: editName,
           schedule: editSchedule,
           capacity: Number(editCapacity) || 50,
-          sessionCount: Number(editSessionCount) || 4,
-          testCount: Number(editTestCount) || 3,
-          examCount: Number(editExamCount) || 1,
+          sessionCount: countOr(editSessionCount, 4),
+          testCount: countOr(editTestCount, 3),
+          examCount: countOr(editExamCount, 1),
         }),
       });
       if (!res.ok) {
@@ -464,6 +491,31 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
       await loadGroups();
     } catch {
       setEditError("Could not update the group.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const asked = (groupId: string) => myRequest?.status === "pending" && myRequest.groupId === groupId;
+
+  async function send(body: Record<string, unknown>, busyId: string): Promise<boolean> {
+    setBusy(busyId);
+    try {
+      const res = await fetch("/api/groups", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ courseId, ...body }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        showToast(data?.error || "That didn't work. Try again.", "error");
+        return false;
+      }
+      await loadGroups();
+      return true;
+    } catch {
+      showToast("That didn't work. Check your connection and try again.", "error");
+      return false;
     } finally {
       setBusy(null);
     }
@@ -494,9 +546,9 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
           name: editName,
           schedule: editSchedule,
           capacity: Number(editCapacity) || 50,
-          sessionCount: Number(editSessionCount) || 4,
-          testCount: Number(editTestCount) || 3,
-          examCount: Number(editExamCount) || 1,
+          sessionCount: countOr(editSessionCount, 4),
+          testCount: countOr(editTestCount, 3),
+          examCount: countOr(editExamCount, 1),
         }),
       });
       if (!res.ok) {
@@ -600,39 +652,43 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
     }
   }
 
-  const canAssessClass = buttons ? Boolean(buttons.assessClass) : isAdmin;
+  const canAssessClass = isCourseTeacher || (buttons ? Boolean(buttons.assessClass) : isAdmin);
 
   return (
     <>
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="studio-btn studio-btn-secondary"
-        style={{ height: "auto", padding: "4px 10px", fontSize: 11 }}
+        className="studio-course-tokens studio-btn studio-btn-primary"
+        style={{ minHeight: 36, padding: "6px 14px", fontSize: 13 }}
         title={`Practical groups for ${courseCode}`}
       >
         <UsersIcon size={14} aria-hidden="true" />
-        Practical groups
+        {label}
       </button>
 
       {open ? (
-        <Dialog open onOpenChange={(next) => { if (!next) setOpen(false); }}>
-          <DialogContent className="sm:max-w-3xl max-h-[85vh] overflow-y-auto overscroll-contain">
+        <Dialog open onOpenChange={(next) => { if (!next) { setOpen(false); router.refresh(); } }}>
+          <DialogContent className="studio-course-tokens sm:max-w-3xl max-h-[85vh] overflow-y-auto overscroll-contain">
             <DialogHeader>
-              <DialogTitle>Practical groups — {courseCode}</DialogTitle>
+              <DialogTitle>Practical groups, {courseCode}</DialogTitle>
               <DialogDescription>
-                Join a practical group — up to 50 students per group.
+                {isCourseTeacher
+                  ? "Close a group to keep it as it is. Students can still switch to any open group with space."
+                  : needsApproval
+                    ? "Ask for one group. Your lecturer accepts you, and you can ask to move later."
+                    : "Choose one group. You can switch later to any open group that has space."}
               </DialogDescription>
             </DialogHeader>
 
             {isSignedIn && (isAdmin || canAssessClass) ? (
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
-                {canAssessClass ? (
+                {canAssessClass && groups.length ? (
                   <button
                     type="button"
                     onClick={() => void openAssess(CLASS_ASSESS_GROUP)}
-                    className="studio-btn"
-                    style={{ background: "linear-gradient(135deg,#9333ea,#d946ef)", color: "#fff", border: "none", fontWeight: 700, height: 30, fontSize: 11, padding: "0 10px" }}
+                    className="studio-btn studio-btn-secondary"
+                    style={{ height: 30, fontSize: 11, padding: "0 10px" }}
                     title="Assess all students across every group in this course"
                   >
                     <ClipboardListIcon size={14} aria-hidden="true" />
@@ -647,7 +703,7 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
                     New group
                   </button>
                 ) : null}
-                {isAdmin ? (
+                {(isAdmin || isCourseTeacher) && groups.length ? (
                   <>
                     <a href={`/api/groups/pdf?group=all&courseId=${courseId}`} download className="studio-btn studio-btn-ghost" style={{ height: 30, fontSize: 11, padding: "0 10px", textDecoration: "none" }} title="Download all students with marks (PDF)">
                       <FileTextIcon size={14} aria-hidden="true" />
@@ -682,17 +738,58 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
               </div>
             ) : loading ? (
               <p style={{ fontSize: 12, color: "var(--text-muted, #64748b)" }}>Loading groups…</p>
+            ) : !groups.length ? (
+              isCourseTeacher ? (
+                <form
+                  className="flex flex-col gap-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void send({ action: "create-set", count: Number(setCount), capacity: Number(setSize) }, "__set__");
+                  }}
+                >
+                  <p className="text-sm">This makes Group A, Group B and so on. You can rename them and add times afterwards.</p>
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div className="w-32 space-y-1.5">
+                      <Label htmlFor="set-count">Groups</Label>
+                      <Input id="set-count" type="number" min={1} max={26} value={setCount} onChange={(e) => setSetCount(e.target.value)} />
+                    </div>
+                    <div className="w-32 space-y-1.5">
+                      <Label htmlFor="set-size">Students in each</Label>
+                      <Input id="set-size" type="number" min={1} max={200} value={setSize} onChange={(e) => setSetSize(e.target.value)} />
+                    </div>
+                    <Button type="submit" disabled={busy === "__set__" || !Number(setCount) || !Number(setSize)}>
+                      {busy === "__set__" ? "Creating…" : "Create groups"}
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <p className="text-sm">This course has no groups yet.</p>
+              )
             ) : (
+              <>
+              {myRequest ? (
+                <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted p-3 text-sm">
+                  <p className="min-w-0 flex-1 basis-56">
+                    {myRequest.status === "pending"
+                      ? `You asked for ${myRequest.groupName}. Your lecturer has not answered yet.`
+                      : `Your lecturer did not accept you in ${myRequest.groupName}.`}
+                    {myRequest.reason ? <strong className="mt-1 block">{myRequest.reason}</strong> : null}
+                  </p>
+                  {myRequest.status === "pending" ? (
+                    <Button variant="outline" disabled={busy === "__cancel__"} onClick={() => void send({ action: "cancel-request" }, "__cancel__")}>Cancel request</Button>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="studio-groups-grid">
                 {groups.map((g) => {
                   const full = g.members >= g.capacity;
                   const pct = Math.min(100, Math.round((g.members / g.capacity) * 100));
-                  const pctColor = full ? "#ef4444" : pct >= 70 ? "#f59e0b" : "#4ade80";
+                  const pctColor = full ? "var(--danger-color)" : pct >= 70 ? "var(--warning-color, #b45309)" : "var(--accent-color)";
                   const inAnyGroup = groups.some((x) => x.joined);
                   return (
                     <article key={g.id} className="studio-group-card">
                       <div>
-                        <p className="studio-group-name">{g.name}</p>
+                        <p className="studio-group-name">{g.name}{g.isOpen ? "" : " (closed)"}</p>
                         <p className="studio-group-schedule">{g.schedule}</p>
                       </div>
                       <div className="studio-group-capacity">
@@ -706,10 +803,10 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
                             <ArrowRightLeftIcon size={14} aria-hidden="true" />
                             Switch
                           </button>
-                        ) : !inAnyGroup ? (
-                          <button type="button" onClick={() => openJoinGroup(g)} disabled={full || busy === g.id} className="studio-btn studio-btn-primary" style={{ height: 30, fontSize: 11, padding: "0 12px" }}>
+                        ) : !inAnyGroup && !isCourseTeacher ? (
+                          <button type="button" onClick={() => openJoinGroup(g)} disabled={full || !g.isOpen || busy === g.id || asked(g.id)} className="studio-btn studio-btn-primary" style={{ height: 30, fontSize: 11, padding: "0 12px" }}>
                             <LogInIcon size={14} aria-hidden="true" />
-                            {full ? "Full" : busy === g.id ? "Joining…" : "Join group"}
+                            {asked(g.id) ? "Asked" : !g.isOpen ? "Closed" : full ? "Full" : busy === g.id ? "Sending…" : needsApproval ? "Ask to join" : "Join group"}
                           </button>
                         ) : null}
                         {g.joined && (!buttons || buttons.scores) ? (
@@ -730,13 +827,16 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
                               <UsersIcon size={14} aria-hidden="true" />
                               Staff
                             </button>
+                            <button type="button" onClick={() => void send({ action: "set-open", groupId: g.id, isOpen: !g.isOpen }, g.id)} disabled={busy === g.id} className="studio-btn studio-btn-ghost" style={{ height: 30, fontSize: 11, padding: "0 10px" }} title={g.isOpen ? "Let nobody else join this group" : "Let students join this group"}>
+                              {g.isOpen ? "Close" : "Open"}
+                            </button>
                             <button type="button" onClick={() => openEditGroup(g)} className="studio-btn studio-btn-ghost" style={{ height: 30, fontSize: 11, padding: "0 10px" }} title="Edit group">
                               <PencilIcon size={14} aria-hidden="true" />
                               Edit
                             </button>
                           </>
                         ) : null}
-                        {isAdmin ? (
+                        {isAdmin || isCourseTeacher ? (
                           <>
                             <a href={`/api/groups/pdf?group=${g.id}`} download className="studio-btn studio-btn-ghost" style={{ height: 30, fontSize: 11, padding: "0 10px", textDecoration: "none" }} title="Download roster PDF (with marks)">
                               <FileTextIcon size={14} aria-hidden="true" />
@@ -757,6 +857,7 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
                   );
                 })}
               </div>
+              </>
             )}
           </DialogContent>
         </Dialog>
@@ -765,10 +866,10 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
       {/* Join dialog */}
       {joinGroupId ? (
         <Dialog open onOpenChange={(next) => { if (!next) setJoinGroupId(null); }}>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent className="studio-course-tokens sm:max-w-md">
             <DialogHeader>
-              <DialogTitle>Join {groups.find((g) => g.id === joinGroupId)?.name || "group"}</DialogTitle>
-              <DialogDescription>Enter your name, surname, and programme to join this group.</DialogDescription>
+              <DialogTitle>{needsApproval ? "Ask to join" : "Join"} {groups.find((g) => g.id === joinGroupId)?.name || "group"}</DialogTitle>
+              <DialogDescription>Check your details. You only fill them in once.</DialogDescription>
             </DialogHeader>
             <div className="space-y-3">
               <div className="space-y-1.5">
@@ -781,16 +882,20 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="join-student-id">Student ID</Label>
-                <Input id="join-student-id" value={joinStudentId} onChange={(e) => setJoinStudentId(e.target.value)} placeholder="6 or 9 digits" inputMode="numeric" />
+                <Input id="join-student-id" value={joinStudentId} onChange={(e) => setJoinStudentId(e.target.value)} placeholder={fixedRules ? "6 or 9 digits" : "Your student number"} inputMode={fixedRules ? "numeric" : undefined} />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="join-programme">Programme</Label>
-                <select id="join-programme" value={joinProgramme} onChange={(e) => setJoinProgramme(e.target.value)} className="studio-sort-select" style={{ width: "100%" }}>
-                  <option value="">Select programme</option>
-                  {VALID_PROGRAMMES.map((p) => (
-                    <option key={p} value={p}>{p}</option>
-                  ))}
-                </select>
+                <Label htmlFor="join-programme">Programme{fixedRules ? "" : " (optional)"}</Label>
+                {fixedRules ? (
+                  <select id="join-programme" value={joinProgramme} onChange={(e) => setJoinProgramme(e.target.value)} className="studio-sort-select" style={{ width: "100%" }}>
+                    <option value="">Select programme</option>
+                    {VALID_PROGRAMMES.map((p) => (
+                      <option key={p} value={p}>{p}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <Input id="join-programme" value={joinProgramme} onChange={(e) => setJoinProgramme(e.target.value)} />
+                )}
               </div>
               {joinError ? <p className="text-xs font-semibold text-[var(--danger)]">{joinError}</p> : null}
             </div>
@@ -798,7 +903,7 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
               <Button variant="outline" onClick={() => setJoinGroupId(null)}>Cancel</Button>
               <Button onClick={() => void submitJoinGroup()} disabled={busy === joinGroupId}>
                 <LogInIcon aria-hidden="true" />
-                {busy === joinGroupId ? "Joining…" : "Join group"}
+                {busy === joinGroupId ? "Sending…" : needsApproval ? "Send request" : "Join group"}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -808,19 +913,19 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
       {/* Switch dialog */}
       {switchFromGroupId ? (
         <Dialog open onOpenChange={(next) => { if (!next) setSwitchFromGroupId(null); }}>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent className="studio-course-tokens sm:max-w-md">
             <DialogHeader>
               <DialogTitle>Switch group</DialogTitle>
               <DialogDescription>
                 Moving from {groups.find((g) => g.id === switchFromGroupId)?.name || "this group"}.
-                Your practical and test marks move with you.
+                {needsApproval ? "You stay there until your lecturer accepts. Your marks move with you." : "Your practical and test marks move with you."}
               </DialogDescription>
             </DialogHeader>
             {switchError ? <p className="text-xs font-semibold text-[var(--danger)]">{switchError}</p> : null}
             {(() => {
-              const options = groups.filter((g) => g.id !== switchFromGroupId && !g.joined && g.members < g.capacity);
+              const options = groups.filter((g) => g.id !== switchFromGroupId && !g.joined && g.isOpen && g.members < g.capacity);
               if (options.length === 0) {
-                return <p style={{ fontSize: 12, color: "var(--text-muted, #64748b)" }}>No other groups have space available right now.</p>;
+                return <p style={{ fontSize: 12, color: "var(--text-muted, #64748b)" }}>No other group is open with space right now.</p>;
               }
               return (
                 <div className="space-y-2">
@@ -828,10 +933,10 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
                     <div key={g.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
                       <div>
                         <p style={{ fontWeight: 600, fontSize: 13 }}>{g.name}</p>
-                        <p style={{ fontSize: 11, color: "var(--text-muted, #64748b)" }}>{g.schedule} · {g.members}/{g.capacity}</p>
+                        <p style={{ fontSize: 11, color: "var(--text-muted, #64748b)" }}>{g.schedule ? `${g.schedule}, ` : ""}{g.members} of {g.capacity}</p>
                       </div>
-                      <Button variant="outline" onClick={() => void submitSwitchGroup(g.id)} disabled={switchBusy === g.id}>
-                        {switchBusy === g.id ? "Switching…" : "Switch"}
+                      <Button variant="outline" onClick={() => void submitSwitchGroup(g.id)} disabled={switchBusy === g.id || asked(g.id)}>
+                        {asked(g.id) ? "Asked" : switchBusy === g.id ? "Sending…" : needsApproval ? "Ask to move" : "Switch"}
                       </Button>
                     </div>
                   ))}
@@ -848,7 +953,7 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
       {/* Scores dialog */}
       {scoresGroupId ? (
         <Dialog open onOpenChange={(next) => { if (!next) setScoresGroupId(null); }}>
-          <DialogContent className="sm:max-w-xl">
+          <DialogContent className="studio-course-tokens sm:max-w-xl">
             <DialogHeader>
               <DialogTitle>My scores — {groups.find((g) => g.id === scoresGroupId)?.name || "group"}</DialogTitle>
               <DialogDescription>Your practical, test, and exam marks, as released by your course staff.</DialogDescription>
@@ -939,7 +1044,7 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
       {/* Assess dialog */}
       {assessGroupId ? (
         <Dialog open onOpenChange={(next) => { if (!next) setAssessGroupId(null); }}>
-          <DialogContent className="sm:max-w-screen-2xl sm:h-[88vh] flex flex-col overflow-hidden">
+          <DialogContent className="studio-course-tokens sm:max-w-screen-2xl sm:h-[88vh] flex flex-col overflow-hidden">
             <DialogHeader>
               <DialogTitle>{assessGroupId === CLASS_ASSESS_GROUP ? "Assess whole class" : `Assess ${groups.find((g) => g.id === assessGroupId)?.name || "group"}`}</DialogTitle>
               <DialogDescription>Enter marks per practical, test, and examination.</DialogDescription>
@@ -965,7 +1070,7 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
               const lockedSet = new Set(assessData.lockedItemIds);
               const thAttrs = (s: { id: number; title: string; maxMarks: number }) =>
                 lockedSet.has(s.id)
-                  ? { title: `${s.title} — editing window closed`, glyph: " 🔒" }
+                  ? { title: `${s.title} — editing window closed`, glyph: " (locked)" }
                   : { title: `Max ${s.maxMarks} marks`, glyph: "" };
               const filtered = filterAssessStudents(assessData.students, assessSearch);
               const searching = assessSearch.trim().length > 0;
@@ -1151,7 +1256,7 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
       {/* Edit group dialog */}
       {editGroupId ? (
         <Dialog open onOpenChange={(next) => { if (!next) setEditGroupId(null); }}>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent className="studio-course-tokens sm:max-w-md">
             <DialogHeader>
               <DialogTitle>Edit group</DialogTitle>
               <DialogDescription>Change the group name, schedule, or capacity.</DialogDescription>
@@ -1197,7 +1302,7 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
       {/* Create group dialog */}
       {createOpen ? (
         <Dialog open onOpenChange={(next) => { if (!next) setCreateOpen(false); }}>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent className="studio-course-tokens sm:max-w-md">
             <DialogHeader>
               <DialogTitle>New practical group</DialogTitle>
               <DialogDescription>Create a new group students can join.</DialogDescription>
@@ -1243,7 +1348,7 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
       {/* Edit student dialog */}
       {editStudent ? (
         <Dialog open onOpenChange={(next) => { if (!next) setEditStudent(null); }}>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent className="studio-course-tokens sm:max-w-md">
             <DialogHeader>
               <DialogTitle>Edit student</DialogTitle>
               <DialogDescription>Update the name, student ID, and programme for this student.</DialogDescription>
@@ -1263,12 +1368,14 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="edit-student-programme">Programme</Label>
-                <select id="edit-student-programme" value={editStudentProgramme} onChange={(e) => setEditStudentProgramme(e.target.value)} className="studio-sort-select" style={{ width: "100%" }}>
+                {!fixedRules ? (
+                  <Input id="edit-student-programme" value={editStudentProgramme} onChange={(e) => setEditStudentProgramme(e.target.value)} />
+                ) : <select id="edit-student-programme" value={editStudentProgramme} onChange={(e) => setEditStudentProgramme(e.target.value)} className="studio-sort-select" style={{ width: "100%" }}>
                   <option value="">Select programme</option>
                   {VALID_PROGRAMMES.map((p) => (
                     <option key={p} value={p}>{p}</option>
                   ))}
-                </select>
+                </select>}
               </div>
               {editStudentError ? <p className="text-xs font-semibold text-[var(--danger)]">{editStudentError}</p> : null}
             </div>
@@ -1286,7 +1393,7 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
       {/* Delete student dialog */}
       {deleteStudent ? (
         <Dialog open onOpenChange={(next) => { if (!next) setDeleteStudent(null); }}>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent className="studio-course-tokens sm:max-w-md">
             <DialogHeader>
               <DialogTitle>Delete student</DialogTitle>
               <DialogDescription>
@@ -1309,7 +1416,7 @@ export default function CourseGroupsPanel({ courseId, courseCode }: { courseId: 
       {/* Staff assignment dialog */}
       {staffGroupId ? (
         <Dialog open onOpenChange={(next) => { if (!next) setStaffGroupId(null); }}>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent className="studio-course-tokens sm:max-w-md">
             <DialogHeader>
               <DialogTitle>Group staff — {groups.find((g) => g.id === staffGroupId)?.name || "group"}</DialogTitle>
               <DialogDescription>Assign assistants or lecturers to teach and assess this group.</DialogDescription>

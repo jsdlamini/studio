@@ -60,3 +60,15 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
+
+  sandbox:
+    name: Sandbox isolation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-pytest python3-matplotlib g++
+      # Root is needed to check that jobs run as separate users.
+      - run: sudo "$(which node)" --test scripts/sandbox-runner.test.mjs

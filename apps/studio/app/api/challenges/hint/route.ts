@@ -19,7 +19,7 @@ export async function POST(request: Request) {
   if (!body?.challengeId) return jsonError("challengeId is required.", 400);
 
   await ensureMigrated();
-  const ch = await db.query(`SELECT hints, hint_cost FROM wiserfiles_challenges WHERE id = $1`, [body.challengeId]);
+  const ch = await db.query(`SELECT hints, hint_cost FROM wiserfiles_challenges WHERE id = $1 AND course_id IS NULL`, [body.challengeId]);
   if (!ch.rows.length) return jsonError("Challenge not found.", 404);
 
   const hints = Array.isArray(ch.rows[0].hints) ? ch.rows[0].hints : [];

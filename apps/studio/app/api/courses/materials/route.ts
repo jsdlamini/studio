@@ -1,147 +1,84 @@
+import { rm } from "node:fs/promises";
 import { auth } from "@clerk/nextjs/server";
-import { db, ensureMigrated } from "@/lib/db";
-import { isCourseTeacher } from "@/lib/user-roles";
+import { noteProblem, webAddress } from "@/lib/course-notes";
+import { copyMaterials, courseAccess, isStaff, listMaterials, materialFile, type MaterialKind } from "@/lib/course-teaching";
+import { db } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function jsonError(msg: string, status: number) {
-  return Response.json({ error: msg }, { status });
+function jsonError(message: string, status: number) {
+  return Response.json({ error: message }, { status });
 }
 
-const MATERIAL_KINDS = ["note", "link", "video"] as const;
-type MaterialKind = (typeof MATERIAL_KINDS)[number];
+const KINDS: MaterialKind[] = ["note", "link", "video", "file"];
+const MAX_NOTE = 200_000;
 
-function isMaterialKind(value: unknown): value is MaterialKind {
-  return typeof value === "string" && (MATERIAL_KINDS as readonly string[]).includes(value);
-}
-
-// A course's membership container is its single cohort. Mirror the active
-// membership check used by GET /api/courses so any enrolled student (not just
-// teachers) can read materials for their own course.
-async function isActiveMember(userId: string, courseId: number): Promise<boolean> {
-  const member = await db.query(
-    `SELECT 1 FROM wiserfiles_enrollments e
-     JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
-     WHERE c.course_id = $1 AND e.user_id = $2 AND e.status = 'active'
-     LIMIT 1`,
-    [courseId, userId]
-  );
-  return member.rows.length > 0;
-}
-
-// GET: list materials for a course, allowed for the course teacher or any
-// active member. Non-members get a 403 (they must not learn about the course).
+// Members only: outsiders must not learn anything about the course. Students
+// get neither drafts nor the answers to quick checks.
 export async function GET(request: Request) {
   const { userId } = await auth();
   if (!userId) return jsonError("Sign in required.", 401);
-  await ensureMigrated();
-
-  const url = new URL(request.url);
-  const courseId = Number(url.searchParams.get("courseId"));
+  const courseId = Number(new URL(request.url).searchParams.get("courseId"));
   if (!courseId) return jsonError("courseId is required.", 400);
-
-  const course = await db.query(`SELECT id FROM wiserfiles_courses WHERE id = $1`, [courseId]);
-  if (!course.rows.length) return jsonError("Course not found.", 404);
-
-  const isTeacher = await isCourseTeacher(userId, courseId);
-  if (!isTeacher && !(await isActiveMember(userId, courseId))) {
-    return jsonError("You are not a member of this course.", 403);
-  }
-
-  const materials = await db.query(
-    `SELECT id, course_id, author_id, kind, title, body, created_at, updated_at
-     FROM wiserfiles_course_materials
-     WHERE course_id = $1
-     ORDER BY created_at DESC, id DESC`,
-    [courseId]
-  );
-
-  return Response.json({ isTeacher, materials: materials.rows });
+  const access = await courseAccess(userId, courseId);
+  if (!access) return jsonError("You are not a member of this course.", 403);
+  return Response.json({ isTeacher: access === "teacher", materials: await listMaterials(courseId, userId, isStaff(access)) });
 }
 
-// POST { action: "create" | "update" | "delete", ... } — course teacher/admin
-// only. Every mutation re-checks the teacher gate server-side; a student must
-// never be able to create, edit, or delete materials regardless of the UI.
 export async function POST(request: Request) {
   const { userId } = await auth();
   if (!userId) return jsonError("Sign in required.", 401);
-
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!body) return jsonError("Invalid payload.", 400);
+  const courseId = Number(body?.courseId);
+  if (!body || !courseId) return jsonError("Invalid payload.", 400);
+  if ((await courseAccess(userId, courseId)) !== "teacher") return jsonError("Teacher access required.", 403);
+  const materialId = Number(body.materialId) || 0;
 
-  await ensureMigrated();
-
-  const courseId = Number(body.courseId);
-  if (!courseId) return jsonError("courseId is required.", 400);
-
-  // Guard against a teacher/admin operating on a nonexistent course id.
-  const course = await db.query(`SELECT id FROM wiserfiles_courses WHERE id = $1`, [courseId]);
-  if (!course.rows.length) return jsonError("Course not found.", 404);
-
-  if (!(await isCourseTeacher(userId, courseId))) {
-    return jsonError("Teacher access required.", 403);
+  if (body.action === "copy-from") {
+    const from = Number(body.fromCourseId);
+    if (!from || from === courseId) return jsonError("Choose another course.", 400);
+    if ((await courseAccess(userId, from)) !== "teacher") return jsonError("You can only copy from a course you teach.", 403);
+    return Response.json({ copied: await copyMaterials(from, courseId, userId) });
   }
-
-  if (body.action === "create") {
-    const kind = body.kind ?? "note";
-    if (!isMaterialKind(kind)) return jsonError("Invalid material kind.", 400);
-    const title = String(body.title || "").trim();
-    const content = String(body.body ?? "").trim();
-    if (!title) return jsonError("Title is required.", 400);
-    if (kind !== "note" && !content) return jsonError("URL is required.", 400);
-
-    const material = await db.query(
-      `INSERT INTO wiserfiles_course_materials (course_id, author_id, kind, title, body)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, course_id, author_id, kind, title, body, created_at, updated_at`,
-      [courseId, userId, kind, title, content]
-    );
-    return Response.json({ material: material.rows[0] });
+  if (body.action === "set-draft") {
+    await db.query(`UPDATE wiserfiles_course_materials SET is_draft = $3 WHERE id = $1 AND course_id = $2`, [materialId, courseId, body.isDraft === true]);
+    return Response.json({ ok: true });
   }
-
-  if (body.action === "update") {
-    const materialId = Number(body.materialId);
-    if (!materialId) return jsonError("materialId is required.", 400);
-    const kind = body.kind ?? "note";
-    if (!isMaterialKind(kind)) return jsonError("Invalid material kind.", 400);
-    const title = String(body.title || "").trim();
-    const content = String(body.body ?? "").trim();
-    if (!title) return jsonError("Title is required.", 400);
-    if (kind !== "note" && !content) return jsonError("URL is required.", 400);
-
-    const existing = await db.query(
-      `SELECT id FROM wiserfiles_course_materials WHERE id = $1 AND course_id = $2`,
-      [materialId, courseId]
-    );
-    if (!existing.rows.length) return jsonError("Material not found.", 404);
-
-    const material = await db.query(
-      `UPDATE wiserfiles_course_materials
-       SET kind = $3, title = $4, body = $5, updated_at = NOW()
-       WHERE id = $1 AND course_id = $2
-       RETURNING id, course_id, author_id, kind, title, body, created_at, updated_at`,
-      [materialId, courseId, kind, title, content]
-    );
-    return Response.json({ material: material.rows[0] });
-  }
-
   if (body.action === "delete") {
-    const materialId = Number(body.materialId);
-    if (!materialId) return jsonError("materialId is required.", 400);
-
-    const existing = await db.query(
-      `SELECT id FROM wiserfiles_course_materials WHERE id = $1 AND course_id = $2`,
-      [materialId, courseId]
-    );
-    if (!existing.rows.length) return jsonError("Material not found.", 404);
-
-    await db.query(
-      `DELETE FROM wiserfiles_course_materials WHERE id = $1 AND course_id = $2`,
-      [materialId, courseId]
-    );
+    const gone = await db.query(`DELETE FROM wiserfiles_course_materials WHERE id = $1 AND course_id = $2 RETURNING kind`, [materialId, courseId]);
+    if (!gone.rows.length) return jsonError("Not found.", 404);
+    if (gone.rows[0].kind === "file") await rm(materialFile(courseId, materialId), { force: true });
     return Response.json({ ok: true });
   }
 
-  return jsonError("Unknown action.", 400);
+  if (body.action !== "create" && body.action !== "update") return jsonError("Unknown action.", 400);
+  const kind = (body.kind ?? "note") as MaterialKind;
+  // Files arrive through their own upload; here only their name can change.
+  if (!KINDS.includes(kind) || (kind === "file" && body.action === "create")) return jsonError("Invalid material kind.", 400);
+  const title = String(body.title || "").trim().slice(0, 200);
+  const topic = String(body.topic || "").trim().slice(0, 80);
+  const isDraft = body.isDraft === true;
+  let content = String(body.body ?? "").trim();
+  if (!title) return jsonError("Title is required.", 400);
+  if (content.length > MAX_NOTE) return jsonError("That note is too long. Split it into two.", 400);
+  if (kind === "note") {
+    const problem = noteProblem(content);
+    if (problem) return jsonError(problem, 400);
+  } else if (kind !== "file") {
+    const address = webAddress(content);
+    if (!address) return jsonError("Paste a full web address, such as https://example.com.", 400);
+    content = address;
+  }
+  const saved = body.action === "create"
+    ? await db.query(
+        `INSERT INTO wiserfiles_course_materials (course_id, author_id, kind, title, body, topic, is_draft) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+        [courseId, userId, kind, title, content, topic, isDraft]
+      )
+    : await db.query(
+        `UPDATE wiserfiles_course_materials SET title = $3, body = CASE WHEN kind = 'file' THEN body ELSE $4 END, topic = $5, is_draft = $6, updated_at = NOW()
+         WHERE id = $1 AND course_id = $2 AND (kind = 'file') = ($7 = 'file') RETURNING id`,
+        [materialId, courseId, title, content, topic, isDraft, kind]
+      );
+  return saved.rows.length ? Response.json({ ok: true, id: saved.rows[0].id }) : jsonError("Not found.", 404);
 }

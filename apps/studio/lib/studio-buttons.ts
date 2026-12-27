@@ -1,6 +1,6 @@
 import { db, ensureMigrated } from "@/lib/db";
 
-export const BUTTON_KEYS = ["newProject", "template", "learn", "contests", "groups", "scores", "assessClass", "editStudent", "deleteStudent"] as const;
+export const BUTTON_KEYS = ["newProject", "learn", "contests", "groups", "scores", "assessClass", "editStudent", "deleteStudent"] as const;
 export type ButtonKey = (typeof BUTTON_KEYS)[number];
 export type ButtonVisibility = Record<ButtonKey, boolean>;
 export type ButtonRole = "user" | "assistant" | "admin";
@@ -9,14 +9,13 @@ export type ButtonConfig = Record<ButtonRole, ButtonVisibility>;
 const KEY = "studio_button_visibility";
 
 export const DEFAULT_BUTTON_CONFIG: ButtonConfig = {
-  user: { newProject: true, template: true, learn: true, contests: true, groups: true, scores: true, assessClass: false, editStudent: false, deleteStudent: false },
-  assistant: { newProject: false, template: false, learn: false, contests: false, groups: true, scores: false, assessClass: false, editStudent: false, deleteStudent: false },
-  admin: { newProject: true, template: true, learn: true, contests: true, groups: true, scores: false, assessClass: true, editStudent: true, deleteStudent: true },
+  user: { newProject: true, learn: true, contests: true, groups: true, scores: true, assessClass: false, editStudent: false, deleteStudent: false },
+  assistant: { newProject: false, learn: false, contests: false, groups: true, scores: false, assessClass: false, editStudent: false, deleteStudent: false },
+  admin: { newProject: true, learn: true, contests: true, groups: true, scores: false, assessClass: true, editStudent: true, deleteStudent: true },
 };
 
 export const BUTTON_LABELS: Record<ButtonKey, string> = {
   newProject: "New Project",
-  template: "Start from a template",
   learn: "Learn to Code",
   contests: "Contests",
   groups: "Practical Groups",

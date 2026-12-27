@@ -149,7 +149,7 @@ export default function DashboardPage() {
               </svg>
             </div>
             <div>
-              <h1 className="font-display text-2xl font-bold text-white">WiserFiles Analytics</h1>
+              <h1 className="font-display text-2xl font-bold text-white">Studio Analytics</h1>
               <p className="text-sm text-slate-400">Last 15 days</p>
             </div>
           </div>
@@ -1005,7 +1005,6 @@ type ButtonConfigShape = Record<"user" | "assistant" | "admin", Record<string, b
 
 const STUDIO_BUTTONS: Array<{ key: string; label: string }> = [
   { key: "newProject", label: "New Project" },
-  { key: "template", label: "Start from a template" },
   { key: "learn", label: "Learn to Code" },
   { key: "contests", label: "Contests" },
   { key: "groups", label: "Practical Groups" },

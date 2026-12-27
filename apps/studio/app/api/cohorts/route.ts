@@ -2,10 +2,16 @@ import { auth, currentUser } from "@clerk/nextjs/server";
 import { randomBytes } from "node:crypto";
 import { db, ensureMigrated } from "@/lib/db";
 import { activeSeasonId, resolveCohortId } from "@/lib/challenges";
+import { normalizeJoinCode } from "@/lib/class-list";
+import { enrolInCourse } from "@/lib/course-enrolment";
+import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 import { isCohortLecturer, isLecturerOrAdmin } from "@/lib/user-roles";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+// Join codes are short, so guessing has to be slow.
+const checkJoinLimit = createRateLimiter(60_000, 12);
 
 function jsonError(msg: string, status: number) {
   return Response.json({ error: msg }, { status });
@@ -20,6 +26,8 @@ function slug(): string {
 }
 
 // GET: contests (the caller's, plus public ones) and the caller's memberships.
+// Course classes are never listed here, and invite codes go only to the host
+// (or to everyone when the contest itself is public).
 export async function GET() {
   const { userId } = await auth();
   if (!userId) return jsonError("Sign in required.", 401);
@@ -31,7 +39,9 @@ export async function GET() {
             (SELECT COUNT(*)::int FROM wiserfiles_enrollments e WHERE e.cohort_id = c.id AND e.status = 'active') AS member_count,
             (SELECT COUNT(*)::int FROM wiserfiles_contest_challenges cc WHERE cc.contest_id = c.id) AS challenge_count
      FROM wiserfiles_cohorts c
-     WHERE c.created_by = 'system' OR c.created_by = $1 OR c.is_public = TRUE
+     WHERE c.course_id IS NULL
+       AND (c.created_by = 'system' OR c.created_by = $1 OR c.is_public = TRUE
+            OR EXISTS (SELECT 1 FROM wiserfiles_enrollments m WHERE m.cohort_id = c.id AND m.user_id = $1 AND m.status = 'active'))
      ORDER BY c.id DESC`,
     [userId]
   );
@@ -44,7 +54,11 @@ export async function GET() {
   );
   const myCohortId = await resolveCohortId(userId);
 
-  return Response.json({ contests: contests.rows, myCohortId, enrollments: enrollments.rows });
+  const visible = contests.rows.map((c) => ({
+    ...c,
+    join_code: c.created_by === userId || c.is_public ? c.join_code : null,
+  }));
+  return Response.json({ contests: visible, myCohortId, enrollments: enrollments.rows });
 }
 
 // POST { action: "create" | "join" | "regenerate", ... }
@@ -88,7 +102,7 @@ export async function POST(request: Request) {
     // Assign the selected challenges.
     const slugs = (Array.isArray(body.challengeSlugs) ? body.challengeSlugs : []).map((s) => String(s).trim()).filter(Boolean);
     for (let i = 0; i < slugs.length; i++) {
-      const ch = await db.query(`SELECT id FROM wiserfiles_challenges WHERE slug = $1`, [slugs[i]]);
+      const ch = await db.query(`SELECT id FROM wiserfiles_challenges WHERE slug = $1 AND course_id IS NULL`, [slugs[i]]);
       if (ch.rows.length) {
         await db.query(
           `INSERT INTO wiserfiles_contest_challenges (contest_id, challenge_id, position) VALUES ($1, $2, $3)
@@ -103,11 +117,12 @@ export async function POST(request: Request) {
 
   // ── Join a contest by invite code ───────────────────────────────
   if (body.action === "join") {
-    const code = String(body.joinCode || "").trim().toUpperCase();
+    if (!checkJoinLimit(`join:${userId}`)) return jsonError("Too many tries. Wait a minute and try again.", 429);
+    const code = normalizeJoinCode(String(body.joinCode || ""));
     if (!code) return jsonError("Enter an invite code.", 400);
 
     const contest = await db.query(
-      `SELECT id, season_id, join_code_expires_at, join_code_max_uses, join_code_uses FROM wiserfiles_cohorts WHERE join_code = $1`,
+      `SELECT id, season_id, course_id, join_policy, join_code_expires_at, join_code_max_uses, join_code_uses FROM wiserfiles_cohorts WHERE join_code = $1`,
       [code]
     );
     if (!contest.rows.length) return jsonError("Invite code not found.", 404);
@@ -118,6 +133,16 @@ export async function POST(request: Request) {
     }
     if (row.join_code_max_uses != null && Number(row.join_code_uses) >= Number(row.join_code_max_uses)) {
       return jsonError("This invite code has reached its use limit — ask the host for a new one.", 410);
+    }
+
+    // A course: class-list rules apply, and nobody is put on a leaderboard.
+    if (row.course_id) {
+      const result = await enrolInCourse(userId, row, String(body.studentId || ""));
+      if (!result.ok) return Response.json({ error: result.error, needsStudentId: result.needsStudentId }, { status: result.status });
+      if (!result.alreadyMember && !result.pending) {
+        await db.query(`UPDATE wiserfiles_cohorts SET join_code_uses = join_code_uses + 1 WHERE id = $1`, [row.id]);
+      }
+      return Response.json({ ok: true, courseId: result.courseId, alreadyMember: result.alreadyMember, pending: result.pending === true });
     }
 
     const contestId = Number(row.id);
@@ -200,7 +225,7 @@ export async function POST(request: Request) {
     const slugs = (Array.isArray(body.challengeSlugs) ? body.challengeSlugs : []).map((s) => String(s).trim()).filter(Boolean);
     await db.query(`DELETE FROM wiserfiles_contest_challenges WHERE contest_id = $1`, [contestId]);
     for (let i = 0; i < slugs.length; i++) {
-      const ch = await db.query(`SELECT id FROM wiserfiles_challenges WHERE slug = $1`, [slugs[i]]);
+      const ch = await db.query(`SELECT id FROM wiserfiles_challenges WHERE slug = $1 AND course_id IS NULL`, [slugs[i]]);
       if (ch.rows.length) {
         await db.query(
           `INSERT INTO wiserfiles_contest_challenges (contest_id, challenge_id, position) VALUES ($1, $2, $3)`,

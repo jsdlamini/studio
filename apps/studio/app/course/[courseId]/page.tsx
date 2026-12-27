@@ -2,6 +2,8 @@ import { auth } from "@clerk/nextjs/server";
 import { notFound, redirect } from "next/navigation";
 import { db, ensureMigrated } from "@/lib/db";
 import { isCourseTeacher } from "@/lib/user-roles";
+import { readJoinPolicy } from "@/lib/class-list";
+import { getMyGroupRequest } from "@/lib/groups-store";
 import CourseDashboard from "@/components/course-dashboard";
 
 export const runtime = "nodejs";
@@ -50,6 +52,7 @@ export default async function CoursePage({ params }: CoursePageProps) {
   const cohortResult = await db.query(
     `SELECT id,
             join_code,
+            join_policy,
             (SELECT COUNT(*)::int FROM wiserfiles_enrollments e
               WHERE e.cohort_id = wiserfiles_cohorts.id AND e.status = 'active') AS member_count
      FROM wiserfiles_cohorts
@@ -59,11 +62,23 @@ export default async function CoursePage({ params }: CoursePageProps) {
   );
   const cohortRow = cohortResult.rows[0] ?? null;
 
+  const groupResult = await db.query(
+    `SELECT COUNT(*)::int AS total,
+            (SELECT g2.name FROM wiserfiles_group_members m JOIN wiserfiles_groups g2 ON g2.id = m.group_id
+              WHERE g2.course_id = $1 AND m.user_id = $2 LIMIT 1) AS mine
+     FROM wiserfiles_groups WHERE course_id = $1`,
+    [courseId, userId]
+  );
+
   return (
     <CourseDashboard
       course={course}
       memberCount={cohortRow ? Number(cohortRow.member_count) : 0}
       joinCode={isTeacher && cohortRow ? (cohortRow.join_code as string | null) : null}
+      joinPolicy={readJoinPolicy(cohortRow?.join_policy)}
+      groupCount={Number(groupResult.rows[0].total)}
+      myGroup={(groupResult.rows[0].mine as string | null) ?? null}
+      myRequest={isTeacher ? null : await getMyGroupRequest(userId, courseId)}
       isTeacher={isTeacher}
       role={(memberResult.rows[0]?.role as string | null) ?? null}
     />

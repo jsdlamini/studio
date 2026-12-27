@@ -20,7 +20,7 @@ Features: LaTeX + Python + C++ in one workspace, a real CodeMirror editor with a
 
 **Body:**
 
-Sharing my project [WiserFiles Research Studio](https://studio.spanway.si) — a Next.js app with:
+Sharing my project [Studio](https://studio.spanway.si) — a Next.js app with:
 
 • A research studio with a CodeMirror editor for LaTeX/Python/C++, zip import, multi-file code execution, AI writing (DeepSeek), real-time collaboration (PostgreSQL LISTEN/NOTIFY + SSE), and computed figures
 • Clerk auth with guest quotas

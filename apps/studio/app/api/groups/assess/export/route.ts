@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { auth } from "@clerk/nextjs/server";
-import { getUserRole } from "@/lib/user-roles";
-import { getGroupRecord, listAssignedStaffGroupIds } from "@/lib/groups-store";
+import { getUserRole, isCourseTeacher } from "@/lib/user-roles";
+import { getGroupRecord, listAssignedStaffGroupIds, getGroupCourseId } from "@/lib/groups-store";
 import { getAssessment } from "@/lib/assess-store";
 
 const execFileAsync = promisify(execFile);
@@ -25,7 +25,8 @@ export async function GET(request: Request) {
   // they are assigned to teach/assess.
   if (role !== "admin") {
     const assigned = await listAssignedStaffGroupIds(userId);
-    if (!assigned.has(groupId)) {
+    const courseId = await getGroupCourseId(groupId);
+    if (!assigned.has(groupId) && !(courseId != null && (await isCourseTeacher(userId, courseId)))) {
       return Response.json({ error: "Assessor access required." }, { status: 403 });
     }
   }

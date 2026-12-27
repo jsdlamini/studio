@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 export const metadata: Metadata = {
   title: "Dashboard",
   description:
-    "Analytics, user management, and marketing tools for the WiserFiles workspace.",
+    "Analytics, user management, and marketing tools for the Studio workspace.",
   alternates: { canonical: "/dashboard" },
 };
 

@@ -4,6 +4,7 @@ const authMock = vi.hoisted(() => vi.fn());
 const dbQueryMock = vi.hoisted(() => vi.fn());
 const ensureMigratedMock = vi.hoisted(() => vi.fn());
 const isLecturerOrAdminMock = vi.hoisted(() => vi.fn());
+const getUserRoleMock = vi.hoisted(() => vi.fn());
 const isCourseTeacherMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@clerk/nextjs/server", () => ({
@@ -18,7 +19,11 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/lib/user-roles", () => ({
   isLecturerOrAdmin: isLecturerOrAdminMock,
   isCourseTeacher: isCourseTeacherMock,
+  getUserRole: getUserRoleMock,
 }));
+
+vi.mock("@/lib/groups-store", () => ({ createGroupSet: vi.fn(async () => 0) }));
+vi.mock("@/lib/course-enrolment", () => ({ claimClassListPlaces: async () => 0 }));
 
 import { GET, POST } from "./route";
 
@@ -36,15 +41,18 @@ function getRequest(path = "/api/courses") {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  dbQueryMock.mockResolvedValue({ rows: [] });
   authMock.mockResolvedValue({ userId: "teacher1" });
   ensureMigratedMock.mockResolvedValue(undefined);
   isLecturerOrAdminMock.mockResolvedValue(true);
   isCourseTeacherMock.mockResolvedValue(true);
+  getUserRoleMock.mockResolvedValue("user");
 });
 
 describe("courses route create", () => {
   it("creates a course, its cohort, and a lecturer enrollment for a teacher", async () => {
     dbQueryMock
+      .mockResolvedValueOnce({ rows: [] }) // the code is free
       .mockResolvedValueOnce({ rows: [{ id: 7, code: "CSC101", title: "Intro", institution: "", owner_id: "teacher1" }] })
       .mockResolvedValueOnce({ rows: [{ id: 9, name: "Intro", join_code: "ABCDEF12", slug: "c-abc" }] })
       .mockResolvedValueOnce({ rows: [] });
@@ -57,9 +65,9 @@ describe("courses route create", () => {
     expect(data.cohort.join_code).toBe("ABCDEF12");
 
     expect(isLecturerOrAdminMock).toHaveBeenCalledWith("teacher1");
-    expect(dbQueryMock.mock.calls[0][0]).toContain("INSERT INTO wiserfiles_courses");
-    expect(dbQueryMock.mock.calls[1][0]).toContain("INSERT INTO wiserfiles_cohorts");
-    const enrollSql = dbQueryMock.mock.calls[2][0];
+    expect(dbQueryMock.mock.calls[1][0]).toContain("INSERT INTO wiserfiles_courses");
+    expect(dbQueryMock.mock.calls[2][0]).toContain("INSERT INTO wiserfiles_cohorts");
+    const enrollSql = dbQueryMock.mock.calls[3][0];
     expect(enrollSql).toContain("INSERT INTO wiserfiles_enrollments");
     expect(enrollSql).toContain("'lecturer'");
   });
@@ -148,6 +156,7 @@ describe("courses route update", () => {
   it("updates code/title/institution for a course teacher", async () => {
     dbQueryMock
       .mockResolvedValueOnce({ rows: [{ id: 7 }] }) // existence check
+      .mockResolvedValueOnce({ rows: [] }) // the code is free
       .mockResolvedValueOnce({
         rows: [{ id: 7, code: "CSC102", title: "New Title", institution: "UNESWA", owner_id: "teacher1" }],
       }); // UPDATE
@@ -261,6 +270,12 @@ describe("courses route GET", () => {
     expect(res.status).toBe(200);
     expect(data.courses).toHaveLength(1);
     expect(data.courses[0].join_code).toBe("ABCDEF12");
+  });
+
+  it("does not show a lecturer other lecturers' courses", async () => {
+    dbQueryMock.mockResolvedValueOnce({ rows: [] });
+    await GET(getRequest());
+    expect(dbQueryMock.mock.calls[0][1]).toEqual([false, "teacher1"]);
   });
 
   it("returns 404 for an unknown course", async () => {

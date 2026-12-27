@@ -79,11 +79,20 @@ describe("join lookup route", () => {
     expect(data.alreadyMember).toBe(false);
   });
 
+  it("tells someone who already asked that they are waiting", async () => {
+    authMock.mockResolvedValue({ userId: "student1" });
+    dbQueryMock
+      .mockResolvedValueOnce({ rows: [{ ...cohortRow, join_policy: "approve" }] })
+      .mockResolvedValueOnce({ rows: [{ status: "pending" }] });
+    const data = await (await GET(getRequest("/api/join?code=ABCDEF12"))).json();
+    expect(data).toMatchObject({ alreadyMember: false, pending: true, needsApproval: true });
+  });
+
   it("marks alreadyMember true for a signed-in member", async () => {
     authMock.mockResolvedValue({ userId: "student1" });
     dbQueryMock
       .mockResolvedValueOnce({ rows: [cohortRow] })
-      .mockResolvedValueOnce({ rows: [{ ok: 1 }] });
+      .mockResolvedValueOnce({ rows: [{ status: "active" }] });
 
     const res = await GET(getRequest("/api/join?code=ABCDEF12"));
     const data = await res.json();

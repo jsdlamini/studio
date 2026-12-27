@@ -1,0 +1,236 @@
+import { createHash, randomBytes } from "node:crypto";
+import { db, ensureMigrated } from "@/lib/db";
+import { exerciseTitle, MIN_COMPARABLE_LENGTH, normalizeCode, windowState, type Exercise, type Student, type WorkRow } from "@/lib/assignments";
+import { gradeIoSubmission, seedChallenges, type HiddenTest } from "@/lib/challenges";
+import { getEmailsForUsers } from "@/lib/user-roles";
+
+export type Assignment = {
+  id: number;
+  courseId: number;
+  title: string;
+  opensAt: string | null;
+  dueAt: string | null;
+  allowLate: boolean;
+  partMarks: boolean;
+};
+
+const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
+const COLUMNS = `ps.id, ps.course_id, ps.title, ps.opens_at, ps.due_at, ps.allow_late, ps.part_marks`;
+
+function toAssignment(r: Record<string, unknown>): Assignment {
+  return {
+    id: Number(r.id),
+    courseId: Number(r.course_id),
+    title: String(r.title),
+    opensAt: iso(r.opens_at),
+    dueAt: iso(r.due_at),
+    allowLate: Boolean(r.allow_late),
+    partMarks: Boolean(r.part_marks),
+  };
+}
+
+function toExercise(r: Record<string, unknown>): Exercise {
+  return {
+    id: Number(r.id),
+    title: exerciseTitle(String(r.slug), String(r.title ?? "")),
+    language: r.language === "cpp" ? "cpp" : "python",
+    points: Number(r.points),
+    own: r.course_id != null,
+  };
+}
+
+export async function getAssignment(id: number): Promise<Assignment | null> {
+  await ensureMigrated();
+  const r = await db.query(`SELECT ${COLUMNS} FROM wiserfiles_problem_sets ps WHERE ps.id = $1`, [id]);
+  return r.rows.length ? toAssignment(r.rows[0]) : null;
+}
+
+export async function getExercises(assignmentId: number): Promise<(Exercise & { statement: string; starter: string; sample: string })[]> {
+  const r = await db.query(
+    `SELECT c.id, c.slug, c.title, c.language, c.points, c.course_id, c.statement_md, c.starter_code, c.sample_input
+     FROM wiserfiles_problem_set_challenges psc JOIN wiserfiles_challenges c ON c.id = psc.challenge_id
+     WHERE psc.problem_set_id = $1 ORDER BY psc.position, c.id`,
+    [assignmentId]
+  );
+  return r.rows.map((x) => ({ ...toExercise(x), statement: x.statement_md, starter: x.starter_code, sample: x.sample_input }));
+}
+
+/** What a lecturer may put in an assignment: the library plus this course's own. */
+export async function listAvailableExercises(courseId: number) {
+  await seedChallenges();
+  const r = await db.query(
+    `SELECT id, slug, title, language, points, course_id, difficulty, statement_md FROM wiserfiles_challenges c
+     WHERE test_mode = 'io' AND (course_id = $1 OR (course_id IS NULL AND slug !~ '-gen-.+-[2-5]$'))
+       -- Two generated problems repeat a hand-written one: list it once.
+       AND NOT EXISTS (SELECT 1 FROM wiserfiles_challenges h
+                       WHERE c.slug LIKE '%-gen-%' AND h.slug = regexp_replace(c.slug, '-gen-(.+)-[0-9]+$', '-\\1'))
+     ORDER BY (course_id IS NULL), language DESC, CASE difficulty WHEN 'easy' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, slug`,
+    [courseId]
+  );
+  return r.rows.map((x) => ({ ...toExercise(x), difficulty: String(x.difficulty), statement: String(x.statement_md) }));
+}
+
+export async function createOwnExercise(
+  courseId: number,
+  e: { title: string; language: "python" | "cpp"; statement: string; starter: string; points: number; tests: HiddenTest[] }
+): Promise<number> {
+  const r = await db.query(
+    `INSERT INTO wiserfiles_challenges (slug, title, language, difficulty, statement_md, starter_code, hidden_tests, points, test_mode, sample_input, course_id)
+     VALUES ($1, $2, $3, 'medium', $4, $5, $6::jsonb, $7, 'io', $8, $9) RETURNING id`,
+    [`course-${courseId}-${randomBytes(6).toString("hex")}`, e.title, e.language, e.statement, e.starter, JSON.stringify(e.tests), e.points, e.tests[0]?.input ?? "", courseId]
+  );
+  return Number(r.rows[0].id);
+}
+
+export type AssignmentInput = {
+  title: string;
+  opensAt: string | null;
+  dueAt: string | null;
+  allowLate: boolean;
+  partMarks: boolean;
+  exerciseIds: number[];
+};
+
+/** Create (id null) or update. Exercises from another course are refused. */
+export async function saveAssignment(courseId: number, userId: string, id: number | null, a: AssignmentInput): Promise<number> {
+  await ensureMigrated();
+  const allowed = await db.query(
+    `SELECT id FROM wiserfiles_challenges WHERE id = ANY($1::int[]) AND test_mode = 'io' AND (course_id IS NULL OR course_id = $2)`,
+    [a.exerciseIds, courseId]
+  );
+  if (allowed.rows.length !== a.exerciseIds.length) throw new Error("One of those exercises is not available to this course.");
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const saved = id
+      ? await client.query(
+          `UPDATE wiserfiles_problem_sets SET title = $3, opens_at = $4, due_at = $5, allow_late = $6, part_marks = $7 WHERE id = $1 AND course_id = $2 RETURNING id`,
+          [id, courseId, a.title, a.opensAt, a.dueAt, a.allowLate, a.partMarks]
+        )
+      : await client.query(
+          `INSERT INTO wiserfiles_problem_sets (course_id, created_by, title, opens_at, due_at, allow_late, part_marks) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+          [courseId, userId, a.title, a.opensAt, a.dueAt, a.allowLate, a.partMarks]
+        );
+    if (!saved.rows.length) throw new Error("Assignment not found.");
+    const savedId = Number(saved.rows[0].id);
+    await client.query(`DELETE FROM wiserfiles_problem_set_challenges WHERE problem_set_id = $1`, [savedId]);
+    await client.query(
+      `INSERT INTO wiserfiles_problem_set_challenges (problem_set_id, challenge_id, position)
+       SELECT $1, x, n FROM UNNEST($2::int[]) WITH ORDINALITY AS t(x, n)`,
+      [savedId, a.exerciseIds]
+    );
+    await client.query("COMMIT");
+    return savedId;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function deleteAssignment(courseId: number, id: number) {
+  await db.query(`DELETE FROM wiserfiles_problem_sets WHERE id = $1 AND course_id = $2`, [id, courseId]);
+}
+
+/** A course's assignments with this person's own progress. Students don't see
+ *  one before it opens. */
+export async function listAssignments(courseIds: number[], userId: string, includeUpcoming: boolean) {
+  await ensureMigrated();
+  if (!courseIds.length) return [];
+  const r = await db.query(
+    `SELECT ${COLUMNS},
+            (SELECT COUNT(*)::int FROM wiserfiles_problem_set_challenges x WHERE x.problem_set_id = ps.id) AS total,
+            (SELECT COUNT(*)::int FROM wiserfiles_assignment_work w
+              JOIN wiserfiles_problem_set_challenges x ON x.problem_set_id = w.problem_set_id AND x.challenge_id = w.challenge_id
+              WHERE w.problem_set_id = ps.id AND w.user_id = $2 AND w.tests_total > 0 AND w.best_passed = w.tests_total) AS solved
+     FROM wiserfiles_problem_sets ps
+     WHERE ps.course_id = ANY($1::int[]) AND ($3::boolean OR ps.opens_at IS NULL OR ps.opens_at <= NOW())
+     ORDER BY ps.due_at DESC NULLS FIRST, ps.id DESC`,
+    [courseIds, userId, includeUpcoming]
+  );
+  return r.rows.map((x) => {
+    const a = toAssignment(x);
+    return { ...a, total: Number(x.total), solved: Number(x.solved), state: windowState(a, Date.now()) };
+  });
+}
+
+export async function getOwnWork(assignmentId: number, userId: string) {
+  const r = await db.query(
+    `SELECT challenge_id, attempts, best_passed, tests_total, best_code, best_late FROM wiserfiles_assignment_work WHERE problem_set_id = $1 AND user_id = $2`,
+    [assignmentId, userId]
+  );
+  return r.rows.map((x) => ({
+    challengeId: Number(x.challenge_id),
+    attempts: Number(x.attempts),
+    bestPassed: Number(x.best_passed),
+    testsTotal: Number(x.tests_total),
+    bestCode: String(x.best_code),
+    late: Boolean(x.best_late),
+  }));
+}
+
+export async function gradeExercise(challengeId: number, code: string) {
+  const r = await db.query(`SELECT language, hidden_tests FROM wiserfiles_challenges WHERE id = $1`, [challengeId]);
+  const tests = (Array.isArray(r.rows[0]?.hidden_tests) ? r.rows[0].hidden_tests : []) as HiddenTest[];
+  const language = r.rows[0]?.language === "cpp" ? ("cpp" as const) : ("python" as const);
+  const path = language === "cpp" ? "main.cpp" : "main.py";
+  const result = await gradeIoSubmission(language, [{ path, content: code }], path, tests);
+  // No exit code means the runner never ran it. That must not cost a try.
+  if (result.results.some((x) => x.exitCode === undefined)) throw new Error("The code runner is unavailable right now. Your work was not marked. Try again shortly.");
+  const failAt = result.results.findIndex((x) => !x.ok);
+  return { passed: result.passed, total: result.total, failure: failAt < 0 ? null : result.results[failAt], language };
+}
+
+/** Keep the best result. Late work replaces it only when it is better. */
+export async function recordWork(a: { assignmentId: number; challengeId: number; userId: string; code: string; passed: number; total: number; late: boolean }) {
+  const plain = normalizeCode(a.code);
+  const hash = plain.length >= MIN_COMPARABLE_LENGTH ? createHash("sha256").update(plain).digest("hex") : null;
+  await db.query(
+    `INSERT INTO wiserfiles_assignment_work AS w (problem_set_id, challenge_id, user_id, attempts, best_passed, tests_total, best_code, best_late, code_hash)
+     VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8)
+     ON CONFLICT (problem_set_id, challenge_id, user_id) DO UPDATE SET
+       attempts = w.attempts + 1,
+       last_at = NOW(),
+       tests_total = EXCLUDED.tests_total,
+       best_passed = GREATEST(w.best_passed, EXCLUDED.best_passed),
+       best_code = CASE WHEN EXCLUDED.best_passed > w.best_passed OR (w.best_passed = 0 AND EXCLUDED.best_passed = 0) THEN EXCLUDED.best_code ELSE w.best_code END,
+       best_late = CASE WHEN EXCLUDED.best_passed > w.best_passed THEN EXCLUDED.best_late ELSE w.best_late END,
+       code_hash = CASE WHEN EXCLUDED.best_passed > w.best_passed OR (w.best_passed = 0 AND EXCLUDED.best_passed = 0) THEN EXCLUDED.code_hash ELSE w.code_hash END`,
+    [a.assignmentId, a.challengeId, a.userId, a.passed, a.total, a.code, a.late, hash]
+  );
+}
+
+export async function getClassWork(assignment: Assignment): Promise<{ students: Student[]; work: WorkRow[] }> {
+  const members = await db.query(
+    `SELECT e.user_id, e.student_id,
+            (SELECT to_char(MAX(d.day), 'YYYY-MM-DD') FROM wiserfiles_learn_days d WHERE d.user_id = e.user_id) AS last_practice
+     FROM wiserfiles_enrollments e JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
+     WHERE c.course_id = $1 AND e.status = 'active' AND e.role = 'student' ORDER BY e.student_id NULLS LAST, e.joined_at`,
+    [assignment.courseId]
+  );
+  const work = await db.query(
+    `SELECT user_id, challenge_id, attempts, best_passed, tests_total, best_late, code_hash, last_at
+     FROM wiserfiles_assignment_work WHERE problem_set_id = $1`,
+    [assignment.id]
+  );
+  const people = await getEmailsForUsers(members.rows.map((m) => m.user_id as string));
+  return {
+    students: members.rows.map((m) => ({
+      userId: m.user_id,
+      studentId: m.student_id || "",
+      name: people.get(m.user_id)?.name || people.get(m.user_id)?.email || m.student_id || "Student",
+      lastPractice: m.last_practice,
+    })),
+    work: work.rows.map((w) => ({
+      userId: w.user_id,
+      challengeId: Number(w.challenge_id),
+      attempts: Number(w.attempts),
+      bestPassed: Number(w.best_passed),
+      testsTotal: Number(w.tests_total),
+      late: Boolean(w.best_late),
+      codeHash: w.code_hash,
+      lastAt: new Date(w.last_at).toISOString(),
+    })),
+  };
+}

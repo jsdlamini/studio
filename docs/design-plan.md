@@ -1,4 +1,4 @@
-# WiserFiles design plan (for review — no restyling applied yet)
+# Studio design plan (for review — no restyling applied yet)
 
 ## 1. Palette — six named values, plus a monochrome scale
 
@@ -62,7 +62,7 @@ being reachable, which currently breaks `deploy.sh` on a network blip. Weight ra
 **375px — Projects screen:**
 ```
 ┌────────────────────────┐
-│ WiserFiles        [⏸] │   header: wordmark left, Connections icon right
+│ Studio        [⏸] │   header: wordmark left, Connections icon right
 │ ┌────────────────────┐ │
 │ │   Import .zip  +    │ │   dropzone / primary action
 │ │   (or New project)  │ │

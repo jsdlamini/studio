@@ -1,5 +1,6 @@
 // Coding challenges: hand-written seed data, grading, and seeding.
 import { db, ensureMigrated } from "./db";
+import { callSandbox } from "./sandbox-client";
 import { generateChallenges } from "./challenge-generator";
 
 export type HiddenTest = { input: string; expected: string };
@@ -28,9 +29,9 @@ export const CHALLENGE_SEED: ChallengeSeed[] = [
     difficulty: "easy",
     points: 10,
     statement_md:
-      "Write a program that prints exactly:\n\n```\nHello, WiserFiles!\n```\n\nNo input is given.",
+      "Write a program that prints exactly:\n\n```\nHello, Studio!\n```\n\nNo input is given.",
     starter_code: "# print the greeting here\n",
-    hidden_tests: [{ input: "", expected: "Hello, WiserFiles!" }],
+    hidden_tests: [{ input: "", expected: "Hello, Studio!" }],
   },
   {
     slug: "py-sum-two",
@@ -106,9 +107,9 @@ export const CHALLENGE_SEED: ChallengeSeed[] = [
     difficulty: "easy",
     points: 10,
     statement_md:
-      "Print exactly:\n\n```\nHello, WiserFiles!\n```\n\nNo input is given.",
+      "Print exactly:\n\n```\nHello, Studio!\n```\n\nNo input is given.",
     starter_code: '#include <iostream>\nint main() {\n  // print the greeting\n  return 0;\n}\n',
-    hidden_tests: [{ input: "", expected: "Hello, WiserFiles!" }],
+    hidden_tests: [{ input: "", expected: "Hello, Studio!" }],
   },
   {
     slug: "cpp-sum-two",
@@ -208,8 +209,6 @@ export const CHALLENGE_SEED: ChallengeSeed[] = [
   ...generateChallenges(),
 ];
 
-const SANDBOX_URL = process.env.SANDBOX_URL || "http://sandbox:3100";
-
 // Resolve the user's current cohort id: their most recent active enrollment,
 // or the default "general" cohort. Enrollment is now a separate record from
 // leaderboard consent, so a user can hold multiple enrollments.
@@ -261,7 +260,18 @@ export async function resolveTeamId(userId: string, cohortId: number): Promise<n
 
 // Seed the challenges and a default season + cohort so the panel works out of
 // the box. Idempotent.
-export async function seedChallenges(): Promise<void> {
+let seeded: Promise<void> | null = null;
+
+/** Seeds once per process, not on every request for the list. */
+export function seedChallenges(): Promise<void> {
+  seeded ??= runSeed().catch((error) => {
+    seeded = null;
+    throw error;
+  });
+  return seeded;
+}
+
+async function runSeed(): Promise<void> {
   await ensureMigrated();
 
   const seasonRes = await db.query(`SELECT id FROM wiserfiles_seasons WHERE is_active = TRUE LIMIT 1`);
@@ -336,7 +346,7 @@ export async function seedDemoContest(): Promise<void> {
   }
 
   // Assign the first ten challenges to the contest.
-  const challenges = await db.query(`SELECT id, points FROM wiserfiles_challenges ORDER BY id LIMIT 10`);
+  const challenges = await db.query(`SELECT id, points FROM wiserfiles_challenges WHERE course_id IS NULL ORDER BY id LIMIT 10`);
   for (let i = 0; i < challenges.rows.length; i++) {
     await db.query(
       `INSERT INTO wiserfiles_contest_challenges (contest_id, challenge_id, position) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
@@ -391,22 +401,11 @@ export async function gradeIoSubmission(
   let passed = 0;
 
   for (const test of tests) {
-    let actual = "";
-    let exitCode: number | undefined;
-    let error: string | undefined;
-    try {
-      const res = await fetch(`${SANDBOX_URL}/code`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ language, files, mainPath, stdin: test.input }),
-      });
-      const data = (await res.json().catch(() => null)) as { output?: string; error?: string; exitCode?: number } | null;
-      actual = (data?.output || "").trim();
-      exitCode = data?.exitCode;
-      error = data?.error;
-    } catch (e) {
-      error = e instanceof Error ? e.message : "sandbox unavailable";
-    }
+    const data = await callSandbox<{ output?: string; exitCode?: number }>("/code", { language, files, mainPath, stdin: test.input });
+    const run = "exitCode" in data ? data : null;
+    const actual = (run?.output || "").trim();
+    const exitCode = run?.exitCode;
+    const error = data.error || undefined;
     const expected = (test.expected || "").trim();
     const ok = exitCode === 0 && actual === expected;
     if (ok) passed += 1;
@@ -424,22 +423,11 @@ export async function gradeUnitSubmission(
   testFilePath: string,
   testFileContent: string
 ) {
-  let output = "";
-  let error: string | undefined;
-  let exitCode: number | undefined;
-  try {
-    const res = await fetch(`${SANDBOX_URL}/test`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode, files, testFilePath, testFileContent }),
-    });
-    const data = (await res.json().catch(() => null)) as { output?: string; error?: string; exitCode?: number } | null;
-    output = data?.output || "";
-    error = data?.error;
-    exitCode = data?.exitCode;
-  } catch (e) {
-    error = e instanceof Error ? e.message : "sandbox unavailable";
-  }
+  const data = await callSandbox<{ output?: string; exitCode?: number }>("/test", { mode, files, testFilePath, testFileContent });
+  const run = "exitCode" in data ? data : null;
+  const output = run?.output || "";
+  const error = data.error || undefined;
+  const exitCode = run?.exitCode;
   const ok = exitCode === 0;
   return {
     passed: ok ? 1 : 0,

@@ -2,10 +2,8 @@
 
 import { SignInButton, SignUpButton, useAuth, useUser } from "@clerk/nextjs";
 import StudioAccount from "@/components/studio-account";
-import StudioHeroCards from "@/components/studio-hero-cards";
 import { showToast } from "@wiserfiles/ui/toast";
 import CommandPalette from "@/components/command-palette";
-import CoursePanel from "@/components/course-panel";
 import { trackEvent } from "@/components/analytics";
 import JSZip from "jszip";
 import "katex/dist/katex.min.css";
@@ -13,8 +11,21 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import { useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { getTemplateBySlug, RESEARCH_TEMPLATES, type ResearchTemplate } from "@/lib/research-templates";
-import { LatexEditor, EDITOR_THEMES, type EditorThemeId, type EditorFindRange } from "@/components/latex-editor";
+import { textChange, resolveEditorTheme, type EditorLanguage, type EditorThemeChoice, LatexEditor, EDITOR_THEMES, type EditorThemeId, type EditorFindRange } from "@/components/latex-editor";
+import { explainError } from "@/lib/error-help";
+import { latexProblems, runProblems, type Problem } from "@/lib/problems";
+import { applyDraft, readDraft, writeDraft } from "@/lib/editor-draft";
+import { mergeText } from "@/lib/text-merge";
+import { describeImport } from "@/lib/zip-project";
+import { readsInput, runCommandFor } from "@/lib/run-command";
+import { buildLatexTable, ensurePackages, inLatexMath, type LatexSymbol } from "@/lib/latex-commands";
+import { TouchKeys } from "@/components/touch-keys";
+import { Transaction } from "@codemirror/state";
+import { ProblemsPanel, SymbolPalette, TableMaker } from "@/components/editor-tools";
+import { copyLineDown, indentLess, indentMore, redo as editorRedo, toggleComment, undo as editorUndo } from "@codemirror/commands";
 import { LearnStudio } from "@/components/learn-studio";
+import StudioHome from "@/components/studio-home";
+import homeStyles from "@/components/studio-home.module.css";
 import { EditorView } from "@codemirror/view";
 import type { EditorMode } from "@/lib/highlighters";
 import { vscodeFileIcon, vscodeFolderIcon } from "@wiserfiles/shared/file-icons";
@@ -79,9 +90,11 @@ function createEditorAdapter(getView: () => EditorView | null): StudioEditorAdap
     setSelectionRange(anchor, head = anchor) {
       const view = getView();
       if (!view) return;
+      // Positions past the end of the text would make the editor throw.
+      const clip = (pos: number) => Math.min(Math.max(0, pos), view.state.doc.length);
       view.dispatch({
-        selection: { anchor, head },
-        effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+        selection: { anchor: clip(anchor), head: clip(head) },
+        effects: EditorView.scrollIntoView(clip(anchor), { y: "center" }),
       });
     },
     get scrollTop() { return getView()?.scrollDOM.scrollTop ?? 0; },
@@ -201,7 +214,7 @@ const DEFAULT_LATEX = String.raw`\documentclass[11pt]{article}
 \usepackage{amsmath,amssymb}
 \usepackage{siunitx}
 \usepackage{hyperref}
-\title{WiserFiles Research Draft}
+\title{Studio Research Draft}
 \author{Research Team}
 \date{\today}
 
@@ -238,8 +251,8 @@ const DEFAULT_DISCUSSION = String.raw`\section{Discussion}
 Interpret implications and limitations.
 `;
 
-const DEFAULT_BIB = String.raw`@article{wiserfiles2026,
-  title={WiserFiles Research Patterns},
+const DEFAULT_BIB = String.raw`@article{studio2026,
+  title={Studio Research Patterns},
   author={Doe, Alex},
   journal={Journal of Practical Workflows},
   year={2026}
@@ -391,14 +404,17 @@ function scanCitationKeys(entries: ProjectEntry[]): CitationItem[] {
     while (match) {
       const key = match[1].trim();
       if (!keys.has(key)) {
-        const authorMatch = content.slice(match.index).match(/author\s*=\s*\{([^}]+)\}/);
-        const yearMatch = content.slice(match.index).match(/year\s*=\s*\{?(\d{4})\}?/);
-        const titleMatch = content.slice(match.index).match(/title\s*=\s*\{([^}]+)\}/);
+        const next = content.indexOf("\n@", match.index + 1);
+        const own = content.slice(match.index, next === -1 ? undefined : next);
+        const field = (name: string) => {
+          const m = own.match(new RegExp(`\\b${name}\\s*=\\s*(?:\\{((?:[^{}]|\\{[^{}]*\\})*)\\}|"([^"]*)"|(\\d+))`, "i"));
+          return (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").replace(/[{}]/g, "").replace(/\s+/g, " ").trim();
+        };
         keys.set(key, {
           key,
-          author: authorMatch?.[1]?.trim() || "",
-          year: yearMatch?.[1]?.trim() || "",
-          title: titleMatch?.[1]?.trim() || "",
+          author: field("author"),
+          year: field("year"),
+          title: field("title"),
         });
       }
       match = entryRegex.exec(content);
@@ -737,12 +753,23 @@ type EditorSnippet = {
   cursorOffset?: number;
 };
 
-type LatexIntellisenseItem = {
-  label: string;
-  insert: string;
-  detail: string;
-  aliases?: string[];
-};
+/** The language to edit a file in, by its name. */
+function editorLanguageFor(path: string, mode: EditorMode): EditorLanguage {
+  if (/\.py$/i.test(path)) return "python";
+  if (/\.(cpp|cc|cxx|c|h|hpp)$/i.test(path)) return "cpp";
+  if (/\.(tex|bib|sty|cls)$/i.test(path)) return "latex";
+  return mode;
+}
+
+/** Packages that a piece of LaTeX needs to work. */
+function packagesFor(latex: string): string[] {
+  return ([
+    [/\\(?:top|mid|bottom)rule/, "booktabs"],
+    [/\\includegraphics/, "graphicx"],
+    [/\\begin\{(?:align|cases|[pb]matrix)|\\eqref|\\text\{/, "amsmath"],
+    [/\\mathbb/, "amssymb"],
+  ] as [RegExp, string][]).filter(([use]) => use.test(latex)).map(([, name]) => name);
+}
 
 type ProjectTreeNode = {
   name: string;
@@ -767,33 +794,6 @@ type TreeContextActionItem = {
   label: string;
   tone?: "default" | "danger";
 };
-
-const LATEX_INTELLISENSE_ITEMS: LatexIntellisenseItem[] = [
-  { label: "section", insert: "section{|}", detail: "Section heading", aliases: ["sec"] },
-  { label: "subsection", insert: "subsection{|}", detail: "Subsection heading", aliases: ["subsec"] },
-  { label: "subsubsection", insert: "subsubsection{|}", detail: "Subsubsection heading", aliases: ["subsub"] },
-  { label: "paragraph", insert: "paragraph{|}", detail: "Paragraph heading" },
-  { label: "textbf", insert: "textbf{|}", detail: "Bold text", aliases: ["bold"] },
-  { label: "textit", insert: "textit{|}", detail: "Italic text", aliases: ["italic"] },
-  { label: "underline", insert: "underline{|}", detail: "Underlined text" },
-  { label: "footnote", insert: "footnote{|}", detail: "Footnote" },
-  { label: "cite", insert: "cite{|}", detail: "Citation" },
-  { label: "ref", insert: "ref{|}", detail: "Cross-reference" },
-  { label: "label", insert: "label{|}", detail: "Reference label" },
-  { label: "href", insert: "href{|}{link text}", detail: "Hyperlink" },
-  { label: "includegraphics", insert: "includegraphics[width=0.8\\linewidth]{|}", detail: "Insert image" },
-  { label: "begin figure", insert: "begin{figure}[htbp}\n  \\centering\n  \\includegraphics[width=0.8\\linewidth]{|}\n  \\caption{Figure caption}\n  \\label{fig:key}\n\\end{figure}", detail: "Figure environment", aliases: ["figure"] },
-  { label: "begin table", insert: "begin{table}[htbp}\n  \\centering\n  \\caption{Table caption}\n  \\label{tab:key}\n  \\begin{tabular}{lcc}\n    \\toprule\n    Item & A & B \\\\n    \\midrule\n    X & 1 & 2 \\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}", detail: "Table environment", aliases: ["table"] },
-  { label: "begin itemize", insert: "begin{itemize}\n  \\item |\n\\end{itemize}", detail: "Bullet list", aliases: ["itemize"] },
-  { label: "begin enumerate", insert: "begin{enumerate}\n  \\item |\n\\end{enumerate}", detail: "Numbered list", aliases: ["enumerate"] },
-  { label: "begin equation", insert: "begin{equation}\n  |\n\\end{equation}", detail: "Equation block", aliases: ["equation"] },
-  { label: "begin align", insert: "begin{align}\n  |\n\\end{align}", detail: "Aligned equations", aliases: ["align"] },
-  { label: "frac", insert: "frac{|}{denominator}", detail: "Fraction" },
-  { label: "sqrt", insert: "sqrt{|}", detail: "Square root" },
-  { label: "alpha", insert: "alpha", detail: "Greek letter α" },
-  { label: "beta", insert: "beta", detail: "Greek letter β" },
-  { label: "gamma", insert: "gamma", detail: "Greek letter γ" },
-];
 
 function buildProjectTree(entries: ProjectEntry[]): ProjectTreeNode[] {
   const root: ProjectTreeNode = { name: "", path: "", kind: "folder", children: [] };
@@ -853,17 +853,6 @@ function buildProjectTree(entries: ProjectEntry[]): ProjectTreeNode[] {
 
   sortTree(root.children || []);
   return root.children || [];
-}
-
-function getEditorCaretPosition(view: EditorView | null, cursor: number) {
-  if (!view) return { top: 0, left: 0 };
-  const coords = view.coordsAtPos(cursor);
-  if (!coords) return { top: 0, left: 0 };
-  const rect = view.dom.getBoundingClientRect();
-  return {
-    top: Math.min(coords.bottom - rect.top, window.innerHeight - 32),
-    left: Math.min(coords.left - rect.left, window.innerWidth - 320),
-  };
 }
 
 function collectFolderPaths(entries: ProjectEntry[]) {
@@ -1058,6 +1047,20 @@ function difficultyBadgeClass(difficulty: string): string {
   return "bg-rose-500/15 text-rose-600 dark:text-rose-400";
 }
 
+/** Why a test failed: the program's own error if it crashed, otherwise the
+ *  difference between the expected and actual output. */
+function ChallengeFailure({ result, language }: { result: { hidden?: boolean; expected: string; actual: string; error?: string }; language: string }) {
+  if (result.hidden) return <div>Fix the first failing test, then check this one again.</div>;
+  if (!result.error) return <DiffText expected={result.expected} actual={result.actual || "(empty)"} />;
+  const help = explainError(result.error, language === "cpp" ? "cpp" : "python");
+  return (
+    <>
+      <pre style={{ margin: "4px 0 0", whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)" }}>{help.message}</pre>
+      {help.tip ? <div style={{ marginTop: 4, fontWeight: 600 }}>{help.line ? `Line ${help.line}: ` : ""}{help.tip}</div> : null}
+    </>
+  );
+}
+
 function DiffText({ expected, actual }: { expected: string; actual: string }) {
   const parts = diffLines(expected, actual);
   return (
@@ -1099,6 +1102,7 @@ export default function ResearchStudioPage() {
   }
 
   // Restore workspace state from localStorage on mount
+  const [learnResume, setLearnResume] = useState(false);
   const [workspaceScreen, setWorkspaceScreen] = useState<"projects" | "editor" | "learn">(() => {
     if (typeof window === "undefined") return initialState.workspaceScreen;
     try {
@@ -1256,7 +1260,7 @@ export default function ResearchStudioPage() {
     queueServerProjectSync(snapshot);
     setActiveProjectId(projectId);
     setProjectName(snapshot.name);
-    setProjectEntries(snapshot.entries);
+    setProjectEntries(openEntries({ ...snapshot, updatedAt: "" }));
     setSelectedPath(snapshot.selectedPath || "main.tex");
     setEditorMode(snapshot.editorMode || "latex");
     const access = sharedProject.accessLevel === "write" || sharedProject.accessLevel === "admin"
@@ -1278,15 +1282,18 @@ export default function ResearchStudioPage() {
   });
 
 
-  const [editorTheme, setEditorTheme] = useState<EditorThemeId>(() => {
-    if (typeof window === "undefined") return "one-dark";
+  const [editorTheme, setEditorTheme] = useState<EditorThemeChoice>(() => {
+    if (typeof window === "undefined") return "auto";
     try {
-      const saved = localStorage.getItem("wiserfiles-editor-theme") as EditorThemeId | null;
-      return saved && EDITOR_THEMES[saved] ? saved : "one-dark";
-    } catch { return "one-dark"; }
+      const chosen = localStorage.getItem("wiserfiles-editor-look") as EditorThemeChoice | null;
+      if (chosen) return chosen !== "auto" && EDITOR_THEMES[chosen] ? chosen : "auto";
+      // "one-dark" used to be stored for everyone, chosen or not.
+      const old = localStorage.getItem("wiserfiles-editor-theme") as EditorThemeId | null;
+      return old && old !== "one-dark" && EDITOR_THEMES[old] ? old : "auto";
+    } catch { return "auto"; }
   });
   useEffect(() => {
-    try { localStorage.setItem("wiserfiles-editor-theme", editorTheme); } catch {}
+    try { localStorage.setItem("wiserfiles-editor-look", editorTheme); } catch {}
   }, [editorTheme]);
 
   const [editorFontSize, setEditorFontSize] = useState<number>(() => {
@@ -1335,8 +1342,14 @@ export default function ResearchStudioPage() {
   useEffect(() => {
     if (searchParams.get("groups") === "open") {
       setWorkspaceScreen("projects");
-      setGroupsOpen(true);
-      void loadGroups();
+      // Groups live inside each course now, so old links go there.
+      void fetch("/api/courses", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((json: { courses?: { id: number }[] } | null) => {
+          if (json?.courses?.length === 1) window.location.replace(`/course/${json.courses[0].id}`);
+          else document.getElementById("courses")?.scrollIntoView();
+        })
+        .catch(() => { /* the course list on this page still works */ });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1375,7 +1388,7 @@ export default function ResearchStudioPage() {
       const snapshot = savedProjectSnapshots.find((p) => p.id === activeProjectId);
       if (snapshot) {
         setProjectName(snapshot.name);
-        setProjectEntries(snapshot.entries);
+        setProjectEntries(openEntries(snapshot));
         setSelectedPath(snapshot.selectedPath || "main.tex");
         setLastCompileAt(snapshot.lastCompileAt || "Not compiled yet");
         setEditorMode(snapshot.editorMode || (
@@ -1393,6 +1406,12 @@ export default function ResearchStudioPage() {
   const [compileBusy, setCompileBusy] = useState(false);
   const compileAbortRef = useRef<AbortController | null>(null);
   const cleanBuildNextRef = useRef(false);
+  const lastCompiledEntriesRef = useRef<ProjectEntry[] | null>(null);
+  const [autoPreview, setAutoPreview] = useState(() => {
+    if (typeof window === "undefined") return false;
+    try { return localStorage.getItem("wiserfiles-auto-preview") === "on"; } catch { return false; }
+  });
+  const [latexTool, setLatexTool] = useState<"symbols" | "table" | null>(null);
   const [compiledPdfBlob, setCompiledPdfBlob] = useState<Blob | null>(null);
   const [compiledPdfUrl, setCompiledPdfUrl] = useState("");
   const [coverDataUrl, setCoverDataUrl] = useState("");
@@ -1408,7 +1427,17 @@ export default function ResearchStudioPage() {
   const termSessionPromiseRef = useRef<Promise<string | null> | null>(null);
   const termPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const termSeenRef = useRef(0);
-  const [termHeight, setTermHeight] = useState(320);
+  const [termHeight, setTermHeight] = useState(260);
+  const termWantsFocusRef = useRef(false);
+  const [termAsks, setTermAsks] = useState(false);
+  // The last things the terminal printed, and what the current run printed.
+  const termTailRef = useRef("");
+  const termInputRef = useRef("");
+  const termSendingRef = useRef(false);
+  const runOutputRef = useRef<{ language: "python" | "cpp"; text: string } | null>(null);
+  const runCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [problems, setProblems] = useState<Problem[]>([]);
+  const [problemsHidden, setProblemsHidden] = useState(false);
 
   // Drag-to-resize for the terminal panel. Dragging the handle up grows it.
   function startTermDrag(e: { clientY: number; preventDefault: () => void }) {
@@ -1432,6 +1461,28 @@ export default function ResearchStudioPage() {
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+  }
+
+  // One request at a time, in order. Separate requests could overtake each
+  // other and jumble what a fast typist wrote.
+  async function sendTerminalInput() {
+    if (termSendingRef.current) return;
+    termSendingRef.current = true;
+    try {
+      while (termInputRef.current) {
+        const sessionId = termSessionRef.current;
+        const data = termInputRef.current;
+        termInputRef.current = "";
+        if (!sessionId) break;
+        await fetch("/api/terminal/stdin", {
+          method: "POST",
+          headers: await terminalHeaders(),
+          body: JSON.stringify({ sessionId, data }),
+        }).catch(() => { /* the poll reports a lost session */ });
+      }
+    } finally {
+      termSendingRef.current = false;
+    }
   }
 
   // Copy terminal text to the clipboard. On touch devices there is no
@@ -1480,31 +1531,33 @@ export default function ResearchStudioPage() {
         import("@xterm/xterm"),
         import("@xterm/addon-fit"),
       ]);
+      // The terminal measures its letters once, so the font has to be there.
+      await document.fonts?.load('13px "JetBrains Mono"').catch(() => []);
       if (disposed || !termContainerRef.current || xtermRef.current) return;
       const term = new Terminal({
         cursorBlink: true,
         fontSize: 13,
-        fontFamily: "var(--font-mono), monospace",
+        lineHeight: 1.25,
+        fontFamily: '"JetBrains Mono", ui-monospace, Menlo, monospace',
         scrollback: 5000,
-        theme: { background: "#000000", foreground: "#f0f0f0", cursor: "#4ade80" },
+        theme: {
+          background: "#0f1714", foreground: "#e4ede8", cursor: "#ffc24b", selectionBackground: "#2c5a49",
+          red: "#ff8f85", green: "#7fdcae", yellow: "#ffc24b", blue: "#8cc8ff", magenta: "#d3b5ff", cyan: "#7fdde8",
+          brightRed: "#ff8f85", brightGreen: "#7fdcae", brightYellow: "#ffd584", brightBlue: "#8cc8ff", brightMagenta: "#d3b5ff", brightCyan: "#7fdde8", brightBlack: "#93a59b",
+        },
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
       term.open(termContainerRef.current);
       fit.fit();
       term.onData((data: string) => {
-        const id = termSessionRef.current;
-        if (id) {
-          void terminalHeaders().then((headers) => fetch("/api/terminal/stdin", {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ sessionId: id, data }),
-          })).catch(() => {});
-        }
+        termInputRef.current += data;
+        void sendTerminalInput();
       });
       const onResize = () => { try { fit.fit(); } catch { /* ignore */ } };
       window.addEventListener("resize", onResize);
       xtermRef.current = { term, fit, onResize };
+      if (termWantsFocusRef.current) term.focus();
     })();
     return () => {
       disposed = true;
@@ -1540,12 +1593,20 @@ export default function ResearchStudioPage() {
   const [aiFixSuggestions, setAiFixSuggestions] = useState<AiFixSuggestion[]>([]);
   const [lastCompileAt, setLastCompileAt] = useState<string>(initialState.lastCompileAt);
   const [leftPaneWidth, setLeftPaneWidth] = useState(220);
-  const [rightPaneWidth, setRightPaneWidth] = useState(300);
+  const [rightPaneWidth, setRightPaneWidth] = useState(() =>
+    typeof window !== "undefined" && window.innerWidth >= 1200 ? Math.round(window.innerWidth * 0.34) : 300
+  );
   const [leftPaneCollapsed, setLeftPaneCollapsed] = useState(false);
   const [rightPaneCollapsed, setRightPaneCollapsed] = useState(false);
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
   const projectSwitcherRef = useRef<HTMLDivElement | null>(null);
   const [isMobile, setIsMobile] = useState(false);
+  // A phone, held upright or sideways. Tablets keep the larger layout.
+  const [isPhone, setIsPhone] = useState(false);
+  const [isTouch, setIsTouch] = useState(false);
+  const [keyboardUp, setKeyboardUp] = useState(false);
+  const [phoneOutput, setPhoneOutput] = useState(false);
+  const [typing, setTyping] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [sortMode, setSortMode] = useState<"updated" | "name">("updated");
   const [openTabs, setOpenTabs] = useState<string[]>([]);
@@ -1619,6 +1680,8 @@ export default function ResearchStudioPage() {
   useEffect(() => {
     const check = () => {
       setIsMobile(window.innerWidth < 1024);
+      setIsTouch(window.matchMedia("(pointer: coarse)").matches);
+      setIsPhone(window.innerWidth <= 640 || (window.innerWidth <= 950 && window.matchMedia("(pointer: coarse) and (max-height: 500px)").matches));
     };
     check();
     window.addEventListener("resize", check);
@@ -1654,10 +1717,6 @@ export default function ResearchStudioPage() {
   const [findWholeWord, setFindWholeWord] = useState(false);
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
   const [previewErrorLogs, setPreviewErrorLogs] = useState<string[]>([]);
-  const [intellisenseOptions, setIntellisenseOptions] = useState<LatexIntellisenseItem[]>([]);
-  const [intellisenseIndex, setIntellisenseIndex] = useState(0);
-  const [intellisenseStart, setIntellisenseStart] = useState<number | null>(null);
-  const [intellisensePosition, setIntellisensePosition] = useState<{ top: number; left: number } | null>(null);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [treeContextMenu, setTreeContextMenu] = useState<TreeContextMenuState | null>(null);
   const [imagePreview, setImagePreview] = useState<{ name: string; dataUrl: string } | null>(null);
@@ -1698,10 +1757,10 @@ export default function ResearchStudioPage() {
 
   // (terminal removed)
 
-  // Undo/redo stacks
-  const undoStackRef = useRef<{ source: string; cursorPos: number }[]>([]);
-  const redoStackRef = useRef<{ source: string; cursorPos: number }[]>([]);
-  const isUndoRedoRef = useRef(false);
+  // Typing that has not been saved yet, and the project as it was opened.
+  const unsavedRef = useRef<{ projectId: string; files: Record<string, string> }>({ projectId: "", files: {} });
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openedRef = useRef<{ projectId: string; updatedAt: string; files: Record<string, string> }>({ projectId: "", updatedAt: "", files: {} });
   const menuHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const menuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [equationTooltip, setEquationTooltip] = useState<{ top: number; left: number; latex: string } | null>(null);
@@ -1784,7 +1843,6 @@ export default function ResearchStudioPage() {
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const equationHoverRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wordCountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const zipImportRef = useRef<HTMLInputElement | null>(null);
   const folderUploadRef = useRef<HTMLInputElement | null>(null);
   const folderUploadTargetRef = useRef<string>("");
   const loadProjectEpochRef = useRef(0);
@@ -1810,6 +1868,11 @@ export default function ResearchStudioPage() {
   const isCodeMode = editorMode === "python" || editorMode === "cpp";
   const activeSource = activeEntry?.content ?? "";
   const [cursorPos, setCursorPos] = useState(0);
+  const pendingLineRef = useRef<{ path: string; line: number } | null>(null);
+  const [lineJump, setLineJump] = useState(0);
+  const beforeCursor = activeSource.slice(0, cursorPos);
+  const cursorLine = beforeCursor.split("\n").length;
+  const cursorColumn = beforeCursor.length - beforeCursor.lastIndexOf("\n");
 
   // Close the terminal when leaving code mode — LaTeX only renders a PDF.
   useEffect(() => {
@@ -1829,6 +1892,7 @@ export default function ResearchStudioPage() {
   const completionContext = useMemo(
     () => ({
       bibKeys: citationKeys.map((c) => c.key),
+      bibDetails: Object.fromEntries(citationKeys.map((c) => [c.key, [c.author, c.year, c.title].filter(Boolean).join(", ")])),
       labels: labelItems.map((l) => l.name),
       figures: figurePaths,
     }),
@@ -2003,52 +2067,77 @@ export default function ResearchStudioPage() {
   }, [userId, activeProjectId, clerkUser?.fullName, clerkUser?.firstName]);
 
   // Collaborative document sync (polling-based optimistic concurrency).
-  const collabRevisionsRef = useRef<Record<string, number>>({});
-  const applyingRemoteRef = useRef(false);
+  // For each file: the last version both sides agreed on, so edits made by two
+  // people at the same time are combined instead of one replacing the other.
+  const syncedDocsRef = useRef<Record<string, { revision: number; text: string }>>({});
   const collabPostTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [collabKick, setCollabKick] = useState(0);
+  const activePath = activeEntry?.path ?? "";
+
+  const applyRemoteDoc = useEffectEvent((path: string, remote: { content: string; revision: number; updatedAt?: string }) => {
+    const key = `${activeProjectId}:${path}`;
+    const local = projectEntries.find((e) => e.path === path && e.kind === "file")?.content;
+    if (local === undefined) return;
+    const synced = syncedDocsRef.current[key];
+    const opened = openedRef.current.projectId === activeProjectId ? openedRef.current : null;
+    const base = synced?.text ?? opened?.files[path] ?? local;
+    // The project was saved after the shared copy, so the shared copy is old.
+    const outdated = !synced && opened && remote.updatedAt && Date.parse(remote.updatedAt) <= Date.parse(opened.updatedAt);
+    syncedDocsRef.current[key] = { revision: remote.revision, text: remote.content };
+    const view = editorViewRef.current;
+    if (view && path === activePath) {
+      // Straight into the editor, outside my undo history: undo must never
+      // take away what somebody else wrote.
+      const now = view.state.doc.toString();
+      const next = outdated ? now : mergeText(base, now, remote.content);
+      if (next !== now) view.dispatch({ changes: textChange(now, next), annotations: Transaction.addToHistory.of(false) });
+      else if (next !== remote.content) setCollabKick((n) => n + 1);
+      return;
+    }
+    const merged = outdated ? local : mergeText(base, local, remote.content);
+    if (merged !== local) setFileContent(path, (now) => (now === local ? merged : mergeText(base, now, remote.content)));
+    else if (merged !== remote.content) setCollabKick((n) => n + 1);
+  });
 
   useEffect(() => {
-    if (!activeProjectId || !userId || applyingRemoteRef.current || currentAccessLevel === "read") return;
+    if (!activeProjectId || !userId || !activePath || currentAccessLevel === "read") return;
+    if (isBinaryAssetPath(activePath)) return;
+    const synced = syncedDocsRef.current[`${activeProjectId}:${activePath}`];
+    if (synced?.text === activeSource) return;
     if (collabPostTimerRef.current) clearTimeout(collabPostTimerRef.current);
     collabPostTimerRef.current = setTimeout(async () => {
       collabPostTimerRef.current = null;
       try {
-        const baseRevision = collabRevisionsRef.current[selectedPath] ?? 0;
         const res = await fetch("/api/collab-sync", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId: activeProjectId, filePath: selectedPath, content: activeSource, baseRevision }),
+          body: JSON.stringify({ projectId: activeProjectId, filePath: activePath, content: activeSource, baseRevision: synced?.revision ?? 0 }),
         });
-        const data = (await res.json()) as { content?: string; revision?: number; conflict?: boolean };
-        if (data.revision) collabRevisionsRef.current[selectedPath] = data.revision;
-        if (data.conflict && typeof data.content === "string") {
-          applyingRemoteRef.current = true;
-          updateActiveFile(data.content);
-          applyingRemoteRef.current = false;
-        }
+        const data = (await res.json()) as { content?: string; revision?: number; conflict?: boolean; updatedAt?: string };
+        if (!data.revision || typeof data.content !== "string") return;
+        if (data.conflict) applyRemoteDoc(activePath, { content: data.content, revision: data.revision, updatedAt: data.updatedAt });
+        else syncedDocsRef.current[`${activeProjectId}:${activePath}`] = { revision: data.revision, text: data.content };
       } catch {
         // sync is best-effort
       }
     }, 1500);
     return () => {
       if (collabPostTimerRef.current) clearTimeout(collabPostTimerRef.current);
+      collabPostTimerRef.current = null;
     };
-  }, [activeSource, userId, activeProjectId, selectedPath]);
+  }, [activeSource, userId, activeProjectId, activePath, currentAccessLevel, collabKick]);
 
   useEffect(() => {
-    if (!activeProjectId || !userId) return;
+    if (!activeProjectId || !userId || !activePath) return;
 
     const pullRemote = async () => {
       if (collabPostTimerRef.current) return;
       try {
-        const res = await fetch(`/api/collab-sync?projectId=${encodeURIComponent(activeProjectId)}&filePath=${encodeURIComponent(selectedPath)}`);
-        const data = (await res.json()) as { content?: string | null; revision?: number };
-        const localRev = collabRevisionsRef.current[selectedPath] ?? 0;
+        const res = await fetch(`/api/collab-sync?projectId=${encodeURIComponent(activeProjectId)}&filePath=${encodeURIComponent(activePath)}`);
+        const data = (await res.json()) as { content?: string | null; revision?: number; updatedAt?: string };
+        const localRev = syncedDocsRef.current[`${activeProjectId}:${activePath}`]?.revision ?? 0;
         if (data.revision && data.revision > localRev && typeof data.content === "string") {
-          applyingRemoteRef.current = true;
-          updateActiveFile(data.content);
-          collabRevisionsRef.current[selectedPath] = data.revision;
-          applyingRemoteRef.current = false;
+          applyRemoteDoc(activePath, { content: data.content, revision: data.revision, updatedAt: data.updatedAt });
         }
       } catch {
         // sync is best-effort
@@ -2079,7 +2168,7 @@ export default function ResearchStudioPage() {
       clearInterval(interval);
       es?.close();
     };
-  }, [userId, activeProjectId, selectedPath]);
+  }, [userId, activeProjectId, activePath]);
 
   // Document outline: extract LaTeX section headings for the structure sidebar.
   const documentOutline = useMemo(() => {
@@ -2100,17 +2189,92 @@ export default function ResearchStudioPage() {
     return outline;
   }, [activeSource, isCodeMode]);
 
-  function jumpToLine(lineNumber: number) {
-    const textarea = editorRef.current;
-    if (!textarea) return;
-    const lines = activeSource.split("\n");
-    let pos = 0;
-    for (let i = 0; i < Math.min(lineNumber, lines.length); i += 1) {
-      pos += lines[i].length + 1;
+  // On phones and tablets the page has to fit above the on-screen keyboard.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!(isPhone || isTouch) || workspaceScreen !== "editor" || !viewport) return;
+    let width = viewport.width;
+    let tallest = viewport.height;
+    const fit = () => {
+      if (viewport.scale > 1.05) return; // Zoomed in by hand: leave it alone.
+      if (viewport.width !== width) {
+        width = viewport.width;
+        tallest = viewport.height;
+      }
+      tallest = Math.max(tallest, viewport.height);
+      setKeyboardUp(viewport.height < tallest * 0.8);
+      document.documentElement.style.setProperty("--app-height", `${Math.round(viewport.height)}px`);
+      window.scrollTo(0, 0);
+      requestAnimationFrame(() => xtermRef.current?.onResize());
+    };
+    fit();
+    viewport.addEventListener("resize", fit);
+    return () => {
+      viewport.removeEventListener("resize", fit);
+      document.documentElement.style.removeProperty("--app-height");
+    };
+  }, [isPhone, isTouch, workspaceScreen, phoneOutput]);
+  // A tablet with a real keyboard doesn't need the extra keys.
+  const showTouchKeys = typing && (isPhone || (isTouch && keyboardUp));
+
+  const phoneTab = mobileMenuOpen ? "menu" : !leftPaneCollapsed ? "files" : (isCodeMode ? phoneOutput : !rightPaneCollapsed) ? "output" : "code";
+  function showOnPhone(tab: "files" | "code" | "output" | "menu") {
+    (document.activeElement as HTMLElement | null)?.blur();
+    setMobileMenuOpen(tab === "menu");
+    setLeftPaneCollapsed(tab !== "files");
+    if (isCodeMode) {
+      setPhoneOutput(tab === "output");
+      if (tab === "output") setTerminalOpen(true);
+    } else {
+      setRightPaneCollapsed(tab !== "output");
     }
-    textarea.focus();
-    textarea.setSelectionRange(pos, pos);
-    textarea.scrollTop = lineNumber * 13 * 1.625;
+  }
+
+  const activeProblems = useMemo(
+    () => problems.filter((p) => p.path === activePath || (!p.path && p.line)),
+    [problems, activePath]
+  );
+  useEffect(() => {
+    setProblems([]);
+    runOutputRef.current = null;
+  }, [activeProjectId]);
+
+  // Go to a line, opening its file first when needed (1 is the first line).
+  function goToLine(path: string, line: number) {
+    if (path !== activePath) {
+      setSelectedPath(path);
+      setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
+    }
+    pendingLineRef.current = { path, line };
+    setLineJump((n) => n + 1);
+  }
+  useEffect(() => {
+    const target = pendingLineRef.current;
+    const view = editorViewRef.current;
+    if (!target || !view || target.path !== activePath) return;
+    pendingLineRef.current = null;
+    const line = view.state.doc.line(Math.min(Math.max(1, target.line), view.state.doc.lines));
+    const at = line.from + (/^\s*/.exec(line.text)?.[0].length ?? 0);
+    view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+    view.focus();
+  }, [lineJump, activePath]);
+
+  function switchUiTheme() {
+    const next = uiTheme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    document.documentElement.style.colorScheme = next;
+    try { localStorage.setItem("wiserfiles-theme", next); } catch {}
+    setUiTheme(next);
+  }
+
+  function openProblem(problem: Problem) {
+    const path = problem.path && projectEntries.some((e) => e.path === problem.path) ? problem.path : activePath;
+    if (isPhone) showOnPhone("code");
+    if (problem.line) goToLine(path, problem.line);
+  }
+
+  function jumpToLine(lineNumber: number) {
+    goToLine(activePath, lineNumber + 1);
   }
 
   // Global Ctrl+K to open the command palette
@@ -2153,6 +2317,7 @@ export default function ResearchStudioPage() {
           if (userId && !accountSyncUnavailable) {
             await upsertProjectSnapshotToServer(snapshot);
           }
+          clearSavedDrafts(snapshot);
           setAutoSaveTimestamp(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
           setAutoSaveStatus("saved");
         } catch (error) {
@@ -2171,6 +2336,20 @@ export default function ResearchStudioPage() {
   useEffect(() => {
     triggerAutoSave();
   }, [triggerAutoSave]);
+
+  // Leaving the page before the next save must not lose the latest typing.
+  const keepDraft = useEffectEvent(() => {
+    if (draftTimerRef.current) flushDraft();
+  });
+  useEffect(() => {
+    const onHide = () => keepDraft();
+    window.addEventListener("pagehide", onHide);
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      document.removeEventListener("visibilitychange", onHide);
+    };
+  }, []);
 
   useEffect(() => {
     if (!findPanelOpen && !replacePanelOpen) return;
@@ -2224,115 +2403,12 @@ export default function ResearchStudioPage() {
     );
   }
 
-  function closeIntellisense() {
-    setIntellisenseOptions([]);
-    setIntellisenseIndex(0);
-    setIntellisenseStart(null);
-    setIntellisensePosition(null);
-  }
-
-  function updateIntellisenseFromInput(source: string, cursor: number) {
-    if (editorMode !== "latex") {
-      closeIntellisense();
-      return;
-    }
-    // Check for \cite{ context
-    const citePrefix = source.slice(0, Math.max(0, cursor)).match(/\\cite\{([^}]*)$/);
-    if (citePrefix) {
-      const query = citePrefix[1].toLowerCase();
-      const matches = citationKeys
-        .filter((c) => !query || c.key.toLowerCase().includes(query))
-        .slice(0, 8);
-      if (matches.length) {
-        setIntellisenseOptions(
-          matches.map((c) => ({
-            label: c.key,
-            insert: `${c.key}`,
-            detail: [c.author, c.year, c.title].filter(Boolean).join(" | ") || "Citation",
-          }))
-        );
-        setIntellisenseStart(cursor - citePrefix[1].length);
-        setIntellisenseIndex(0);
-        setIntellisensePosition(getEditorCaretPosition(editorViewRef.current, cursor));
-        return;
-      }
-    }
-
-    // Check for \ref{ context
-    const refPrefix = source.slice(0, Math.max(0, cursor)).match(/\\ref\{([^}]*)$/);
-    if (refPrefix) {
-      const query = refPrefix[1].toLowerCase();
-      const matches = labelItems
-        .filter((l) => !query || l.name.toLowerCase().includes(query))
-        .slice(0, 8);
-      if (matches.length) {
-        setIntellisenseOptions(
-          matches.map((l) => ({
-            label: l.name,
-            insert: `${l.name}`,
-            detail: `In file: ${l.file}`,
-          }))
-        );
-        setIntellisenseStart(cursor - refPrefix[1].length);
-        setIntellisenseIndex(0);
-        setIntellisensePosition(getEditorCaretPosition(editorViewRef.current, cursor));
-        return;
-      }
-    }
-
-    // Standard \command intellisense
-    const prefixMatch = source.slice(0, cursor).match(/\\[a-zA-Z ]*$/);
-    if (!prefixMatch) {
-      closeIntellisense();
-      return;
-    }
-
-    const fullPrefix = prefixMatch[0];
-    const query = fullPrefix.slice(1).trim().toLowerCase();
-    const nextOptions = LATEX_INTELLISENSE_ITEMS.filter((item) => {
-      const labelMatch = item.label.toLowerCase().includes(query);
-      const aliasMatch = item.aliases?.some((alias) => alias.toLowerCase().includes(query)) ?? false;
-      return query ? labelMatch || aliasMatch : true;
-    }).slice(0, 8);
-
-    if (!nextOptions.length) {
-      closeIntellisense();
-      return;
-    }
-
-    setIntellisenseOptions(nextOptions);
-    setIntellisenseStart(cursor - fullPrefix.length);
-    setIntellisenseIndex(0);
-    setIntellisensePosition(getEditorCaretPosition(editorViewRef.current, cursor));
-  }
-
-  function applyIntellisenseSelection(index = intellisenseIndex) {
-    if (!intellisenseOptions.length || intellisenseStart === null) return;
-    const textarea = editorRef.current;
-    if (!textarea) return;
-
-    const selected = intellisenseOptions[Math.min(Math.max(index, 0), intellisenseOptions.length - 1)];
-    const end = textarea.selectionStart;
-    const withSlash = `\\${selected.insert}`;
-    const cursorMarker = withSlash.indexOf("|");
-    const replacement = withSlash.replace("|", "");
-
-    const nextText = `${activeSource.slice(0, intellisenseStart)}${replacement}${activeSource.slice(end)}`;
-    const cursor = intellisenseStart + (cursorMarker >= 0 ? cursorMarker : replacement.length);
-
-    closeIntellisense();
-    applyEditorUpdate(nextText, cursor, cursor);
-  }
-
   function handleEditorChange(nextText: string) {
-    const cursor = editorRef.current?.selectionStart ?? nextText.length;
     updateActiveFile(nextText);
-    updateIntellisenseFromInput(nextText, cursor);
   }
 
   function handleEditorCursorChange(cursor: number) {
     setCursorPos(cursor);
-    updateIntellisenseFromInput(activeSource, cursor);
   }
 
   function navigateToSynctexRecord(record: SynctexRecord) {
@@ -2344,18 +2420,8 @@ export default function ResearchStudioPage() {
       setSynctexNotice(`File ${targetFile} not found in project.`);
       return;
     }
-    setSelectedPath(fileEntry.path);
-    setOpenTabs((prev) => (prev.includes(fileEntry.path) ? prev : [...prev, fileEntry.path]));
     setSynctexNotice(`Navigated to ${targetFile} line ${record.line}`);
-    window.requestAnimationFrame(() => {
-      const textarea = editorRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      const lines = activeSource.split("\n");
-      let targetLinePos = 0;
-      for (let i = 0; i < Math.min(record.line - 1, lines.length); i++) targetLinePos += lines[i].length + 1;
-      textarea.setSelectionRange(targetLinePos, targetLinePos);
-    });
+    goToLine(fileEntry.path, record.line);
   }
 
   // Forward sync: double-click in the PDF -> nearest source line.
@@ -2513,8 +2579,14 @@ export default function ResearchStudioPage() {
   }
 
   function onEditorDrop(event: DragEvent) {
-    event.preventDefault();
     if (!event.dataTransfer) return;
+
+    const dropsImage = event.dataTransfer.types.includes("application/x-wiserfiles-image")
+      || Array.from(event.dataTransfer.files).some((file) => file.type.startsWith("image/"));
+    // Let the editor move ordinary text by itself.
+    if (!dropsImage && !event.dataTransfer.files.length) return;
+    event.preventDefault();
+    if (isCodeMode) return;
 
     // Internal drop: image dragged from the file tree
     const internalPath = event.dataTransfer.getData("application/x-wiserfiles-image");
@@ -2543,34 +2615,52 @@ export default function ResearchStudioPage() {
     // Compute the drop position from mouse coordinates (not the stale cursor).
     const cursor = computeDropCursor(event);
 
+    addFigure(imageFile, cursor);
+  }
+
+  // A screenshot or copied picture pasted into LaTeX becomes a figure.
+  function onEditorPaste(event: ClipboardEvent) {
+    if (isCodeMode || currentAccessLevel === "read" || !event.clipboardData) return;
+    if (event.clipboardData.getData("text/plain")) return;
+    const image = Array.from(event.clipboardData.files).find((file) => file.type.startsWith("image/"));
+    if (!image) return;
+    event.preventDefault();
+    addFigure(image, editorRef.current?.selectionStart ?? activeSource.length);
+  }
+
+  function addFigure(image: File, cursor: number) {
     const reader = new FileReader();
     reader.onload = () => {
       const base64 = stripDataUrlPrefix(reader.result as string);
-      const safeName = imageFile.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const figurePath = `figures/${safeName}`;
+      const clean = image.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const ext = /\.(\w+)$/.exec(clean)?.[1] || image.type.split("/")[1] || "png";
+      const stem = !clean || /^image\.\w+$/i.test(clean) ? "figure" : clean.replace(/\.[^.]+$/, "");
+      const taken = (path: string) => projectEntries.some((e) => e.path === path);
+      let figurePath = `figures/${stem}.${ext}`;
+      for (let n = 2; taken(figurePath); n += 1) figurePath = `figures/${stem}-${n}.${ext}`;
+      const label = figurePath.slice("figures/".length).replace(/\.[^.]+$/, "");
 
-      // Add or update the figure entry
-      setProjectEntries((current) => {
-        const withoutExisting = current.filter((e) => e.path !== figurePath);
-        return [
-          ...withoutExisting,
-          { path: figurePath, kind: "file", content: base64 },
-        ];
-      });
-
-      // Insert LaTeX code at the drop position
       const snippet = `\\begin{figure}[htbp]
   \\centering
   \\includegraphics[width=0.8\\linewidth]{${figurePath}}
   \\caption{Figure caption}
-  \\label{fig:${safeName.replace(/\.[^.]+$/, "")}}
+  \\label{fig:${label}}
 \\end{figure}
 `;
-      const nextText = activeSource.slice(0, cursor) + snippet + activeSource.slice(cursor);
-      applyEditorUpdate(nextText, cursor + snippet.length, cursor + snippet.length);
-      setCompileNotice(`Image "${safeName}" added to figures/ and inserted at drop point.`);
+      const inserted = activeSource.slice(0, cursor) + snippet + activeSource.slice(cursor);
+      const nextText = withPackages(inserted, ["graphicx"]);
+      const end = cursor + snippet.length + (nextText.length - inserted.length);
+      setProjectEntries((current) => [...current, { path: figurePath, kind: "file", content: base64 }]);
+      applyEditorUpdate(nextText, end, end);
+      setCompileNotice(`Picture saved as ${figurePath} and added to the text.`);
+      if (userId && activeProjectId) {
+        void uploadProjectAssets(activeProjectId, [
+          ...projectEntries.filter((e) => e.kind === "file" && isBinaryAssetPath(e.path) && e.content),
+          { path: figurePath, content: base64 },
+        ]).catch(() => { /* the next compile uploads it again */ });
+      }
     };
-    reader.readAsDataURL(imageFile);
+    reader.readAsDataURL(image);
   }
 
   function isImagePath(path: string) {
@@ -2641,27 +2731,21 @@ export default function ResearchStudioPage() {
   async function duplicateProjectEntry(path: string, kind: "file" | "folder") {
     const entry = projectEntries.find((e) => e.path === path);
     if (!entry) return;
-    const ext = entry.path.includes(".") ? entry.path.split(".").pop() : "";
-    const base = entry.path.slice(0, entry.path.length - (ext ? ext.length + 1 : 0));
-    const copyPath = `${base}-copy${ext ? `.${ext}` : ""}`;
-
-    if (entry.kind === "file") {
-      setProjectEntries((current) => {
-        if (current.some((e) => e.path === copyPath)) return current;
-        return [...current, { ...entry, path: copyPath }];
-      });
-    } else {
-      // Duplicate a folder and everything under it.
-      const children = projectEntries.filter((e) => e.path.startsWith(path + "/"));
-      const newEntries = [
-        { ...entry, path: copyPath },
-        ...children.map((c) => ({ ...c, path: c.path.replace(path, copyPath) })),
-      ];
-      setProjectEntries((current) => {
-        const without = current.filter((e) => e.path !== path && !e.path.startsWith(path + "/"));
-        return [...without, ...newEntries];
-      });
+    const isFolder = entry.kind === "folder";
+    const source = isFolder ? `${path.replace(/\/+$/, "")}/` : path;
+    const dot = isFolder ? -1 : source.lastIndexOf(".");
+    const split = dot > source.lastIndexOf("/") + 1 ? dot : source.length - (isFolder ? 1 : 0);
+    const taken = new Set(projectEntries.map((e) => e.path));
+    let copyPath = "";
+    for (let n = 1; !copyPath || taken.has(copyPath); n += 1) {
+      copyPath = `${source.slice(0, split)}-copy${n > 1 ? n : ""}${source.slice(split)}`;
     }
+    setProjectEntries((current) => [
+      ...current,
+      ...(isFolder
+        ? current.filter((e) => e.path === path || e.path.startsWith(source)).map((e) => ({ ...e, path: e.path === path ? copyPath : copyPath + e.path.slice(source.length) }))
+        : [{ ...entry, path: copyPath }]),
+    ]);
     setAutoSaveStatus("unsaved");
     setCompileNotice(`Duplicated ${path}.`);
   }
@@ -2724,7 +2808,6 @@ export default function ResearchStudioPage() {
 
     if (action === "open") {
       if (nodeKind === "file") {
-        closeIntellisense();
         if (isImagePath(nodePath)) {
           previewImageEntry(nodePath);
         } else {
@@ -2861,7 +2944,6 @@ export default function ResearchStudioPage() {
 
     setProjectEntries((current) => [...current, ...nextEntries]);
     if (kind === "file") {
-      closeIntellisense();
       setSelectedPath(normalized);
     }
     setExpandedFolders((current) => ({
@@ -3087,8 +3169,6 @@ export default function ResearchStudioPage() {
     const nextActive = projects.find((project) => project.id === activeProjectId) ?? projects[0];
 
     if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
-
-    closeIntellisense();
     setSavedProjectSnapshots(projects.slice(0, 20));
     setSavedProjects(
       projects.map((project) => ({
@@ -3104,7 +3184,7 @@ export default function ResearchStudioPage() {
     );
     setActiveProjectId(nextActive.id);
     setProjectName(nextActive.name);
-    setProjectEntries(nextActive.entries);
+    setProjectEntries(openEntries(nextActive));
     setSelectedPath(nextActive.selectedPath || "main.tex");
     setAddFileError("");
     setCompileBusy(false);
@@ -3257,6 +3337,11 @@ export default function ResearchStudioPage() {
 
   async function runAiWriting(action: "summarize" | "rewrite" | "expand" | "improve" | "explain" | "fix" | "comment") {
     if (!activeEntry || aiWritingBusy) return;
+    // During a graded challenge the assistant may explain, never write the code.
+    if (activeChallenge && action !== "explain") {
+      setCompileNotice("AI editing is off while you solve a challenge. You can still use Explain code or reveal a hint.");
+      return;
+    }
     const textarea = editorRef.current;
     let start = textarea?.selectionStart ?? 0;
     let end = textarea?.selectionEnd ?? start;
@@ -3565,6 +3650,8 @@ export default function ResearchStudioPage() {
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectType, setNewProjectType] = useState<EditorMode>("python");
   const [newProjectTemplate, setNewProjectTemplate] = useState("");
+  const [newProjectSource, setNewProjectSource] = useState<"fresh" | "zip">("fresh");
+  const [newProjectZip, setNewProjectZip] = useState<File | null>(null);
   const [newProjectError, setNewProjectError] = useState("");
   const [newProjectCourseId, setNewProjectCourseId] = useState<number | null>(null);
   const [projectCourseId, setProjectCourseId] = useState<number | null>(null);
@@ -3615,7 +3702,7 @@ export default function ResearchStudioPage() {
   const [activeChallenge, setActiveChallenge] = useState<{ id: number; slug: string; language: string; statement_md: string; test_mode: string; sample_input: string; hints: string[]; hint_cost: number } | null>(null);
   const [hintText, setHintText] = useState("");
   const [hintBusy, setHintBusy] = useState(false);
-  const [challengeResults, setChallengeResults] = useState<{ passed: boolean; firstSolve: boolean; total: number; results: Array<{ ok: boolean; input: string; expected: string; actual: string }> } | null>(null);
+  const [challengeResults, setChallengeResults] = useState<{ passed: boolean; firstSolve: boolean; total: number; results: Array<{ ok: boolean; hidden?: boolean; input: string; expected: string; actual: string; error?: string }> } | null>(null);
   const [challengeBusy, setChallengeBusy] = useState(false);
   const [leaderboard, setLeaderboard] = useState<{ cohortId: number; seasonId: number; scoringMode: string; frozen: boolean; entries: Array<{ userId: string; displayName: string; points: number; solved: number; penalty?: number }>; me: { displayName: string; optedIn: boolean } } | null>(null);
 
@@ -3818,7 +3905,7 @@ export default function ResearchStudioPage() {
           action: "commit",
           repoName: repo,
           isPrivate,
-          message: `Update ${projectName || "project"} from WiserFiles`,
+          message: `Update ${projectName || "project"} from Studio`,
           blobs,
           deletes: deletedPaths,
         }),
@@ -3935,7 +4022,10 @@ export default function ResearchStudioPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ challengeId: activeChallenge.id, language: activeChallenge.language, files, mainPath, practice }),
       });
-      const data = (await res.json()) as { passed: boolean; firstSolve: boolean; total: number; results: Array<{ ok: boolean; input: string; expected: string; actual: string }> };
+      const data = (await res.json()) as { passed: boolean; firstSolve: boolean; total: number; results: Array<{ ok: boolean; hidden?: boolean; input: string; expected: string; actual: string; error?: string }> };
+      if (!res.ok || !Array.isArray(data?.results)) {
+        throw new Error((data as { error?: string } | null)?.error || "Grading is unavailable right now. Try again shortly.");
+      }
       setChallengeResults(data);
       trackStudioEvent("challenge-submit", `${activeChallenge.language}:${data.passed ? (practice ? "practice" : "solved") : "fail"}`);
       if (data.passed) {
@@ -3947,7 +4037,8 @@ export default function ResearchStudioPage() {
         }
       }
     } catch (error) {
-      setChallengeResults({ passed: false, firstSolve: false, total: 0, results: [{ ok: false, input: "", expected: "", actual: error instanceof Error ? error.message : "error" }] });
+      setChallengeResults(null);
+      showToast(error instanceof Error ? error.message : "Grading failed. Try again.", "error");
     } finally {
       setChallengeBusy(false);
     }
@@ -4271,6 +4362,18 @@ export default function ResearchStudioPage() {
     if (xtermRef.current) xtermRef.current.term.write(data);
   }
 
+  // Watch what a run prints, so mistakes can be marked in the code.
+  function noteTerminalOutput(fresh: string) {
+    termTailRef.current = (termTailRef.current + fresh).slice(-200);
+    const run = runOutputRef.current;
+    if (!run) return;
+    run.text = (run.text + fresh).slice(-60_000);
+    if (runCheckTimerRef.current) clearTimeout(runCheckTimerRef.current);
+    runCheckTimerRef.current = setTimeout(() => {
+      if (runOutputRef.current === run) setProblems(runProblems(run.text, run.language));
+    }, 250);
+  }
+
   async function pollTerminal(sessionId: string) {
     if (termSessionRef.current !== sessionId) return;
     try {
@@ -4303,6 +4406,7 @@ export default function ResearchStudioPage() {
           if (xtermRef.current) {
             xtermRef.current.term.write(fresh);
             termSeenRef.current = chunk.length;
+            noteTerminalOutput(fresh);
           }
         }
         if (!data.running) {
@@ -4347,6 +4451,7 @@ export default function ResearchStudioPage() {
         }
         termSessionRef.current = data.sessionId;
         termSeenRef.current = 0;
+        termTailRef.current = "";
         setTermSessionId(data.sessionId);
         setTermRunning(true);
         termPollTimerRef.current = setTimeout(() => void pollTerminal(data.sessionId!), 120);
@@ -4461,7 +4566,6 @@ export default function ResearchStudioPage() {
       ]);
 
       if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
-      closeIntellisense();
       setActiveProjectId(nextProjectId);
       setProjectName(repoName);
       setProjectEntries(entries);
@@ -4525,8 +4629,6 @@ export default function ResearchStudioPage() {
       return;
     }
 
-    closeIntellisense();
-
     if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
 
     const epoch = ++loadProjectEpochRef.current;
@@ -4535,7 +4637,7 @@ export default function ResearchStudioPage() {
     // bytes in the background so a slow asset store never delays the editor.
     setActiveProjectId(saved.id);
     setProjectName(saved.name);
-    setProjectEntries(saved.entries);
+    setProjectEntries(openEntries(saved));
     setSelectedPath(saved.selectedPath || "main.tex");
     setAddFileError("");
     setCompileBusy(false);
@@ -4565,7 +4667,13 @@ export default function ResearchStudioPage() {
     if (userId && !accountSyncUnavailable) {
       void rehydrateProjectAssets(saved.id, saved.entries).then((entries) => {
         if (loadProjectEpochRef.current !== epoch) return;
-        setProjectEntries(entries);
+        // Only fill in the images. The text may have been edited meanwhile.
+        setProjectEntries((current) =>
+          current.map((e) => {
+            if (e.kind !== "file" || e.content || !isBinaryAssetPath(e.path)) return e;
+            return entries.find((loaded) => loaded.path === e.path) ?? e;
+          })
+        );
         setSavedProjectSnapshots((prev) =>
           prev.map((p) => (p.id === saved.id ? { ...p, entries } : p))
         );
@@ -4669,23 +4777,49 @@ export default function ResearchStudioPage() {
     }
   }
 
-  function updateActiveFile(nextContent: string) {
-    if (!activeEntry) return;
+  function setFileContent(path: string, change: (content: string) => string) {
+    setProjectEntries((current) =>
+      current.map((entry) => {
+        if (entry.path !== path || entry.kind !== "file") return entry;
+        const content = change(entry.content);
+        return content === entry.content ? entry : { ...entry, content };
+      })
+    );
+  }
 
-    // Push previous state onto undo stack (unless we're undoing/redoing)
-    if (!isUndoRedoRef.current) {
-      const prevContent = activeEntry.content;
-      if (prevContent !== nextContent) {
-        // Estimate the old cursor position before the edit
-        const newCursor = editorRef.current?.selectionStart ?? 0;
-        const lengthDiff = nextContent.length - prevContent.length;
-        const oldCursor = Math.max(0, Math.min(newCursor - lengthDiff, prevContent.length));
-        undoStackRef.current.push({ source: prevContent, cursorPos: oldCursor });
-        if (undoStackRef.current.length > 100) undoStackRef.current.shift();
-        // Clear redo stack on new edit
-        redoStackRef.current = [];
-      }
-    }
+  /** Opens a project's files, with any typing that never got saved put back. */
+  function openEntries(project: { id: string; entries: ProjectEntry[]; updatedAt?: string }): ProjectEntry[] {
+    const draft = readDraft(localStorage, userId || "guest", project.id);
+    const { entries, restored } = applyDraft(project.entries, project.updatedAt, draft);
+    openedRef.current = {
+      projectId: project.id,
+      updatedAt: project.updatedAt || "",
+      files: Object.fromEntries(project.entries.filter((e) => e.kind === "file").map((e) => [e.path, e.content])),
+    };
+    unsavedRef.current = { projectId: project.id, files: Object.fromEntries(restored.map((path) => [path, draft!.files[path]])) };
+    if (restored.length) showToast("Your unsaved changes are back.", "success");
+    return entries;
+  }
+
+  function flushDraft() {
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = null;
+    const { projectId, files } = unsavedRef.current;
+    if (projectId) writeDraft(localStorage, { user: userId || "guest", projectId, savedAt: new Date().toISOString(), files });
+  }
+
+  /** After a save, forget the drafts of the files that were in it. */
+  function clearSavedDrafts(snapshot: SavedProjectData) {
+    if (unsavedRef.current.projectId !== snapshot.id) return;
+    for (const e of snapshot.entries) if (unsavedRef.current.files[e.path] === e.content) delete unsavedRef.current.files[e.path];
+    flushDraft();
+  }
+
+  function updateActiveFile(nextContent: string) {
+    if (!activeEntry || nextContent === activeEntry.content) return;
+    if (unsavedRef.current.projectId !== activeProjectId) unsavedRef.current = { projectId: activeProjectId, files: {} };
+    unsavedRef.current.files[activeEntry.path] = nextContent;
+    if (!draftTimerRef.current) draftTimerRef.current = setTimeout(flushDraft, 300);
 
     setProjectEntries((current) =>
       current.map((entry) =>
@@ -4697,49 +4831,15 @@ export default function ResearchStudioPage() {
     setAutoSaveStatus("unsaved");
   }
 
-  function undo() {
-    if (!undoStackRef.current.length || !activeEntry) return;
-    isUndoRedoRef.current = true;
-
-    // Push current state to redo stack
-    const currentSource = activeEntry.content;
-    const currentCursor = editorRef.current?.selectionStart ?? 0;
-    redoStackRef.current.push({ source: currentSource, cursorPos: currentCursor });
-
-    // Restore previous state from undo stack
-    const prev = undoStackRef.current.pop()!;
-    updateActiveFile(prev.source);
-    window.requestAnimationFrame(() => {
-      const textarea = editorRef.current;
-      if (textarea) {
-        textarea.focus();
-        textarea.setSelectionRange(prev.cursorPos, prev.cursorPos);
-      }
-      isUndoRedoRef.current = false;
-    });
+  // The editor keeps a separate undo history for each file.
+  function runEditorCommand(command: (view: EditorView) => boolean) {
+    const view = editorViewRef.current;
+    if (!view) return;
+    command(view);
+    view.focus();
   }
-
-  function redo() {
-    if (!redoStackRef.current.length || !activeEntry) return;
-    isUndoRedoRef.current = true;
-
-    // Push current state to undo stack
-    const currentSource = activeEntry.content;
-    const currentCursor = editorRef.current?.selectionStart ?? 0;
-    undoStackRef.current.push({ source: currentSource, cursorPos: currentCursor });
-
-    // Restore next state from redo stack
-    const next = redoStackRef.current.pop()!;
-    updateActiveFile(next.source);
-    window.requestAnimationFrame(() => {
-      const textarea = editorRef.current;
-      if (textarea) {
-        textarea.focus();
-        textarea.setSelectionRange(next.cursorPos, next.cursorPos);
-      }
-      isUndoRedoRef.current = false;
-    });
-  }
+  const undo = () => runEditorCommand(editorUndo);
+  const redo = () => runEditorCommand(editorRedo);
 
   function editSelectAll() {
     const textarea = editorRef.current;
@@ -4789,71 +4889,10 @@ export default function ResearchStudioPage() {
     }
   }
 
-  function toggleLineComment() {
-    if (!activeEntry) return;
-    const textarea = editorRef.current;
-    const start = textarea?.selectionStart ?? 0;
-    const end = textarea?.selectionEnd ?? start;
-    const commentToken = editorMode === "python" ? "#" : "//";
-    const lines = activeSource.split("\n");
-
-    const lineStart = activeSource.lastIndexOf("\n", start - 1) + 1;
-    const lineEnd = activeSource.indexOf("\n", end);
-    const lastLine = lineEnd === -1 ? lines.length - 1 : activeSource.slice(0, lineEnd).split("\n").length - 1;
-    const firstLine = activeSource.slice(0, lineStart).split("\n").length - 1;
-
-    const allCommented = lines.slice(firstLine, lastLine + 1).every((l) => l.trimStart().startsWith(commentToken));
-
-    const nextLines = lines.map((line, idx) => {
-      if (idx < firstLine || idx > lastLine) return line;
-      if (allCommented) {
-        return line.replace(new RegExp(`^\\s*\\${commentToken} ?`), "");
-      }
-      return `${commentToken} ${line}`;
-    });
-
-    updateActiveFile(nextLines.join("\n"));
-    setCompileNotice(allCommented ? "Uncommented selection." : "Commented selection.");
-  }
-
-  function indentSelection() {
-    if (!activeEntry) return;
-    const textarea = editorRef.current;
-    const start = textarea?.selectionStart ?? 0;
-    const end = textarea?.selectionEnd ?? start;
-    const lineStart = activeSource.lastIndexOf("\n", start - 1) + 1;
-    const lineEnd = activeSource.indexOf("\n", end);
-    const prefix = activeSource.slice(0, lineStart);
-    const selection = activeSource.slice(lineStart, lineEnd === -1 ? activeSource.length : lineEnd);
-    const suffix = lineEnd === -1 ? "" : activeSource.slice(lineEnd);
-    const indented = selection.split("\n").map((l) => (l.trim() ? "    " + l : l)).join("\n");
-    updateActiveFile(prefix + indented + suffix);
-  }
-
-  function outdentSelection() {
-    if (!activeEntry) return;
-    const textarea = editorRef.current;
-    const start = textarea?.selectionStart ?? 0;
-    const end = textarea?.selectionEnd ?? start;
-    const lineStart = activeSource.lastIndexOf("\n", start - 1) + 1;
-    const lineEnd = activeSource.indexOf("\n", end);
-    const prefix = activeSource.slice(0, lineStart);
-    const selection = activeSource.slice(lineStart, lineEnd === -1 ? activeSource.length : lineEnd);
-    const suffix = lineEnd === -1 ? "" : activeSource.slice(lineEnd);
-    const outdented = selection.split("\n").map((l) => l.replace(/^ {1,4}/, "")).join("\n");
-    updateActiveFile(prefix + outdented + suffix);
-  }
-
-  function duplicateLine() {
-    if (!activeEntry) return;
-    const textarea = editorRef.current;
-    const pos = textarea?.selectionStart ?? 0;
-    const lineStart = activeSource.lastIndexOf("\n", pos - 1) + 1;
-    const lineEnd = activeSource.indexOf("\n", pos);
-    const line = activeSource.slice(lineStart, lineEnd === -1 ? activeSource.length : lineEnd);
-    const next = activeSource.slice(0, lineStart) + line + "\n" + line + activeSource.slice(lineStart + line.length);
-    updateActiveFile(next);
-  }
+  const toggleLineComment = () => runEditorCommand(toggleComment);
+  const indentSelection = () => runEditorCommand(indentMore);
+  const outdentSelection = () => runEditorCommand(indentLess);
+  const duplicateLine = () => runEditorCommand(copyLineDown);
 
   function createProjectFromTemplate(template: ResearchTemplate) {
     if (!userId && savedProjects.length >= GUEST_PROJECT_LIMIT) {
@@ -4896,7 +4935,6 @@ export default function ResearchStudioPage() {
       ...current.filter((item) => item.id !== nextProjectId),
     ]);
     if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
-    closeIntellisense();
     setActiveProjectId(nextProjectId);
     setProjectName(name);
     setProjectEntries(snapshot.entries);
@@ -4962,7 +5000,7 @@ export default function ResearchStudioPage() {
     setAddFileError("");
   }
 
-  function createNewProject() {
+  function createNewProject(source: "fresh" | "zip" = "fresh") {
     if (!userId && savedProjects.length >= GUEST_PROJECT_LIMIT) {
       setCompileNotice("Guest limit reached: sign in to create more projects.");
       void fireSwal({
@@ -4976,6 +5014,8 @@ export default function ResearchStudioPage() {
       });
       return;
     }
+    setNewProjectSource(source);
+    setNewProjectZip(null);
     setNewProjectName("");
     setNewProjectType("python");
     setNewProjectTemplate("");
@@ -4984,7 +5024,26 @@ export default function ResearchStudioPage() {
     setNewProjectOpen(true);
   }
 
-  function finishCreateProject() {
+  function chooseZip(file: File | undefined) {
+    if (!file) return;
+    if (!/\.zip$/i.test(file.name)) {
+      setNewProjectError("Choose a file that ends in .zip.");
+      return;
+    }
+    setNewProjectZip(file);
+    setNewProjectError("");
+    if (newProjectName.trim() && newProjectName !== newProjectZip?.name.replace(/\.zip$/i, "")) return;
+    const stem = file.name.replace(/\.zip$/i, "").trim() || "Imported project";
+    let name = stem;
+    for (let n = 2; savedProjects.some((p) => p.name === name); n += 1) name = `${stem} ${n}`;
+    setNewProjectName(name);
+  }
+
+  async function finishCreateProject() {
+    if (newProjectSource === "zip" && !newProjectZip) {
+      setNewProjectError("Choose a ZIP file first.");
+      return;
+    }
     const name = newProjectName.trim();
     if (!name) {
       setNewProjectError("Enter a project name.");
@@ -4992,6 +5051,12 @@ export default function ResearchStudioPage() {
     }
     if (savedProjects.some((p) => p.name === name)) {
       setNewProjectError(`A project named "${name}" already exists. Use a different name, or open the existing one.`);
+      return;
+    }
+    if (newProjectSource === "zip" && newProjectZip) {
+      const problem = await importProjectFromZip(newProjectZip, { name, courseId: newProjectCourseId ?? null });
+      if (problem) setNewProjectError(problem);
+      else setNewProjectOpen(false);
       return;
     }
     const type = newProjectType;
@@ -5025,7 +5090,6 @@ export default function ResearchStudioPage() {
     ]);
 
     if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
-    closeIntellisense();
     setActiveProjectId(nextProjectId);
     setProjectName(name);
     setProjectEntries(freshEntries);
@@ -5060,15 +5124,47 @@ export default function ResearchStudioPage() {
     );
     return (
       <Dialog open={newProjectOpen} onOpenChange={(open) => { setNewProjectOpen(open); if (!open) setNewProjectError(""); }}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="studio-new-project sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>New Project</DialogTitle>
             <DialogDescription>
-              Start a new LaTeX, Python, or C++ project — blank or from a template.
+              Start fresh, or bring in a project you already have.
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-1 rounded-lg p-1" style={{ background: "var(--surface-soft, #f1f5f9)" }}>
+              {([["fresh", "Start fresh"], ["zip", "Import a ZIP"]] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={newProjectSource === value}
+                  onClick={() => { setNewProjectSource(value); setNewProjectError(""); }}
+                  className="rounded-md px-3 py-2 text-sm font-semibold transition"
+                  style={newProjectSource === value
+                    ? { background: "var(--surface, #fff)", color: "var(--foreground)", boxShadow: "0 1px 3px rgba(15, 23, 42, 0.14)" }
+                    : { color: "var(--muted)" }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {newProjectSource === "zip" ? (
+              <label
+                className="block cursor-pointer rounded-lg border-2 border-dashed px-4 py-7 text-center text-sm focus-within:outline focus-within:outline-2"
+                style={{ borderColor: newProjectZip ? "var(--accent)" : "var(--border)" }}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => { e.preventDefault(); chooseZip(e.dataTransfer.files[0]); }}
+              >
+                <input type="file" accept=".zip,application/zip" className="sr-only" onChange={(e) => { chooseZip(e.target.files?.[0]); e.currentTarget.value = ""; }} />
+                <span className="block font-semibold">{newProjectZip ? newProjectZip.name : "Choose a ZIP file, or drop it here"}</span>
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  {newProjectZip ? "Click to choose a different file" : "From Overleaf: open your project, then download its source as a ZIP."}
+                </span>
+              </label>
+            ) : null}
+
             <div className="space-y-1.5">
               <Label htmlFor="new-project-name">Project name</Label>
               <Input
@@ -5076,29 +5172,30 @@ export default function ResearchStudioPage() {
                 value={newProjectName}
                 onChange={(e) => { setNewProjectName(e.target.value); setNewProjectError(""); }}
                 placeholder="My Research Project"
-                autoFocus
+                autoFocus={newProjectSource === "fresh"}
               />
               {newProjectError ? (
                 <p className="text-xs font-semibold text-[var(--danger)]">{newProjectError}</p>
               ) : null}
             </div>
 
+            {newProjectSource === "fresh" ? (
+            <>
             <div className="space-y-1.5">
               <Label>Project type</Label>
               <div className="grid grid-cols-3 gap-2">
                 {(["latex", "python", "cpp"] as EditorMode[]).map((mode) => {
                   const selected = newProjectType === mode;
-                  const active = mode === "latex" ? "#818cf8" : mode === "python" ? "#4ade80" : "#f97316";
-                  return (
+                                    return (
                     <button
                       key={mode}
                       type="button"
                       onClick={() => { setNewProjectType(mode); setNewProjectTemplate(""); }}
                       className="rounded-lg border px-3 py-2 text-sm font-semibold transition"
                       style={{
-                        borderColor: selected ? active : "var(--border, #cbd5e1)",
-                        background: selected ? `${active}22` : "transparent",
-                        color: selected ? active : "var(--foreground, #0f172a)",
+                        borderColor: selected ? "var(--accent)" : "var(--border)",
+                        background: selected ? "var(--accent-50)" : "transparent",
+                        color: "var(--foreground)",
                       }}
                     >
                       {mode === "latex" ? "LaTeX" : mode === "python" ? "Python" : "C++"}
@@ -5144,6 +5241,9 @@ export default function ResearchStudioPage() {
               </div>
             </div>
 
+            </>
+            ) : null}
+
             <div className="space-y-1.5">
               <Label htmlFor="new-project-course">Course (optional)</Label>
               <select
@@ -5163,7 +5263,7 @@ export default function ResearchStudioPage() {
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setNewProjectOpen(false)}>Cancel</Button>
-            <Button onClick={() => finishCreateProject()}>Create project</Button>
+            <Button disabled={importBusy} onClick={() => void finishCreateProject()}>{importBusy ? "Importing…" : "Create project"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -5318,7 +5418,6 @@ export default function ResearchStudioPage() {
     const action = await projectEntryActionSheet(entry);
     if (action.isConfirmed) {
       if (entry.kind === "file") {
-        closeIntellisense();
         setSelectedPath(entry.path);
       }
       return;
@@ -5382,25 +5481,18 @@ export default function ResearchStudioPage() {
       return;
     }
 
-    const lang = activeEntry.path.endsWith(".py") ? "python"
-      : activeEntry.path.endsWith(".cpp") ? "cpp"
-      : editorMode;
-
-    // Build the command the terminal shell should run.
-    let command: string;
-    if (lang === "python") {
-      command = `python3 ${activeEntry.path}`;
-    } else {
-      const sources = projectEntries
-        .filter((e) => e.kind === "file" && /\.(cpp|cc|cxx|c)$/i.test(e.path))
-        .map((e) => e.path);
-      if (!sources.length) sources.push(activeEntry.path);
-      command = `g++ -std=c++17 -O2 -Wall -o program ${sources.join(" ")} && ./program`;
-    }
+    const lang: "python" | "cpp" = activeEntry.path.endsWith(".py") ? "python"
+      : /\.(cpp|cc|cxx|c|h|hpp)$/i.test(activeEntry.path) || editorMode === "cpp" ? "cpp"
+      : "python";
+    const command = runCommandFor(activeEntry, projectEntries, lang);
+    const wantsInput = readsInput(code, lang);
+    termWantsFocusRef.current = wantsInput;
+    setTermAsks(wantsInput);
 
     setCodeRunBusy(true);
     try {
       setTerminalOpen(true);
+      if (isPhone) showOnPhone("output");
       const sessionExisted = Boolean(termSessionRef.current);
       const sessionId = await ensureTerminalSession();
       if (!sessionId) return;
@@ -5423,11 +5515,25 @@ export default function ResearchStudioPage() {
         }),
       }).catch(() => {});
 
-      await fetch("/api/terminal/stdin", {
+      const send = async (data: string) => fetch("/api/terminal/stdin", {
         method: "POST",
         headers: await terminalHeaders(),
-        body: JSON.stringify({ sessionId, data: command + "\r" }),
+        body: JSON.stringify({ sessionId, data }),
       }).catch(() => {});
+      // A program from the last run may still be waiting for input. Stop it, or
+      // it would read this command as its input.
+      // eslint-disable-next-line no-control-regex
+      const tail = termTailRef.current.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "");
+      if (sessionExisted && tail && !/[$#] $/.test(tail)) {
+        await send("\u0003");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      runOutputRef.current = { language: lang, text: "" };
+      setProblems([]);
+      setProblemsHidden(false);
+      await send(command + "\r");
+      // Programs that ask for input get the keyboard. Otherwise stay in the code.
+      if (wantsInput) xtermRef.current?.term.focus();
 
       setCompileNotice(`Running ${lang} code in the terminal.`);
       trackStudioEvent("run-code", lang, Date.now() - started);
@@ -5438,8 +5544,9 @@ export default function ResearchStudioPage() {
     }
   }
 
-  async function compileProject() {
+  async function compileProject(options: { quiet?: boolean } = {}) {
     const started = Date.now();
+    lastCompiledEntriesRef.current = projectEntries;
     // Guest compile quota: allow 10 free compiles per hour, then prompt sign-in.
     if (!userId) {
       const GUEST_COMPILE_LIMIT = 10;
@@ -5571,6 +5678,8 @@ export default function ResearchStudioPage() {
         if (payload?.mainLog) {
           setCompileMainLog(payload.mainLog);
           setCompileMainLogFileName(payload.mainLogFileName || "main.log");
+          setProblems(latexProblems(payload.mainLog, rootPath));
+          setProblemsHidden(false);
         }
 
         throw new Error(payload?.error || "Compile failed.");
@@ -5585,7 +5694,7 @@ export default function ResearchStudioPage() {
 
       // On narrow screens the PDF preview is a slide-in overlay that starts
       // closed; open it automatically so the compiled result is visible.
-      if (isMobile) setRightPaneCollapsed(false);
+      if (isMobile && !options.quiet) setRightPaneCollapsed(false);
 
       // Name the download after the source file (e.g. main.tex -> main.pdf),
       // not the project name.
@@ -5610,11 +5719,19 @@ export default function ResearchStudioPage() {
       }
 
       const engine = response.headers.get("X-Latex-Engine") || "server engine";
+      let found: Problem[] = [];
+      try {
+        found = JSON.parse(decodeURIComponent(response.headers.get("X-Latex-Problems") || "%5B%5D")) as Problem[];
+      } catch { /* an older server without this header */ }
+      setProblems(found);
+      setProblemsHidden(false);
       const warningsHeader = response.headers.get("X-Latex-Warnings");
       const compileSeconds = ((Date.now() - started) / 1000).toFixed(1);
       setCompileNotice(
         warningsHeader
-          ? `Compiled ${rootPath} in ${compileSeconds}s with warnings: ${warningsHeader}`
+          ? found.length
+            ? `Compiled ${rootPath} in ${compileSeconds}s. See what to fix below the text.`
+            : `Compiled ${rootPath} in ${compileSeconds}s with warnings: ${warningsHeader}`
           : `Compiled ${rootPath} using ${engine} in ${compileSeconds}s.`
       );
       trackStudioEvent("compile", "latex", Date.now() - started);
@@ -5674,7 +5791,7 @@ export default function ResearchStudioPage() {
     } catch (compileError) {
       const message = compileError instanceof Error ? compileError.message : "Compile failed.";
       trackStudioEvent("compile-failed", "latex", Date.now() - started);
-      setCompileFailedPrompt(true);
+      if (!options.quiet) setCompileFailedPrompt(true);
       if (message === "Compile stopped.") {
         setCompileNotice("Ready.");
         appendPreviewError("Compile stopped.");
@@ -5690,6 +5807,16 @@ export default function ResearchStudioPage() {
       setCompileBusy(false);
     }
   }
+
+  // "Update as I type": rebuild the PDF once typing pauses.
+  const compileQuietly = useEffectEvent(() => {
+    if (!compileBusy && lastCompiledEntriesRef.current !== projectEntries) void compileProject({ quiet: true });
+  });
+  useEffect(() => {
+    if (!autoPreview || !isSignedIn || isCodeMode || workspaceScreen !== "editor" || compileBusy) return;
+    const timer = setTimeout(() => compileQuietly(), 2500);
+    return () => clearTimeout(timer);
+  }, [autoPreview, isSignedIn, isCodeMode, workspaceScreen, compileBusy, projectEntries]);
 
   async function fetchAiFixSuggestions() {
     if (!compileMainLog.trim()) {
@@ -5901,7 +6028,8 @@ export default function ResearchStudioPage() {
     }
   }
 
-  async function importProjectFromZip(file: File) {
+  /** Returns what went wrong, or null once the project is open. */
+  async function importProjectFromZip(file: File, options: { name: string; courseId: number | null }): Promise<string | null> {
     setImportBusy(true);
     setImportProgress({ current: 0, total: 0 });
     let snapshotToSync: SavedProjectData | null = null;
@@ -5909,7 +6037,6 @@ export default function ResearchStudioPage() {
       const zip = await JSZip.loadAsync(file);
       const entries: ProjectEntry[] = [];
       const folderSet = new Set<string>();
-      let mainTexPath = "";
 
       const zipFiles = Object.entries(zip.files);
       const totalFiles = zipFiles.filter(([, entry]) => !entry.dir).length;
@@ -5951,16 +6078,11 @@ export default function ResearchStudioPage() {
           folderSet.add(cursor);
         }
 
-        // Detect main .tex file
-        if (!isRasterImage && content.includes("\\documentclass") && zipPath.toLowerCase().endsWith(".tex")) {
-          mainTexPath = zipPath;
-        }
       }
 
       const fileEntries = entries.filter((e) => e.kind === "file");
       if (!fileEntries.length) {
-        setCompileNotice("Import failed — the zip contains no usable files.");
-        return;
+        return "This ZIP has no files that can be opened here.";
       }
 
       for (const folder of folderSet) {
@@ -5969,19 +6091,8 @@ export default function ResearchStudioPage() {
         }
       }
 
-      if (!mainTexPath) {
-        mainTexPath =
-          fileEntries.find((e) => e.path.toLowerCase().endsWith(".tex"))?.path ||
-          fileEntries[0].path;
-      }
-
-      const editorMode: EditorMode = entries.some((e) => e.path.toLowerCase().endsWith(".py"))
-        ? "python"
-        : entries.some((e) => /\.(cpp|cc|cxx|h|hpp|c)$/i.test(e.path))
-          ? "cpp"
-          : "latex";
-
-      const projectName = file.name.replace(/\.zip$/i, "").trim() || "Imported Project";
+      const { mode: editorMode, mainPath: mainTexPath } = describeImport(entries);
+      const projectName = options.name;
       const projectId = makeProjectId();
       const now = new Date().toISOString();
       const snapshot: SavedProjectData = {
@@ -5992,8 +6103,17 @@ export default function ResearchStudioPage() {
         lastCompileAt: "Not compiled yet",
         updatedAt: now,
         editorMode,
+        courseId: options.courseId,
       };
 
+      if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
+      setCompiledPdfBlob(null);
+      setCompiledPdfUrl("");
+      setCoverDataUrl("");
+      setLastCompileAt("Not compiled yet");
+      setGithubRepo("");
+      setGithubPushed({});
+      setProjectCourseId(options.courseId);
       persistProjectSnapshot(snapshot);
       snapshotToSync = snapshot;
       setActiveProjectId(projectId);
@@ -6004,7 +6124,7 @@ export default function ResearchStudioPage() {
       setCompileNotice(`Imported ${fileEntries.length} files from ${file.name}.`);
       setWorkspaceScreen("editor");
     } catch (e) {
-      setCompileNotice("Import failed. Make sure the file is a valid .zip archive.");
+      return "This file couldn't be opened. Check that it is a ZIP file and try again.";
     } finally {
       setImportBusy(false);
       setImportProgress({ current: 0, total: 0 });
@@ -6036,6 +6156,7 @@ export default function ResearchStudioPage() {
         }
       })();
     }
+    return null;
   }
 
   function uploadFilesToFolder(folderPath: string) {
@@ -6115,6 +6236,33 @@ export default function ResearchStudioPage() {
     });
   }
 
+  /** Adds missing packages here, or to the main file when this is a part of it. */
+  function withPackages(text: string, names: string[]): string {
+    if (!names.length || /\\begin\{document\}/.test(text)) return ensurePackages(text, names);
+    const root = projectEntries.find((e) => e.kind === "file" && e.path !== activePath && e.path.endsWith(".tex") && /\\begin\{document\}/.test(e.content));
+    if (root) setFileContent(root.path, (content) => ensurePackages(content, names));
+    return text;
+  }
+
+  function insertSymbol(symbol: LatexSymbol) {
+    let at = editorRef.current?.selectionStart ?? 0;
+    const end = Math.max(at, editorRef.current?.selectionEnd ?? at);
+    const maths = inLatexMath(activeSource, at);
+    // Right after $x$: join that formula, because $x$$y$ means something else.
+    const joins = !maths && at === end && /[^$\\]\$$/.test(activeSource.slice(0, at));
+    if (joins) at -= 1;
+    const before = joins ? ` ${symbol.tex}` : `${maths ? "" : "$"}${symbol.tex}${maths ? " " : "$"}`;
+    const inserted = activeSource.slice(0, at) + before + activeSource.slice(joins ? at : end);
+    const next = withPackages(inserted, symbol.needs ? [symbol.needs] : []);
+    const cursor = at + before.length + (joins ? 1 : 0) + (next.length - inserted.length);
+    applyEditorUpdate(next, cursor, cursor);
+  }
+
+  function insertTable(rows: string[][], caption: string) {
+    insertEditorSnippet({ block: buildLatexTable(rows, { caption }), cursorOffset: 0 });
+    setLatexTool(null);
+  }
+
   function insertEditorSnippet(snippet: EditorSnippet) {
     if (!activeEntry) return;
     const textarea = editorRef.current;
@@ -6125,8 +6273,9 @@ export default function ResearchStudioPage() {
     const selected = activeSource.slice(start, end);
     const innerText = selected || snippet.placeholder || "";
     const replacement = snippet.block ?? `${snippet.before}${innerText}${snippet.after}`;
-    const nextText = `${activeSource.slice(0, start)}${replacement}${activeSource.slice(end)}`;
-    const selectionStart = start + (snippet.cursorOffset ?? (snippet.before?.length || 0));
+    const inserted = `${activeSource.slice(0, start)}${replacement}${activeSource.slice(end)}`;
+    const nextText = isCodeMode ? inserted : withPackages(inserted, packagesFor(replacement));
+    const selectionStart = start + (nextText.length - inserted.length) + (snippet.cursorOffset ?? (snippet.before?.length || 0));
     const selectionEnd = selectionStart + innerText.length;
 
     updateActiveFile(nextText);
@@ -6237,32 +6386,6 @@ export default function ResearchStudioPage() {
       }
     }
 
-    if (intellisenseOptions.length) {
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        setIntellisenseIndex((current) => (current + 1) % intellisenseOptions.length);
-        return;
-      }
-
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        setIntellisenseIndex((current) => (current - 1 + intellisenseOptions.length) % intellisenseOptions.length);
-        return;
-      }
-
-      if (event.key === "Enter" || event.key === "Tab") {
-        event.preventDefault();
-        applyIntellisenseSelection();
-        return;
-      }
-
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closeIntellisense();
-        return;
-      }
-    }
-
     if (event.key === "Escape" && (findPanelOpen || replacePanelOpen)) {
       event.preventDefault();
       setFindPanelOpen(false);
@@ -6317,12 +6440,6 @@ export default function ResearchStudioPage() {
       return;
     }
 
-    if (isMod && event.key === "/") {
-      event.preventDefault();
-      toggleLineComment();
-      return;
-    }
-
     // Ctrl+Shift+D: duplicate line/selection (Ctrl+D is reserved for the
     // VSCode-style select-next-occurrence multi-cursor in the editor).
     if (isMod && event.shiftKey && event.key.toLowerCase() === "d") {
@@ -6347,25 +6464,6 @@ export default function ResearchStudioPage() {
       return;
     }
 
-    if (event.key === "Tab") {
-      event.preventDefault();
-      const start = textarea.selectionStart;
-      const end = textarea.selectionEnd;
-      const blockStart = text.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
-      const blockEnd = (() => {
-        const index = text.indexOf("\n", end);
-        return index === -1 ? text.length : index;
-      })();
-
-      const block = text.slice(blockStart, blockEnd);
-      const lines = block.split("\n");
-      const nextLines = event.shiftKey
-        ? lines.map((line) => line.replace(/^(\t|  )/, ""))
-        : lines.map((line) => `  ${line}`);
-      const nextBlock = nextLines.join("\n");
-      const nextText = `${text.slice(0, blockStart)}${nextBlock}${text.slice(blockEnd)}`;
-      applyEditorUpdate(nextText, blockStart, blockStart + nextBlock.length);
-    }
   }
 
   function renderProjectTree(nodes: ProjectTreeNode[], depth = 0): React.ReactNode {
@@ -6446,7 +6544,6 @@ export default function ResearchStudioPage() {
                   if (isImagePath(node.path)) {
                     previewImageEntry(node.path);
                   } else {
-                    closeIntellisense();
                     setSelectedPath(node.path);
                     setOpenTabs((prev) => prev.includes(node.path) ? prev : [...prev, node.path]);
                     if (isMobile) setLeftPaneCollapsed(true);
@@ -6547,6 +6644,8 @@ export default function ResearchStudioPage() {
     return groups.filter((group) => group.projects.length > 0);
   }, [filteredProjects, savedProjectSnapshots]);
 
+  // A dozen projects fit on the page. More than that are kept in folders by type.
+  const fewProjects = savedProjects.length <= 12;
   const [openFolders, setOpenFolders] = useState<Set<string>>(new Set());
   function toggleProjectFolder(key: string) {
     setOpenFolders((prev) => {
@@ -7019,8 +7118,8 @@ export default function ResearchStudioPage() {
                           <p className="font-mono">Test {i + 1}: {r.ok ? "✓ pass" : "✗ fail"}</p>
                           {!r.ok ? (
                             <>
-                              <p className="font-mono text-muted-foreground">input: {r.input || "(none)"}</p>
-                              <DiffText expected={r.expected} actual={r.actual || "(empty)"} />
+                              {r.input ? <p className="font-mono whitespace-pre-wrap text-muted-foreground">input: {r.input}</p> : null}
+                              <ChallengeFailure result={r} language={activeChallenge.language} />
                             </>
                           ) : null}
                         </div>
@@ -7086,20 +7185,20 @@ export default function ResearchStudioPage() {
                     </div>
                   ) : challengeTab === "cohorts" ? (
                     <div className="space-y-3">
-                      <div className="rounded-lg border border-blue-500/40 bg-blue-500/5 p-3">
-                        <p className="text-sm font-semibold text-blue-500">Join a contest</p>
+                      <div className="rounded-lg border border-border p-3">
+                        <p className="text-sm font-semibold">Join a contest</p>
                         <div className="mt-1.5 flex gap-2">
                           <input value={joinCode} onChange={(e) => setJoinCode(e.target.value)} placeholder="Invite code from the host" className="h-9 flex-1 rounded-md border bg-background px-2 text-sm" />
                           <Button size="sm" onClick={() => void joinContest()}>Join</Button>
                         </div>
                       </div>
     
-                      <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-sm font-semibold text-amber-500">
+                      <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-semibold">
                         <input type="checkbox" checked={showHostForm} onChange={(e) => setShowHostForm(e.target.checked)} /> Host a contest
                       </label>
                       {showHostForm ? (
-                        <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
-                          <p className="text-sm font-semibold text-amber-500">Host a contest</p>
+                        <div className="rounded-lg border border-border p-3">
+                          <p className="text-sm font-semibold">Host a contest</p>
                           <div className="mt-1.5 space-y-2">
                             <input value={newContestName} onChange={(e) => setNewContestName(e.target.value)} placeholder="Contest name — e.g. Friday Night Sprint" className="h-9 w-full rounded-md border bg-background px-2 text-sm" />
                             <input value={newContestDesc} onChange={(e) => setNewContestDesc(e.target.value)} placeholder="Description (optional)" className="h-9 w-full rounded-md border bg-background px-2 text-sm" />
@@ -7141,8 +7240,8 @@ export default function ResearchStudioPage() {
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="font-semibold">{c.name}</span>
                                   <span className="flex items-center gap-2">
-                                    <span className="font-mono text-xs text-muted-foreground">{c.join_code}</span>
-                                    {c.slug ? (
+                                    {c.join_code ? <span className="font-mono text-xs text-muted-foreground">{c.join_code}</span> : null}
+                                    {c.slug && c.join_code ? (
                                       <QRCodeSVG value={`${(process.env.NEXT_PUBLIC_SITE_URL || "").replace(/\/$/, "")}/contest/${c.slug}?code=${c.join_code}`} size={72} bgColor="#ffffff" fgColor="#000000" title="Scan to join" />
                                     ) : null}
                                   </span>
@@ -7156,7 +7255,7 @@ export default function ResearchStudioPage() {
                                   {c.freeze_at && new Date(c.freeze_at).getTime() < Date.now() ? <span className="text-amber-500"> · frozen</span> : null}
                                 </div>
                                 {c.prizes && c.prizes.length ? (
-                                  <div className="mt-1 text-xs text-amber-500">🏆 {c.prizes.map((p) => p.label).join(" · ")}</div>
+                                  <div className="mt-1 text-xs text-amber-500">{c.prizes.map((p) => p.label).join(" · ")}</div>
                                 ) : null}
                                 {c.team_mode && mine ? (
                                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -7231,7 +7330,7 @@ export default function ResearchStudioPage() {
                             className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
                           />
                           {studentIdLocked ? (
-                            <p className="text-xs text-muted-foreground">🔒 Student ID locked — only your teacher can change it.</p>
+                            <p className="text-xs text-muted-foreground">Student ID locked — only your teacher can change it.</p>
                           ) : null}
                           <div className="flex gap-2">
                             <Button size="sm" onClick={() => void saveOptIn()} disabled={optInBusy}>{optInBusy ? "Saving…" : "Save"}</Button>
@@ -7316,10 +7415,9 @@ export default function ResearchStudioPage() {
   if (workspaceScreen === "projects") {
     return (
       <main className="studio-dark studio-shell">
-        <div className="studio-dashboard studio-scrollbar" style={{ overflowY: "auto" }}>
         {importBusy ? (
           <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 ">
-            <div className="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+            <div className="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-[var(--shadow-float)]">
               <div className="flex items-center justify-between">
                 <p className="text-sm font-semibold text-slate-100">Importing project…</p>
                 <span className="text-xs text-slate-400">
@@ -7328,7 +7426,7 @@ export default function ResearchStudioPage() {
               </div>
               <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-800">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-teal-400 transition-all duration-200"
+                  className="h-full rounded-full bg-emerald-400 transition-all duration-200"
                   style={{ width: importProgress.total ? `${Math.round((importProgress.current / importProgress.total) * 100)}%` : "100%" }}
                 />
               </div>
@@ -7336,6 +7434,20 @@ export default function ResearchStudioPage() {
             </div>
           </div>
         ) : null}
+        <StudioHome
+          isSignedIn={isSignedIn}
+          ready={authLoaded}
+          isAdmin={isAdmin}
+          show={{
+            newProject: buttonVisibility?.newProject ?? true,
+            learn: buttonVisibility?.learn ?? true,
+            contests: buttonVisibility?.contests ?? true,
+          }}
+          onNewProject={() => createNewProject()}
+          onLearn={(resume) => { setLearnResume(resume); navigateScreen("learn"); }}
+          onContests={navigateContests}
+        >
+        <section id="projects" className={homeStyles.section}>
         {/* Shared project banner */}
         {shareLoading ? (
           <div className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-center">
@@ -7345,7 +7457,7 @@ export default function ResearchStudioPage() {
           <div className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
             <div className="flex items-center justify-between gap-4 flex-wrap">
               <div>
-                <p className="text-sm font-semibold text-emerald-300">📋 Shared Project: {sharedProject.name}</p>
+                <p className="text-sm font-semibold text-emerald-300">Shared project: {sharedProject.name}</p>
                 <p className="text-xs text-emerald-400/80 mt-0.5">{sharedProject.entries?.filter((e: any) => e.kind === "file").length || 0} files</p>
               </div>
               <button
@@ -7389,141 +7501,19 @@ export default function ResearchStudioPage() {
           </div>
         ) : null}
 
-        {/* ── Studio hero ── */}
-        <section className="studio-hero">
-          <StudioHeroCards onLaunch={() => void createNewProject()} />
-          <div className="studio-hero-copy">
-            <div className="studio-hero-actions">
-              {(!buttonVisibility || buttonVisibility.newProject) ? (
-                <button type="button" onClick={() => void createNewProject()} className="studio-btn studio-btn-primary">
-                  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M10 4v12M4 10h12" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                  New Project
-                </button>
-              ) : null}
-              {(!buttonVisibility || buttonVisibility.template) ? (
-                <button
-                  type="button"
-                  onClick={() => void createNewProject()}
-                  className="studio-btn studio-btn-secondary"
-                >
-                  Start from a template
-                </button>
-              ) : null}
-              <span style={{ width: 1, alignSelf: "stretch", background: "var(--border-color, #334155)", margin: "0 6px" }} />
-              {(!buttonVisibility || buttonVisibility.learn) ? (
-                <button
-                  type="button"
-                  onClick={() => navigateScreen("learn")}
-                  className="studio-btn"
-                  style={{ background: "linear-gradient(135deg,#10b981,#14b8a6)", color: "#fff", border: "none", fontWeight: 700 }}
-                >
-                  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M2 7l8-4 8 4-8 4-8-4z" />
-                    <path d="M6 9.5V14c0 1.2 1.8 2 4 2s4-.8 4-2V9.5" />
-                  </svg>
-                  Learn to Code
-                </button>
-              ) : null}
-              {(!buttonVisibility || buttonVisibility.contests) ? (
-                <button
-                  type="button"
-                  onClick={() => navigateContests()}
-                  className="studio-btn"
-                  style={{ background: "linear-gradient(135deg,#8b5cf6,#6366f1)", color: "#fff", border: "none", fontWeight: 700 }}
-                >
-                  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M4 4h12v3a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V4z" />
-                    <path d="M8 3h4M10 11v4M7 18h6M8 15h4" />
-                  </svg>
-                  Contests
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => navigateCourses()}
-                className="studio-btn"
-                style={{ background: "linear-gradient(135deg,#f59e0b,#f97316)", color: "#fff", border: "none", fontWeight: 700 }}
-              >
-                <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M3 4h6l2 2h6v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4z" />
-                </svg>
-                Courses
-              </button>
-
-              {isAdmin ? (
-                <a
-                  href="/dashboard"
-                  className="studio-btn"
-                  style={{ background: "linear-gradient(135deg,#0ea5e9,#2563eb)", color: "#fff", border: "none", fontWeight: 700, textDecoration: "none" }}
-                  aria-label="Admin dashboard"
-                  title="Admin dashboard"
-                >
-                  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M3 4h4v4H3zM8 4h4v4H8zM13 4h4v4h-4zM3 10h4v4H3zM8 10h4v4H8zM13 10h4v4h-4z" />
-                  </svg>
-                  Dashboard
-                </a>
-              ) : null}
-            </div>
-            {!isSignedIn ? (
-              <div className="studio-hero-auth">
-                <span>Sign in to sync your projects across devices.</span>
-                <SignInButton mode="redirect">
-                  <button type="button" className="studio-btn studio-btn-primary">Sign in</button>
-                </SignInButton>
-              </div>
-            ) : null}
+        <div className={homeStyles.head}>
+          <div>
+            <h2>Your projects</h2>
+            <p className={homeStyles.soft}>
+              {savedProjects.length ? `${savedProjects.length} project${savedProjects.length === 1 ? "" : "s"}${searchQuery.trim() ? `, ${filteredProjects.length} found` : ""}. ` : ""}
+              {usesAccountStorage
+                ? "Saved to your account."
+                : isSignedIn
+                  ? "Your account could not be reached, so work is saved in this browser."
+                  : "Saved in this browser only. Sign in to keep them on every device."}
+            </p>
           </div>
-        </section>
-
-        {/* My Courses — teaching + enrolled, with a course's projects nested */}
-        <div id="courses" style={{ scrollMarginTop: 76 }}>
-          <CoursePanel />
-        </div>
-
-        {/* Dashboard header */}
-        <div className="studio-dashboard-header">
-          <div className="flex items-center justify-between gap-4 flex-wrap">
-            <div>
-              <h1 className="studio-dashboard-title">Your projects</h1>
-              <p className="studio-dashboard-subtitle">Create, open, and manage your research projects</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <a
-                href="/research-studio"
-                className="studio-btn studio-btn-ghost"
-                aria-label="Back to Research Studio home"
-                title="Back to Research Studio home"
-              >
-                <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-                  <path d="M3 9l7-6 7 6v8a1 1 0 0 1-1 1h-4v-5H8v5H4a1 1 0 0 1-1-1V9z" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                Home
-              </a>
-              <button
-                type="button"
-                onClick={createNewProject}
-                className="studio-btn studio-btn-primary"
-              >
-                <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M10 4v12M4 10h12" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                New Project
-              </button>
-              <StudioAccount />
-              <input
-                ref={zipImportRef}
-                type="file"
-                accept=".zip"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) importProjectFromZip(f);
-                  e.currentTarget.value = "";
-                }}
-              />
+          <button type="button" onClick={() => void createNewProject()} className={`${homeStyles.secondary} ${homeStyles.small}`}>New project</button>
               <input
                 ref={folderUploadRef}
                 type="file"
@@ -7534,21 +7524,10 @@ export default function ResearchStudioPage() {
                 tabIndex={-1}
                 onChange={handleFolderUpload}
               />
-              <button
-                type="button"
-                onClick={() => zipImportRef.current?.click()}
-                className="studio-btn studio-btn-secondary"
-              >
-                <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M3 10h14M10 3v14" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                Import
-              </button>
-            </div>
-          </div>
-
-          {/* Search bar + sort */}
-          <div className="flex items-center gap-2" style={{ marginTop: 16 }}>
+        </div>
+        <div className="studio-dashboard-header">
+          {savedProjects.length > 3 ? (
+          <div className="flex items-center gap-2">
             <div className="studio-search-wrapper" style={{ flex: 1 }}>
               <svg viewBox="0 0 20 20" className="studio-search-icon" fill="none" stroke="currentColor" strokeWidth="1.8">
                 <circle cx="9" cy="9" r="4" />
@@ -7557,7 +7536,8 @@ export default function ResearchStudioPage() {
               <input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search projects..."
+                placeholder="Find a project"
+                aria-label="Find a project"
                 className="studio-search"
               />
             </div>
@@ -7573,55 +7553,13 @@ export default function ResearchStudioPage() {
               </select>
             ) : null}
           </div>
-
-          {/* Auth info */}
-          {usesAccountStorage ? (
-            <p style={{ marginTop: 8, fontSize: 11, color: "var(--text-muted, #64748b)" }}>
-              Projects stored securely in your account
-            </p>
-          ) : isSignedIn ? (
-            <p style={{ marginTop: 8, fontSize: 11, color: "var(--text-muted, #64748b)" }}>
-              Account storage unavailable — check your connection
-            </p>
-          ) : authLoaded ? (
-            <div className="studio-auth-cta">
-              <span>Sign in above to sync your projects across devices.</span>
-            </div>
           ) : null}
-
-          {/* Storage indicator: keep the sync state and the count as separate,
-              self-explanatory lines instead of one run-on string. */}
-          <p style={{ marginTop: 6, fontSize: 10, color: "var(--text-muted, #64748b)" }}>
-            {savedProjects.length} project{savedProjects.length !== 1 ? "s" : ""}
-            {searchQuery.trim() ? ` · ${filteredProjects.length} match${filteredProjects.length !== 1 ? "es" : ""}` : ""}
-          </p>
-          <p style={{ fontSize: 10, color: "var(--text-muted, #64748b)" }}>
-            {usesAccountStorage ? "Synced to your account" : "Offline — saved in this browser"}
-          </p>
         </div>
 
         {/* Project cards grid */}
         {savedProjects.length === 0 && !loadingProject ? (
-          <div style={{ textAlign: "center", padding: "56px 20px" }}>
-            <div style={{ position: "relative", width: 104, height: 104, margin: "0 auto 22px" }}>
-              <div style={{ position: "absolute", inset: 0, borderRadius: 18, background: "rgba(167,139,250,0.18)", border: "1px solid rgba(167,139,250,0.35)", transform: "rotate(-10deg)" }} />
-              <div style={{ position: "absolute", inset: 5, borderRadius: 15, background: "rgba(45,212,191,0.18)", border: "1px solid rgba(45,212,191,0.35)", transform: "rotate(0deg)" }} />
-              <div style={{ position: "absolute", inset: 10, borderRadius: 13, background: "rgba(251,146,60,0.22)", border: "1px solid rgba(251,146,60,0.4)", transform: "rotate(8deg)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <svg viewBox="0 0 24 24" style={{ width: 30, height: 30, color: "#fdba74" }} fill="none" stroke="currentColor" strokeWidth="1.6">
-                  <path d="M12 5v14M5 12h14" strokeLinecap="round" />
-                </svg>
-              </div>
-            </div>
-            <p style={{ fontSize: 15, fontWeight: 700, color: "var(--text-primary, #e2e8f0)", marginBottom: 6 }}>No projects yet</p>
-            <p style={{ fontSize: 12.5, color: "var(--text-muted, #64748b)", maxWidth: 320, margin: "0 auto 18px", lineHeight: 1.6 }}>
-              Create your first project — LaTeX, Python, or C++ — and start writing, running, and compiling.
-            </p>
-            <button type="button" onClick={() => void createNewProject()} className="studio-btn studio-btn-primary">
-              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M10 4v12M4 10h12" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              New Project
-            </button>
+          <div className={homeStyles.empty}>
+            <p>Nothing here yet. Start a paper, a Python script or a C++ program from a blank page, a template, or a ZIP you already have.</p>
           </div>
         ) : loadingProject ? (
           <div className="studio-project-grid">
@@ -7646,28 +7584,30 @@ export default function ResearchStudioPage() {
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-            {dashboardGroups.map((group) => {
-              const isOpen = openFolders.has(group.key);
+            {(fewProjects ? [{ key: "all", label: "", color: "", projects: filteredProjects }] : dashboardGroups).map((group) => {
+              const isOpen = fewProjects || openFolders.has(group.key);
               return (
-              <section key={group.key} style={{ border: `1px solid var(--border-color, #334155)`, borderRadius: 12, background: "var(--bg-secondary, #131620)", overflow: "hidden" }}>
+              <section key={group.key} style={fewProjects ? undefined : { border: "1px solid var(--border)", borderRadius: 10, background: "var(--surface)", overflow: "hidden" }}>
+                {fewProjects ? null : (
                 <button
                   type="button"
                   onClick={() => toggleProjectFolder(group.key)}
-                  style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "12px 14px", border: "none", borderBottom: isOpen ? `1px solid var(--border-color, #334155)` : "none", background: `linear-gradient(120deg, ${group.color}1f, transparent)`, cursor: "pointer", textAlign: "left" }}
+                  style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "12px 14px", border: "none", borderBottom: isOpen ? `1px solid var(--border-color, #334155)` : "none", background: "transparent", cursor: "pointer", textAlign: "left" }}
                 >
                   <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke={group.color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M3 5.5A1.5 1.5 0 0 1 4.5 4h3L9 5.5h6.5A1.5 1.5 0 0 1 17 7v7.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9z" />
                   </svg>
-                  <span style={{ fontSize: 13, fontWeight: 700, color: "var(--text-primary, #e2e8f0)" }}>{group.label}</span>
-                  <span style={{ fontSize: 11, color: "var(--text-muted, #64748b)", marginLeft: "auto" }}>
+                  <span style={{ fontSize: 16, fontWeight: 600, color: "var(--foreground)" }}>{group.label}</span>
+                  <span style={{ fontSize: 14, color: "var(--muted)", marginLeft: "auto" }}>
                     {group.projects.length} project{group.projects.length !== 1 ? "s" : ""}
                   </span>
                   <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="var(--text-muted, #64748b)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ transform: isOpen ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s" }}>
                     <path d="M7 5l5 5-5 5" />
                   </svg>
                 </button>
+                )}
                 {isOpen ? (
-                <div className="studio-project-grid" style={{ padding: 12 }}>
+                <div className="studio-project-grid" style={fewProjects ? undefined : { padding: 12 }}>
                   {group.projects.map((item, index) => {
                     const isActive = item.id === activeProjectId;
                     const snapshot = savedProjectSnapshots.find((s) => s.id === item.id);
@@ -7688,7 +7628,7 @@ export default function ResearchStudioPage() {
                         data-mode={mode}
                         style={{
                           animationDelay: `${Math.min(index, 15) * 55}ms`,
-                          ...(isActive ? { borderColor: "rgba(30, 64, 175, 0.4)" } : {}),
+                          ...(isActive ? { borderColor: "var(--accent)" } : {}),
                         }}
                       >
                         {item.coverDataUrl ? (
@@ -7702,8 +7642,8 @@ export default function ResearchStudioPage() {
                         )}
                         <p className="studio-project-card-name">{item.name}</p>
                         <p className="studio-project-card-meta">
-                          Updated {new Date(item.updatedAt).toLocaleString()}
-                          {fileCount > 0 ? ` · ${fileCount} file${fileCount !== 1 ? "s" : ""}` : ""}
+                          Edited {new Date(item.updatedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
+                          {fileCount > 0 ? `, ${fileCount} file${fileCount !== 1 ? "s" : ""}` : ""}
                         </p>
                         <div className="studio-project-card-tags">
                           {(() => {
@@ -7792,8 +7732,8 @@ export default function ResearchStudioPage() {
             })}
           </div>
         )}
-
-        </div>
+        </section>
+        </StudioHome>
         {challengesDialog}
         {renderNewProjectDialog()}
         {groupsOpen ? (
@@ -7817,7 +7757,7 @@ export default function ResearchStudioPage() {
                       type="button"
                       onClick={() => void openAssess(CLASS_ASSESS_GROUP)}
                       className="studio-btn"
-                      style={{ background: "linear-gradient(135deg,#9333ea,#d946ef)", color: "#fff", border: "none", fontWeight: 700, height: 30, fontSize: 11, padding: "0 10px" }}
+                      style={{ background: "#0b6e52", color: "#fff", border: "none", fontWeight: 700, height: 30, fontSize: 11, padding: "0 10px" }}
                       title="Assess all students across every group"
                     >
                       Assess whole class
@@ -7998,7 +7938,7 @@ export default function ResearchStudioPage() {
                 const lockedSet = new Set(assessData.lockedItemIds);
                 const thAttrs = (s: { id: number; title: string; maxMarks: number }) =>
                   lockedSet.has(s.id)
-                    ? { title: `${s.title} — editing window closed`, glyph: " 🔒" }
+                    ? { title: `${s.title} — editing window closed`, glyph: " (locked)" }
                     : { title: `Max ${s.maxMarks} marks`, glyph: "" };
                 const filtered = filterAssessStudents(assessData.students, assessSearch);
                 const searching = assessSearch.trim().length > 0;
@@ -8444,11 +8384,11 @@ export default function ResearchStudioPage() {
   }
 
   if (workspaceScreen === "learn") {
-    return <LearnStudio onBack={() => navigateScreen("projects")} isSignedIn={isSignedIn} userId={userId} />;
+    return <LearnStudio resume={learnResume} onBack={() => navigateScreen("projects")} isSignedIn={isSignedIn} userId={userId} key={userId ?? "guest"} />;
   }
 
   return (
-    <main className="studio-dark studio-shell">
+    <main className={`studio-dark studio-shell${isPhone ? " studio-phone" : isTouch ? " studio-touch" : ""}${isPhone && typing ? " studio-phone-typing" : ""}`}>
       <Dialog open={githubDialogOpen} onOpenChange={setGithubDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -8514,6 +8454,25 @@ export default function ResearchStudioPage() {
         onChange={handleFolderUpload}
       />
       {/* Top bar */}
+      {isPhone ? (
+        <header className="studio-phonebar">
+          <button type="button" className="studio-phonebar-icon" onClick={openProjectsBoard} aria-label="Back to projects">
+            <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 4l-6 6 6 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </button>
+          <button type="button" className="studio-phonebar-name" onClick={() => showOnPhone("files")} aria-label={`${activeEntry?.path || "No file"}, open files`}>
+            <strong>{activeEntry?.path.split("/").pop() || "No file"}</strong>
+            <span>{autoSaveStatus === "saved" ? projectName : `${projectName}, saving`}</span>
+          </button>
+          <button
+            type="button"
+            className="studio-btn studio-btn-primary studio-phonebar-run"
+            disabled={codeRunBusy || compileBusy}
+            onClick={() => { (document.activeElement as HTMLElement | null)?.blur(); void compileProject(); }}
+          >
+            {isCodeMode ? (codeRunBusy ? "Running" : "Run") : compileBusy ? "Building" : "Build PDF"}
+          </button>
+        </header>
+      ) : (
       <header className="studio-topbar">
         <div className="studio-topbar-left">
           <button
@@ -8671,8 +8630,7 @@ export default function ResearchStudioPage() {
           <button
             type="button"
             onClick={openCollaborateDialog}
-            className="studio-btn studio-collab-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold text-white shadow-md shadow-purple-500/25 transition hover:shadow-lg hover:shadow-purple-500/40"
-            style={{ background: "#7c3aed", border: "1px solid rgba(255, 255, 255, 0.12)" }}
+            className="studio-btn studio-btn-secondary studio-collab-btn"
             aria-label="Collaborate"
           >
             <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
@@ -8719,13 +8677,7 @@ export default function ResearchStudioPage() {
           ) : null}
           <button
             type="button"
-            onClick={() => {
-              const next = uiTheme === "dark" ? "light" : "dark";
-              document.documentElement.dataset.theme = next;
-              document.documentElement.style.colorScheme = next;
-              try { localStorage.setItem("wiserfiles-theme", next); } catch {}
-              setUiTheme(next);
-            }}
+            onClick={switchUiTheme}
             className="studio-btn studio-btn-ghost"
             aria-label={uiTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
             title={uiTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
@@ -8771,10 +8723,11 @@ export default function ResearchStudioPage() {
           <StudioAccount />
         </div>
       </header>
+      )}
 
       {currentAccessLevel === "read" ? (
         <div className="studio-readonly-banner">
-          <span>🔒 Read-only access — you can view and copy this project, but not edit it.</span>
+          <span>Read-only access — you can view and copy this project, but not edit it.</span>
         </div>
       ) : null}
 
@@ -8783,6 +8736,7 @@ export default function ResearchStudioPage() {
         ref={menubarRef}
         className={mobileMenuOpen ? "studio-menubar studio-menubar-open" : "studio-menubar"}
         onMouseLeave={() => {
+          if (isPhone) return;
           if (menuHoverTimerRef.current) {
             clearTimeout(menuHoverTimerRef.current);
             menuHoverTimerRef.current = null;
@@ -8799,6 +8753,10 @@ export default function ResearchStudioPage() {
               { label: <>Open Project</>, action: () => { setOpenMenu(""); openProjectsBoard(); } },
               "-",
               { label: <>Save</>, action: () => { setOpenMenu(""); saveCurrentProject(); } },
+              ...(isPhone ? [
+                { label: "Rename project", action: () => { setOpenMenu(""); if (activeProjectId) void renameSavedProject(activeProjectId); } },
+                { label: "Collaborate", action: () => { setOpenMenu(""); openCollaborateDialog(); } },
+              ] : []),
               { label: <>Download ZIP</>, action: () => { setOpenMenu(""); void downloadProjectBundle(); } },
               ...(!isCodeMode ? [
                 "-",
@@ -8806,7 +8764,7 @@ export default function ResearchStudioPage() {
                 { label: <>Export to Markdown</>, action: () => { setOpenMenu(""); void exportDocument("md"); } },
               ] as any[] : []),
               "-",
-              { label: <>Import ZIP</>, action: () => { setOpenMenu(""); document.getElementById("zip-import-editor-menu")?.click(); } },
+              { label: <>Import from Overleaf or ZIP</>, action: () => { setOpenMenu(""); createNewProject("zip"); } },
               "-",
               { label: <>Push to GitHub <kbd className="studio-menu-kbd">Ctrl+S</kbd></>, action: () => { setOpenMenu(""); void handlePushButton(); } },
               { label: <>Open from GitHub</>, action: () => { setOpenMenu(""); void openFromGithub(); } },
@@ -8838,6 +8796,8 @@ export default function ResearchStudioPage() {
               { label: "Figure", action: () => { setOpenMenu(""); insertEditorSnippet({ block: "\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=0.8\\linewidth]{}\n  \\caption{}\n  \\label{}\n\\end{figure}\n", cursorOffset: 62 }); } },
               { label: "Table", action: () => { setOpenMenu(""); insertEditorSnippet({ block: "\\begin{table}[htbp]\n  \\centering\n  \\caption{}\n  \\begin{tabular}{lcc}\n    \\toprule\n     &  & \\\\\n    \\midrule\n     &  & \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}\n", cursorOffset: 41 }); } },
               "-",
+              { label: "Symbols", action: () => { setOpenMenu(""); setLatexTool("symbols"); } },
+              { label: "Table from cells or Excel", action: () => { setOpenMenu(""); setLatexTool("table"); } },
               { label: "Citation", action: () => { setOpenMenu(""); insertEditorSnippet({ before: "\\cite{", after: "}" }); } },
               { label: "Citation from DOI", action: () => { setOpenMenu(""); void importCitationFromDoi(); } },
               { label: "CSV to LaTeX table", action: () => { setOpenMenu(""); void generateLatexTableFromCsv(); } },
@@ -8851,7 +8811,7 @@ export default function ResearchStudioPage() {
               { label: <>Comment <kbd className="studio-menu-kbd">Ctrl+/</kbd></>, action: () => { setOpenMenu(""); toggleLineComment(); } },
               { label: "Indent", action: () => { setOpenMenu(""); indentSelection(); } },
               { label: "Outdent", action: () => { setOpenMenu(""); outdentSelection(); } },
-              { label: <>Duplicate line <kbd className="studio-menu-kbd">Ctrl+D</kbd></>, action: () => { setOpenMenu(""); duplicateLine(); } },
+              { label: <>Duplicate line <kbd className="studio-menu-kbd">Ctrl+Shift+D</kbd></>, action: () => { setOpenMenu(""); duplicateLine(); } },
             ] : [
               { label: <>Bold <kbd className="studio-menu-kbd">Ctrl+B</kbd></>, action: () => { setOpenMenu(""); insertEditorSnippet({ before: "\\textbf{", after: "}", placeholder: "text" }); } },
               { label: <>Italic <kbd className="studio-menu-kbd">Ctrl+I</kbd></>, action: () => { setOpenMenu(""); insertEditorSnippet({ before: "\\textit{", after: "}", placeholder: "text" }); } },
@@ -8890,11 +8850,18 @@ export default function ResearchStudioPage() {
               ...(!isCodeMode ? [{ label: spellcheckEnabled ? "Disable Spell Check" : "Enable Spell Check", action: () => { setOpenMenu(""); setSpellcheckEnabled((v) => !v); } }] as any[] : []),
               { label: "Keyboard Shortcuts", action: () => { setOpenMenu(""); setShowShortcuts(!showShortcuts); } },
               "-",
-              { label: terminalOpen ? "Hide Terminal" : "Terminal", action: () => { setOpenMenu(""); setTerminalOpen((o) => !o); } },
+              ...(isPhone ? [
+                { label: "Larger text", action: () => changeEditorFontSize(1) },
+                { label: "Smaller text", action: () => changeEditorFontSize(-1) },
+                { label: uiTheme === "dark" ? "Light look" : "Dark look", action: () => switchUiTheme() },
+                ...(editorMode === "python" ? [{ label: "Make a figure from this code", action: () => void runFigure() }] : []),
+                ...(!isCodeMode ? [{ label: "Clean build", action: () => { cleanBuildNextRef.current = true; void compileProject(); } }] : []),
+              ] : isCodeMode ? [{ label: terminalOpen ? "Hide Terminal" : "Terminal", action: () => { setOpenMenu(""); setTerminalOpen((o) => !o); } }] : []),
             ]
           },
           {
             label: "Help", key: "help", items: [
+              ...(isPhone ? [{ label: "Send feedback", action: () => { setOpenMenu(""); setFeedbackOpen(true); } }] : []),
               { label: "FAQ", action: () => { setOpenMenu(""); window.open("/faq", "_blank"); } },
               { label: "Keyboard Shortcuts", action: () => { setOpenMenu(""); setShowShortcuts(true); } },
               "-",
@@ -8908,6 +8875,8 @@ export default function ResearchStudioPage() {
               type="button"
               onClick={() => openMenuWithSheet(menu.key)}
               onMouseEnter={() => {
+                // A tap also fires this on phones, where it would fight the tap itself.
+                if (isPhone) return;
                 if (menuCloseTimerRef.current) {
                   clearTimeout(menuCloseTimerRef.current);
                   menuCloseTimerRef.current = null;
@@ -8936,9 +8905,10 @@ export default function ResearchStudioPage() {
           {activeOpenTabs.map((path) => (
             <div
               key={path}
+              title={path}
               className={`studio-tab ${selectedPath === path ? "studio-tab-active" : ""}`}
               style={selectedPath === path ? { borderBottom: `2px solid ${fileTypeColor(path.split("/").pop() || "", false)}` } : undefined}
-              onClick={() => { closeIntellisense(); setSelectedPath(path); }}
+              onClick={() => { setSelectedPath(path); }}
             >
               <span>{path.split("/").pop() || path}</span>
               <button
@@ -8965,6 +8935,7 @@ export default function ResearchStudioPage() {
       {/* Main panes */}
       <section
         ref={panesRef}
+        hidden={isPhone && isCodeMode && phoneOutput}
         className={`studio-panes ${isCodeMode ? "studio-panes-code" : ""} ${leftPaneCollapsed ? "studio-panes-left-collapsed" : ""} ${rightPaneCollapsed ? "studio-panes-right-collapsed" : ""}`}
         style={{
           "--left-width": leftPaneCollapsed ? "40px" : `${leftPaneWidth}px`,
@@ -9108,6 +9079,7 @@ export default function ResearchStudioPage() {
                   placeholder="Add file/folder..."
                   style={{
                     flex: 1,
+                    minWidth: 0,
                     height: 24,
                     padding: "0 8px",
                     background: "var(--bg-primary, #0d0f17)",
@@ -9231,6 +9203,7 @@ export default function ResearchStudioPage() {
               <span style={{ width: 1, height: 18, background: "var(--border-color, #334155)", margin: "0 4px" }} />
               <button type="button" onClick={() => insertEditorSnippet({ before: "$", after: "$", placeholder: "math" })} className="studio-btn studio-btn-ghost" style={{ height: 26, fontSize: 11, padding: "0 8px" }} title="Inline math">$</button>
               <button type="button" onClick={() => insertEditorSnippet({ block: "\\begin{equation}\n  E = mc^2\n  \\label{eq:key}\n\\end{equation}\n", before: "", after: "", cursorOffset: 18 })} className="studio-btn studio-btn-ghost" style={{ height: 26, fontSize: 10, padding: "0 8px" }} title="Equation block">eq</button>
+              <button type="button" onClick={() => setLatexTool((t) => (t === "symbols" ? null : "symbols"))} aria-expanded={latexTool === "symbols"} className="studio-btn studio-btn-ghost" style={{ height: 26, fontSize: 14, padding: "0 8px" }} title="Symbols" aria-label="Symbols">Ω</button>
               <span style={{ width: 1, height: 18, background: "var(--border-color, #334155)", margin: "0 4px" }} />
               <button type="button" onClick={() => insertEditorSnippet({ block: "\\begin{itemize}\n  \\item First item\n  \\item Second item\n\\end{itemize}\n", before: "", after: "", cursorOffset: 17 })} className="studio-btn studio-btn-ghost" style={{ height: 26, fontSize: 10, padding: "0 8px" }} title="Bullet list">•list</button>
               <button type="button" onClick={() => insertEditorSnippet({ block: "\\begin{enumerate}\n  \\item First item\n  \\item Second item\n\\end{enumerate}\n", before: "", after: "", cursorOffset: 18 })} className="studio-btn studio-btn-ghost" style={{ height: 26, fontSize: 10, padding: "0 8px" }} title="Numbered list">1.list</button>
@@ -9240,7 +9213,7 @@ export default function ResearchStudioPage() {
                   <rect x="3" y="4" width="14" height="12" rx="1.5" /><circle cx="8" cy="8" r="1.2" /><path d="M4.5 14l4.5-4 2.6 2 1.9-1.7L15.5 14" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </button>
-              <button type="button" onClick={() => insertEditorSnippet({ block: "\\begin{table}[htbp]\n  \\centering\n  \\caption{Table caption}\n  \\label{tab:key}\n  \\begin{tabular}{lcc}\n    \\toprule\n    Item & A & B \\\\\n    \\midrule\n    X & 1 & 2 \\\\\n    Y & 3 & 4 \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}\n", before: "", after: "", cursorOffset: 41 })} className="studio-btn studio-btn-ghost" style={{ height: 26, padding: "0 8px" }} title="Table">
+              <button type="button" onClick={() => setLatexTool((t) => (t === "table" ? null : "table"))} aria-expanded={latexTool === "table"} className="studio-btn studio-btn-ghost" style={{ height: 26, padding: "0 8px" }} title="Table">
                 <svg viewBox="0 0 20 20" style={{ width: 14, height: 14 }} fill="none" stroke="currentColor" strokeWidth="2">
                   <rect x="3" y="4" width="14" height="12" rx="1" /><path d="M3 9h14M10 4v12" strokeLinecap="round" />
                 </svg>
@@ -9258,10 +9231,12 @@ export default function ResearchStudioPage() {
               <button type="button" onClick={() => changeEditorFontSize(-1)} className="studio-btn studio-btn-ghost" style={{ height: 26, fontSize: 12, fontWeight: 700, padding: "0 7px" }} title="Decrease font size (Ctrl/Cmd + -)">−</button>
               <span style={{ fontSize: 11, color: "var(--text-muted, #64748b)", minWidth: 20, textAlign: "center" }}>{editorFontSize}</span>
               <button type="button" onClick={() => changeEditorFontSize(1)} className="studio-btn studio-btn-ghost" style={{ height: 26, fontSize: 12, fontWeight: 700, padding: "0 7px" }} title="Increase font size (Ctrl/Cmd + =)">+</button>
-              <span style={{ width: 1, height: 18, background: "var(--border-color, #334155)", margin: "0 4px" }} />
-              <span style={{ fontSize: 11, color: "var(--text-muted, #64748b)", marginLeft: 8 }}>{activeEntry?.path || "No file selected"}</span>
+              
             </div>
           )}
+
+          {!isCodeMode && latexTool === "symbols" ? <SymbolPalette onInsert={insertSymbol} onClose={() => setLatexTool(null)} /> : null}
+          {!isCodeMode && latexTool === "table" ? <TableMaker onInsert={insertTable} onClose={() => setLatexTool(null)} /> : null}
 
           {/* Find/replace panel */}
           {findPanelOpen ? (
@@ -9288,7 +9263,7 @@ export default function ResearchStudioPage() {
 
           {/* Challenge mode banner — three-pane: statement left, controls/results right, editor below */}
           {isCodeMode && activeChallenge ? (
-            <div style={{ borderBottom: "1px solid var(--border-color, #334155)", background: "var(--background-elevated, rgba(30, 41, 59, 0.5))", padding: "8px 12px", fontSize: 12, display: "flex", gap: 12, alignItems: "flex-start" }}>
+            <div className="studio-challenge" style={{ borderBottom: "1px solid var(--border-color, #334155)", background: "var(--background-elevated, rgba(30, 41, 59, 0.5))", padding: "8px 12px", fontSize: 12, display: "flex", gap: 12, alignItems: "flex-start" }}>
               <div style={{ flex: "0 0 36%", maxHeight: 260, overflowY: "auto", paddingRight: 10, borderRight: "1px solid var(--border-color, #334155)" }}>
                 <p style={{ margin: "0 0 4px", fontWeight: 700, fontSize: 11, color: "#cbd5e1" }}>Problem — {activeChallenge.slug}</p>
                 <div className="challenge-markdown"><ReactMarkdown>{activeChallenge.statement_md}</ReactMarkdown></div>
@@ -9320,7 +9295,7 @@ export default function ResearchStudioPage() {
                       }}
                       style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#60a5fa", fontSize: 11 }}
                     >
-                      🏁 Contest: {myContest.name}
+                      Contest: {myContest.name}
                     </button>
                   ) : null}
                   <button
@@ -9328,7 +9303,7 @@ export default function ResearchStudioPage() {
                     onClick={() => { setChallengesOpen(true); setChallengeTab("leaderboard"); }}
                     style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#60a5fa", fontSize: 11 }}
                   >
-                    🏆 Leaderboard
+                    Leaderboard
                   </button>
                   <span>Your points: <strong style={{ color: "#e2e8f0" }}>{myPoints}</strong></span>
                 </div>
@@ -9354,7 +9329,7 @@ export default function ResearchStudioPage() {
                         {!r.ok ? (
                           <>
                             {r.input ? <div style={{ color: "#cbd5e1" }}>input: {r.input}</div> : null}
-                            <DiffText expected={r.expected} actual={r.actual || "(empty)"} />
+                            <ChallengeFailure result={r} language={activeChallenge.language} />
                           </>
                         ) : null}
                       </div>
@@ -9379,7 +9354,7 @@ export default function ResearchStudioPage() {
             ) : null}
 
             {/* Editor: CodeMirror provides its own line-number gutter + highlight. */}
-            <div className="studio-editor-area" onMouseLeave={() => { if (equationHoverRef.current) clearTimeout(equationHoverRef.current); setEquationTooltip(null); }} onContextMenu={openRootContextMenu}>
+            <div className="studio-editor-area" onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} onMouseLeave={() => { if (equationHoverRef.current) clearTimeout(equationHoverRef.current); setEquationTooltip(null); }} onContextMenu={openRootContextMenu}>
               <LatexEditor
                 value={activeSource}
                 onChange={handleEditorChange}
@@ -9393,10 +9368,14 @@ export default function ResearchStudioPage() {
                 onDragOver={onEditorDragOver}
                 onDrop={onEditorDrop}
                 readOnly={!activeEntry || currentAccessLevel === "read"}
-                language={editorMode}
-                theme={editorTheme}
+                language={editorLanguageFor(activeEntry?.path ?? "", editorMode)}
+                theme={resolveEditorTheme(editorTheme, uiTheme)}
+                documentKey={`${activeProjectId}:${activeEntry?.path ?? ""}`}
+                problems={activeProblems}
+                onPaste={onEditorPaste}
                 highlightRanges={currentFileFindRanges}
-                fontSize={editorFontSize}
+                // 16 px stops iPhones and iPads from zooming in on every tap.
+                fontSize={isPhone || isTouch ? editorFontSize + 3 : editorFontSize}
                 onFontSizeChange={setEditorFontSize}
                 completionContext={completionContext}
                 spellcheckEnabled={spellcheckEnabled}
@@ -9405,7 +9384,7 @@ export default function ResearchStudioPage() {
               {collabCursors.length > 0 ? (
                 <div className="studio-collab-cursors">
                   {collabCursors.map((c) => {
-                    const clampedPos = Math.min(Math.max(0, c.cursorPos), activeSource.length);
+                    const clampedPos = Math.min(Math.max(0, c.cursorPos), editorViewRef.current?.state.doc.length ?? 0);
                     const coords = editorViewRef.current?.coordsAtPos(clampedPos);
                     const rect = editorViewRef.current?.dom.getBoundingClientRect();
                     const top = coords && rect ? coords.top - rect.top : 0;
@@ -9420,24 +9399,6 @@ export default function ResearchStudioPage() {
                 </div>
               ) : null}
 
-              {intellisenseOptions.length && intellisensePosition ? (
-                <div className="studio-intellisense" style={{ top: `${intellisensePosition.top}px`, left: `${intellisensePosition.left}px` }}>
-                  <div className="studio-intellisense-header">Suggestions</div>
-                  <div className="studio-intellisense-list">
-                    {intellisenseOptions.map((item, index) => (
-                      <div
-                        key={`${item.label}-${index}`}
-                        className={`studio-intellisense-item ${index === intellisenseIndex ? "studio-intellisense-item-active" : ""}`}
-                        onMouseDown={(event) => { event.preventDefault(); applyIntellisenseSelection(index); }}
-                      >
-                        <span className="studio-intellisense-item-label">\{item.label}</span>
-                        <span className="studio-intellisense-item-detail">{item.detail}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-
               {equationTooltip ? (
                 <div
                   className="studio-eq-tooltip"
@@ -9448,34 +9409,39 @@ export default function ResearchStudioPage() {
             </div>
           </div>
 
+          {!problemsHidden && !(isPhone && (isCodeMode || typing)) ? (
+            <ProblemsPanel problems={problems} currentPath={activePath} onOpen={openProblem} onClose={() => setProblemsHidden(true)} />
+          ) : null}
+
           {/* Status bar */}
           <div className="studio-statusbar">
             <div className="studio-statusbar-left">
-              <span>Words: {wordCount.words}</span>
-              <span>Chars: {wordCount.chars}</span>
+              <span>Line {cursorLine}, column {cursorColumn}</span>
+              <span className="studio-hide-phone">Words: {wordCount.words}</span>
+              <span className="studio-hide-phone studio-status-extra">Chars: {wordCount.chars}</span>
               {wordCount.abstractWords > 0 ? (
                 <span style={wordCount.abstractWords > 250 ? { color: "#ef4444" } : {}}>Abstract: {wordCount.abstractWords}/250</span>
               ) : null}
               {!isCodeMode ? (
                 <>
-                  <span title="Flesch reading ease (higher = easier)">Reading: {readability.readingEase}/100</span>
-                  <span>Grade: {readability.gradeLevel}</span>
+                  <span className="studio-hide-phone studio-status-extra" title="Flesch reading ease (higher = easier)">Reading: {readability.readingEase}/100</span>
+                  <span className="studio-hide-phone studio-status-extra">Grade: {readability.gradeLevel}</span>
                   {readability.passiveCount > 0 ? (
                     <span style={{ color: "#f59e0b" }} title="Passive voice instances detected">Passive: {readability.passiveCount}</span>
                   ) : null}
                 </>
               ) : null}
-              <span>UTF-8 · {isCodeMode ? (editorMode === "python" ? "Python" : "C++") : "LaTeX"}</span>
+              <span className="studio-hide-phone">{isCodeMode ? (editorMode === "python" ? "Python" : "C++") : "LaTeX"}</span>
             </div>
             <div className="studio-statusbar-right">
-              <label style={{ fontSize: 11, color: "#94a3b8", display: "flex", alignItems: "center", gap: 6 }} title="Editor color theme">
+              <label className="studio-hide-phone" style={{ fontSize: 11, color: "var(--text-secondary)", display: "flex", alignItems: "center", gap: 6 }} title="Editor color theme">
                 <span
                   style={{
                     display: "inline-block",
                     width: 10,
                     height: 10,
                     borderRadius: "50%",
-                    background: EDITOR_THEMES[editorTheme]?.dark ? "#0f172a" : "#f8fafc",
+                    background: EDITOR_THEMES[resolveEditorTheme(editorTheme, uiTheme)].dark ? "#0f172a" : "#f8fafc",
                     border: "1px solid #64748b",
                   }}
                   aria-hidden="true"
@@ -9483,28 +9449,28 @@ export default function ResearchStudioPage() {
                 Theme
                 <select
                   value={editorTheme}
-                  onChange={(e) => setEditorTheme(e.target.value as EditorThemeId)}
+                  onChange={(e) => setEditorTheme(e.target.value as EditorThemeChoice)}
                   style={{
-                    background: "#1e293b",
-                    color: "#f8fafc",
-                    border: "1px solid #64748b",
-                    borderRadius: 4,
-                    fontSize: 11,
-                    padding: "2px 4px",
+                    background: "var(--bg-surface)",
+                    color: "var(--text-primary)",
+                    border: "1px solid var(--border-color)",
+                    borderRadius: 6,
+                    fontSize: 12,
+                    padding: "1px 4px",
                     cursor: "pointer",
-                    colorScheme: "dark",
                   }}
                 >
+                  <option value="auto">Match the page</option>
                   {Object.entries(EDITOR_THEMES).map(([id, t]) => (
-                    <option key={id} value={id} style={{ background: "#1e293b", color: "#f8fafc" }}>{t.label}</option>
+                    <option key={id} value={id}>{t.label}</option>
                   ))}
                 </select>
               </label>
-              <span>Compiled: {lastCompileAt}</span>
-              <span className={autoSaveStatus === "saved" ? "studio-status-saved" : autoSaveStatus === "unsaved" ? "studio-status-unsaved" : ""}>
+              {!isCodeMode ? <span className="studio-hide-phone studio-status-extra">Compiled: {lastCompileAt}</span> : null}
+              <span className={autoSaveStatus === "saved" ? "studio-phone-only studio-status-saved" : autoSaveStatus === "unsaved" ? "studio-phone-only studio-status-unsaved" : "studio-phone-only"}>
                 {autoSaveStatus === "saved" ? `Saved ${autoSaveTimestamp || ""}` : autoSaveStatus === "saving" ? "Saving..." : "Unsaved"}
               </span>
-              <button type="button" onClick={() => setShowShortcuts((c) => !c)} style={{ background: "none", border: "none", color: "var(--text-muted, #64748b)", cursor: "pointer", fontSize: 11 }}>
+              <button type="button" className="studio-hide-phone" onClick={() => setShowShortcuts((c) => !c)} style={{ background: "none", border: "none", color: "var(--text-muted, #64748b)", cursor: "pointer", fontSize: 11 }}>
                 {showShortcuts ? "Hide shortcuts" : "Shortcuts"}
               </button>
             </div>
@@ -9523,7 +9489,8 @@ export default function ResearchStudioPage() {
                   <div><kbd className="studio-kbd">Ctrl+F</kbd> Find</div>
                   <div><kbd className="studio-kbd">Ctrl+H</kbd> Replace</div>
                   <div><kbd className="studio-kbd">Ctrl+G</kbd> Next match</div>
-                  <div><kbd className="studio-kbd">Ctrl+D</kbd> Duplicate</div>
+                  <div><kbd className="studio-kbd">Ctrl+Shift+D</kbd> Duplicate</div>
+                  <div><kbd className="studio-kbd">Ctrl+D</kbd> Select the next match</div>
                   <div><kbd className="studio-kbd">Ctrl+/</kbd> Comment</div>
                   <div><kbd className="studio-kbd">Tab</kbd> Indent</div>
                   <div><kbd className="studio-kbd">Esc</kbd> Close panels</div>
@@ -9537,7 +9504,8 @@ export default function ResearchStudioPage() {
                   <div><kbd className="studio-kbd">Ctrl+F</kbd> Find</div>
                   <div><kbd className="studio-kbd">Ctrl+H</kbd> Replace</div>
                   <div><kbd className="studio-kbd">Ctrl+G</kbd> Next match</div>
-                  <div><kbd className="studio-kbd">Ctrl+D</kbd> Duplicate</div>
+                  <div><kbd className="studio-kbd">Ctrl+Shift+D</kbd> Duplicate</div>
+                  <div><kbd className="studio-kbd">Ctrl+D</kbd> Select the next match</div>
                   <div><kbd className="studio-kbd">Ctrl+/</kbd> Comment</div>
                   <div><kbd className="studio-kbd">Tab</kbd> Indent</div>
                   <div><kbd className="studio-kbd">Esc</kbd> Close panels</div>
@@ -9813,6 +9781,19 @@ export default function ResearchStudioPage() {
                   </button>
                 </div>
               </div>
+              {isSignedIn && !isCodeMode ? (
+                <label className="studio-auto-preview">
+                  <input
+                    type="checkbox"
+                    checked={autoPreview}
+                    onChange={(e) => {
+                      setAutoPreview(e.target.checked);
+                      try { localStorage.setItem("wiserfiles-auto-preview", e.target.checked ? "on" : "off"); } catch {}
+                    }}
+                  />
+                  Update as I type
+                </label>
+              ) : null}
               <div className="studio-preview-body">
                 <p role="status" aria-live="polite" style={{ padding: "4px 12px", fontSize: 10, color: "var(--text-muted, #64748b)" }}>
                   {compileBusy ? (
@@ -10049,83 +10030,77 @@ export default function ResearchStudioPage() {
 
           {challengesDialog}
 
+      {isPhone && isCodeMode && phoneOutput && !problemsHidden ? (
+        <ProblemsPanel problems={problems} currentPath={activePath} onOpen={openProblem} onClose={() => setProblemsHidden(true)} />
+      ) : null}
       {terminalOpen && isCodeMode ? (
         <div
+          hidden={isPhone && !phoneOutput}
+          className="studio-run-output"
           style={{
-            position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 60,
-            borderTop: "1px solid #333",
-            background: "#000",
-            color: "#f0f0f0",
-            height: termHeight, display: "flex", flexDirection: "column",
+            position: "relative", flexShrink: 0, zIndex: 40,
+            borderTop: "1px solid #24332c",
+            background: "#0f1714",
+            color: "#e4ede8",
+            ...(isPhone ? { flex: "1 1 0", minHeight: 0 } : { height: termHeight, maxHeight: "70dvh" }), flexDirection: "column",
             overflow: "hidden",
           }}
         >
           <div
+            hidden={isPhone}
             onPointerDown={startTermDrag}
             title="Drag to resize terminal"
             aria-label="Drag to resize terminal"
             style={{
               height: 7, cursor: "ns-resize", flexShrink: 0,
               display: "flex", alignItems: "center", justifyContent: "center",
-              borderBottom: "1px solid #222", userSelect: "none", touchAction: "none",
+              userSelect: "none", touchAction: "none",
             }}
           >
             <div style={{ width: 44, height: 4, borderRadius: 2, background: "#555" }} />
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "5px 10px", borderBottom: "1px solid #222", color: "#999", fontSize: 11 }}>
-            <span style={{ fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "#ccc" }}>Terminal</span>
-            {termRunning ? <span style={{ color: "#4ade80" }}>● running</span> : null}
-            <button type="button" onClick={() => void copyTerminalOutput()} aria-label="Copy terminal output" title="Copy terminal output" style={{ background: "none", border: "1px solid #333", color: "#ccc", cursor: "pointer", borderRadius: 4, padding: "1px 8px", fontSize: 11, marginLeft: 8 }}>Copy</button>
-            <button type="button" onClick={() => { stopTerminalSession(); setTerminalOpen(false); }} aria-label="Close terminal" style={{ marginLeft: "auto", background: "none", border: "none", color: "#999", cursor: "pointer", fontSize: 16 }}>×</button>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "2px 14px 6px", color: "#a9bab1", fontSize: 12 }}>
+            <span style={{ fontWeight: 600, color: "#e4ede8" }}>{isPhone ? "Output" : "Terminal"}</span>
+            {isPhone && termAsks ? <span>Tap below to type your answer</span> : null}
+            <button type="button" onClick={() => void copyTerminalOutput()} aria-label="Copy terminal output" title="Copy terminal output" style={{ background: "none", border: "1px solid #34473e", color: "#d3dfd8", cursor: "pointer", borderRadius: 6, padding: "2px 10px", fontSize: 12, marginLeft: 8 }}>Copy</button>
+            <button type="button" hidden={isPhone} onClick={() => { stopTerminalSession(); setTerminalOpen(false); }} aria-label="Close terminal" style={{ marginLeft: "auto", background: "none", border: "none", color: "#999", cursor: "pointer", fontSize: 16 }}>×</button>
           </div>
           <div
             ref={termContainerRef}
-            style={{ flex: 1, minHeight: 0, padding: "4px 6px" }}
+            style={{ flex: 1, minHeight: 0, padding: "0 6px 6px 14px" }}
           />
         </div>
       ) : null}
 
-      {/* Status bar (editor footer) */}
-      <footer className="studio-statusbar">
-        <div className="studio-statusbar-left">
-          <span className="studio-statusbar-lang">
-            {editorMode === "latex" ? "LaTeX" : editorMode === "python" ? "Python" : "C++"}
-          </span>
-          <span className="studio-statusbar-item">
-            {(() => {
-              const before = activeSource.slice(0, cursorPos);
-              const line = before.split("\n").length;
-              const col = cursorPos - before.lastIndexOf("\n");
-              return `Ln ${line}, Col ${col}`;
-            })()}
-          </span>
-          {!isCodeMode ? <span className="studio-statusbar-item">{wordCount.words} words</span> : null}
-        </div>
-        <div className="studio-statusbar-right">
-          <span className="studio-statusbar-item">
-            {compileBusy || codeRunBusy ? (
-              <strong>{isCodeMode ? "Running…" : "Compiling…"}</strong>
-            ) : (
-              <strong>{lastCompileAt === "Not compiled yet" ? "Ready" : `Compiled ${lastCompileAt}`}</strong>
-            )}
-          </span>
-          <button
-            type="button"
-            onClick={() => setShowShortcuts(true)}
-            className="studio-btn studio-btn-ghost"
-            style={{ height: 20, fontSize: 10, padding: "0 6px" }}
-            title="Keyboard shortcuts"
-            aria-label="Keyboard shortcuts"
-          >
-            ?
-          </button>
-        </div>
-      </footer>
+      {showTouchKeys ? (
+        <TouchKeys getView={() => editorViewRef.current} language={editorLanguageFor(activePath, editorMode)} onDone={isPhone ? () => setTyping(false) : undefined} />
+      ) : isPhone ? (
+        <nav className="studio-phonetabs" aria-label="Studio">
+          {([
+            ["files", "Files", "M3 6h5l1.2 1.5H17v7.5H3V6z"],
+            ["code", isCodeMode ? "Code" : "Text", "M7 6l-4 4 4 4M13 6l4 4-4 4"],
+            ["output", isCodeMode ? "Output" : "PDF", isCodeMode ? "M3 4h14v12H3zM6 8l2 2-2 2M10 12h4" : "M5 3h7l3 3v11H5zM8 9h4M8 12h4"],
+            ["menu", "Menu", "M3 5h14M3 10h14M3 15h14"],
+          ] as const).map(([tab, label, icon]) => (
+            <button
+              key={tab}
+              type="button"
+              className={tab === "menu" ? "studio-mobile-menu-btn" : undefined}
+              aria-current={phoneTab === tab ? "page" : undefined}
+              onClick={() => showOnPhone(tab === phoneTab && tab !== "output" ? "code" : tab)}
+            >
+              <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icon} /></svg>
+              {label}
+              {tab === "output" && problems.some((p) => p.severity === "error") ? <span className="studio-phonetabs-dot" role="img" aria-label="Has mistakes to fix" /> : null}
+            </button>
+          ))}
+        </nav>
+      ) : null}
 
       {/* Feedback modal */}
       {feedbackOpen ? (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-900/60 p-4" onClick={() => { setFeedbackOpen(false); setFeedbackRating(null); setFeedbackMessage(""); }}>
-          <div className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+          <div className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-[var(--shadow-float)]" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-100">Send feedback</h3>
               <button type="button" onClick={() => { setFeedbackOpen(false); setFeedbackRating(null); setFeedbackMessage(""); }} className="text-slate-400 hover:text-slate-200" aria-label="Close">×</button>
@@ -10155,7 +10130,7 @@ export default function ResearchStudioPage() {
 
       {/* Post-compile-failure prompt */}
       {compileFailedPrompt && !isCodeMode ? (
-        <div className="fixed bottom-10 left-1/2 z-[110] w-[min(520px,calc(100vw-24px))] -translate-x-1/2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 shadow-2xl">
+        <div className="fixed bottom-10 left-1/2 z-[110] w-[min(520px,calc(100vw-24px))] -translate-x-1/2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 shadow-[var(--shadow-float)]">
           <div className="flex items-start gap-3">
             <div className="min-w-0">
               <p className="text-xs font-semibold text-slate-200">Compile didn't work — what went wrong?</p>
