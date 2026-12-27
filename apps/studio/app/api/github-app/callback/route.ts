@@ -7,11 +7,11 @@ export const dynamic = "force-dynamic";
 // reflects the internal container host (localhost:3000), so we must use the
 // canonical site URL instead of the request origin.
 function siteOrigin(): string {
-  const raw = process.env.NEXT_PUBLIC_SITE_URL || "https://pdf.idealsoftwaresolutions.com";
+  const raw = process.env.NEXT_PUBLIC_SITE_URL || "https://studio.spanway.si";
   try {
     return new URL(raw).origin;
   } catch {
-    return "https://pdf.idealsoftwaresolutions.com";
+    return "https://studio.spanway.si";
   }
 }
 

@@ -5,7 +5,7 @@ import { clerkClient } from "@clerk/nextjs/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const APP_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://pdf.idealsoftwaresolutions.com";
+const APP_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://studio.spanway.si";
 const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || "WiserFiles <invites@idealsoftwaresolutions.com>";
 const STUDIO_URL = `${APP_URL}/research-studio`;
 
@@ -109,7 +109,7 @@ function shell(title: string, bodyHtml: string, ctaLabel: string): string {
         </div>
       </div>
       <div style="padding:18px 32px; background:#f8fafc; border-top:1px solid #e2e8f0; color:#94a3b8; font-size:12px;">
-        Research Studio &middot; pdf.idealsoftwaresolutions.com
+        Research Studio &middot; studio.spanway.si
       </div>
     </div>
   </div>`;
