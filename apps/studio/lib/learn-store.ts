@@ -1,6 +1,7 @@
 // Learn progress in the database. Exercises are marked on the server, so XP
 // and streaks can't be set from the browser.
 import { db, ensureMigrated } from "@/lib/db";
+import { isPaperKey, PAPER_XP } from "@/lib/first-paper";
 import { LEARN_LESSONS, type LearnChallenge, type LearnLesson } from "@/lib/learn-curriculum";
 import { advanceStreak, currentStreak, DEFAULT_GOAL, exerciseXp, GOALS, levelFor, weekOf, type Streak } from "@/lib/learn-game";
 
@@ -12,6 +13,12 @@ const EXERCISES = new Map<string, { lesson: LearnLesson; challenge: LearnChallen
 
 export function findExercise(key: string) {
   return EXERCISES.get(key) ?? null;
+}
+
+/** XP for an exercise or a front page challenge; null for an unknown key. */
+function xpFor(key: string): number | null {
+  const exercise = EXERCISES.get(key);
+  return exercise ? exerciseXp(exercise.challenge.kind) : isPaperKey(key) ? PAPER_XP : null;
 }
 
 export type LearnProgress = {
@@ -59,10 +66,12 @@ export async function getProgress(userId: string, today: string): Promise<LearnP
   };
 }
 
+/** Count a try. Doing a solved exercise again is not counted. */
 export async function recordAttempt(userId: string, key: string) {
   await ensureMigrated();
   await db.query(
-    `INSERT INTO wiserfiles_learn_attempts (user_id, exercise_key, attempts) VALUES ($1, $2, 1)
+    `INSERT INTO wiserfiles_learn_attempts (user_id, exercise_key, attempts)
+     SELECT $1, $2, 1 WHERE NOT EXISTS (SELECT 1 FROM wiserfiles_learn_solves WHERE user_id = $1 AND exercise_key = $2)
      ON CONFLICT (user_id, exercise_key) DO UPDATE SET attempts = wiserfiles_learn_attempts.attempts + 1, updated_at = NOW()`,
     [userId, key]
   );
@@ -85,9 +94,8 @@ export type Award = { xp: number; levelUp: boolean; goalReached: boolean };
 /** Record a solved exercise once. Solving it again earns nothing. */
 export async function awardSolve(userId: string, key: string, today: string): Promise<Award> {
   await ensureMigrated();
-  const exercise = findExercise(key);
-  if (!exercise) throw new Error("Unknown exercise.");
-  const xp = exerciseXp(exercise.challenge.kind);
+  const xp = xpFor(key);
+  if (xp === null) throw new Error("Unknown exercise.");
   const client = await db.connect();
   try {
     await client.query("BEGIN");
@@ -150,13 +158,13 @@ export async function importSolves(userId: string, keys: unknown): Promise<numbe
   await ensureMigrated();
   if (!Array.isArray(keys)) return 0;
   const valid = [...new Set(keys)].filter(
-    (k): k is string => typeof k === "string" && EXERCISES.has(k) && !/-input:/.test(k)
+    (k): k is string => typeof k === "string" && xpFor(k) !== null && !/-input:/.test(k)
   );
   if (!valid.length) return 0;
   const res = await db.query(
     `INSERT INTO wiserfiles_learn_solves (user_id, exercise_key, xp, imported)
      SELECT $1, k, x, TRUE FROM UNNEST($2::text[], $3::int[]) AS t(k, x) ON CONFLICT DO NOTHING RETURNING exercise_key`,
-    [userId, valid, valid.map((k) => exerciseXp(EXERCISES.get(k)!.challenge.kind))]
+    [userId, valid, valid.map((k) => xpFor(k)!)]
   );
   return res.rows.length;
 }

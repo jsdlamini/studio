@@ -3,6 +3,7 @@ import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 import { challengeTests, looksTypedIn } from "@/lib/learn-check";
 import { localDay } from "@/lib/learn-game";
 import { awardSolve, findExercise, getProgress, recordAttempt } from "@/lib/learn-store";
+import { newStamps } from "@/lib/stamps";
 import { callSandbox } from "@/lib/sandbox-client";
 
 export const runtime = "nodejs";
@@ -57,5 +58,5 @@ export async function POST(request: Request) {
   await recordAttempt(userId, key);
   const today = localDay(new Date(), body.tz);
   const award = await awardSolve(userId, key, today);
-  return Response.json({ result: "solved", output, award, progress: await getProgress(userId, today) });
+  return Response.json({ result: "solved", output, award, stamps: await newStamps(userId), progress: await getProgress(userId, today) });
 }

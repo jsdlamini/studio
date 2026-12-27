@@ -1541,9 +1541,9 @@ export default function ResearchStudioPage() {
         fontFamily: '"JetBrains Mono", ui-monospace, Menlo, monospace',
         scrollback: 5000,
         theme: {
-          background: "#0f1714", foreground: "#e4ede8", cursor: "#ffc24b", selectionBackground: "#2c5a49",
-          red: "#ff8f85", green: "#7fdcae", yellow: "#ffc24b", blue: "#8cc8ff", magenta: "#d3b5ff", cyan: "#7fdde8",
-          brightRed: "#ff8f85", brightGreen: "#7fdcae", brightYellow: "#ffd584", brightBlue: "#8cc8ff", brightMagenta: "#d3b5ff", brightCyan: "#7fdde8", brightBlack: "#93a59b",
+          background: "#0f1830", foreground: "#e9edf7", cursor: "#f0a391", selectionBackground: "#33497f",
+          red: "#ff8f85", green: "#7fdcae", yellow: "#f3c98b", blue: "#8cc8ff", magenta: "#d3b5ff", cyan: "#7fdde8",
+          brightRed: "#ff8f85", brightGreen: "#7fdcae", brightYellow: "#ffd584", brightBlue: "#8cc8ff", brightMagenta: "#d3b5ff", brightCyan: "#7fdde8", brightBlack: "#94a2c4",
         },
       });
       const fit = new FitAddon();
@@ -7757,7 +7757,7 @@ export default function ResearchStudioPage() {
                       type="button"
                       onClick={() => void openAssess(CLASS_ASSESS_GROUP)}
                       className="studio-btn"
-                      style={{ background: "#0b6e52", color: "#fff", border: "none", fontWeight: 700, height: 30, fontSize: 11, padding: "0 10px" }}
+                      style={{ background: "#1c2b4a", color: "#fff", border: "none", fontWeight: 700, height: 30, fontSize: 11, padding: "0 10px" }}
                       title="Assess all students across every group"
                     >
                       Assess whole class

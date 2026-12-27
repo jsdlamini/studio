@@ -735,6 +735,32 @@ export const MIGRATIONS: string[] = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
   `CREATE INDEX IF NOT EXISTS wiserfiles_course_questions_course_idx ON wiserfiles_course_questions (course_id, created_at DESC)`,
+
+  // ── Helping each other, and stamps ──────────────────────────────
+  // A classmate's answer. The person who asked, or staff, can mark it helpful.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_question_replies (
+    id SERIAL PRIMARY KEY,
+    question_id INTEGER NOT NULL REFERENCES wiserfiles_course_questions(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    helpful BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_question_replies_question_idx ON wiserfiles_question_replies (question_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_question_replies_user_idx ON wiserfiles_question_replies (user_id) WHERE helpful`,
+  `CREATE TABLE IF NOT EXISTS wiserfiles_group_cheers (
+    group_id TEXT NOT NULL REFERENCES wiserfiles_groups(id) ON DELETE CASCADE,
+    problem_set_id INTEGER NOT NULL REFERENCES wiserfiles_problem_sets(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (group_id, problem_set_id, user_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS wiserfiles_stamps (
+    user_id TEXT NOT NULL,
+    stamp TEXT NOT NULL,
+    earned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, stamp)
+  )`,
 ];
 
 let migrationPromise: Promise<void> | null = null;

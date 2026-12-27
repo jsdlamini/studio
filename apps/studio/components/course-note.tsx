@@ -8,6 +8,7 @@ import { LatexEditor } from "@/components/latex-editor";
 import { markMaths, splitNote, type NotePart } from "@/lib/course-notes";
 import type { QuizState } from "@/lib/course-teaching";
 import { explainError } from "@/lib/error-help";
+import { Fireworks } from "@/components/drawings";
 import styles from "./course-note.module.css";
 
 function Maths({ tex, block }: { tex: string; block: boolean }) {
@@ -130,6 +131,8 @@ function Program({ language, code: original, onAsk }: { language: "python" | "cp
 
 function QuickCheck({ quiz, state, staff, onAnswer }: { quiz: Extract<NotePart, { kind: "quiz" }>; state?: QuizState; staff: boolean; onAnswer?: (choice: number) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
+  // Only an answer given just now is celebrated, not one from last week.
+  const [fresh, setFresh] = useState(false);
   const chosen = state?.chosen ?? null;
   const counts = staff ? state?.counts : null;
   const total = counts?.reduce((a, b) => a + b, 0) ?? 0;
@@ -156,7 +159,7 @@ function QuickCheck({ quiz, state, staff, onAnswer }: { quiz: Extract<NotePart, 
               {known || !onAnswer ? (
                 <div className={mark}>{label}</div>
               ) : (
-                <button type="button" disabled={busy} onClick={() => { setBusy(true); void onAnswer(i).finally(() => setBusy(false)); }}>{label}</button>
+                <button type="button" disabled={busy} onClick={() => { setBusy(true); setFresh(true); void onAnswer(i).finally(() => setBusy(false)); }}>{label}</button>
               )}
             </li>
           );
@@ -165,7 +168,10 @@ function QuickCheck({ quiz, state, staff, onAnswer }: { quiz: Extract<NotePart, 
       {counts ? (
         <p aria-live="polite">{total ? `${total} answered, ${Math.round((right / total) * 100)}% right.` : "No answers yet. They appear here as students choose."}</p>
       ) : chosen !== null ? (
-        <p aria-live="polite">{chosen === quiz.correct ? "That's right." : "Not quite. Look at the right answer and read this part again."}</p>
+        <>
+          <p aria-live="polite" className={chosen === quiz.correct ? styles.won : undefined}>{chosen === quiz.correct ? "Well done, that's right." : "Not quite. Look at the right answer and read this part again."}</p>
+          {fresh && chosen === quiz.correct ? <Fireworks className={styles.burst} /> : null}
+        </>
       ) : null}
     </div>
   );

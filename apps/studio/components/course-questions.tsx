@@ -3,13 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@wiserfiles/ui/button";
 import type { Teaching } from "@/components/use-teaching";
-import type { Question } from "@/lib/course-teaching";
+import type { Question, Reply } from "@/lib/course-teaching";
 
 export type AskAbout = { materialId: number; title: string; code: string } | null;
 const FIELD = "w-full rounded-md border border-input bg-background px-3 py-2 text-sm";
 
-/** One answer helps everyone: students ask without their name showing to
- *  classmates, and the whole class sees the reply. */
+/** One answer helps everyone: students ask, and answer each other, without
+ *  their names showing to classmates. */
 export default function CourseQuestions({ teaching, staff, about, onAskedAbout }: { teaching: Teaching; staff: boolean; about: AskAbout; onAskedAbout: () => void }) {
   const { data, busy, post } = teaching;
   const [text, setText] = useState("");
@@ -42,13 +42,14 @@ export default function CourseQuestions({ teaching, staff, about, onAskedAbout }
         <ul className="flex flex-col divide-y divide-input">
           {data.questions.map((q) => <Item key={q.id} q={q} staff={staff} busy={busy} post={post} />)}
         </ul>
-      ) : <p className="text-sm text-muted-foreground">{staff ? "Questions from students appear here. Your answer goes to the whole class." : "Nobody has asked anything yet."}</p>}
+      ) : <p className="text-sm text-muted-foreground">{staff ? "Questions from students appear here. Your answer goes to the whole class." : "Nobody has asked anything yet. You can answer a classmate here too."}</p>}
     </div>
   );
 }
 
 function Item({ q, staff, busy, post }: { q: Question; staff: boolean; busy: boolean; post: Teaching["post"] }) {
   const [answer, setAnswer] = useState<string | null>(null);
+  const [reply, setReply] = useState<string | null>(null);
   return (
     <li className="py-3 first:pt-0 last:pb-0">
       <p className="text-sm font-medium whitespace-pre-wrap break-words">{q.body}</p>
@@ -70,12 +71,46 @@ function Item({ q, staff, busy, post }: { q: Question; staff: boolean; busy: boo
             <Button type="button" size="sm" variant="ghost" onClick={() => setAnswer(null)}>Cancel</Button>
           </div>
         </form>
-      ) : staff || q.mine ? (
+      ) : null}
+      {q.replies.length ? (
+        <ul className="mt-2 flex flex-col gap-2">
+          {q.replies.map((r) => <ReplyItem key={r.id} r={r} canThank={(staff || q.mine) && !r.mine} staff={staff} busy={busy} post={post} />)}
+        </ul>
+      ) : null}
+      {reply !== null ? (
+        <form className="mt-2 flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); void post({ action: "reply", id: q.id, body: reply }, "Thank you. The class can see your answer").then((ok) => { if (ok) setReply(null); }); }}>
+          <textarea value={reply} onChange={(e) => setReply(e.target.value)} rows={3} maxLength={3000} aria-label="Your answer" autoFocus className={FIELD} />
+          <div className="flex gap-2">
+            <Button type="submit" size="sm" disabled={busy || !reply.trim()}>Send answer</Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setReply(null)}>Cancel</Button>
+          </div>
+        </form>
+      ) : !staff && !q.mine && answer === null ? (
+        <Button size="sm" variant="outline" className="mt-2" onClick={() => setReply("")}>Help a classmate</Button>
+      ) : null}
+      {answer === null && (staff || q.mine) ? (
         <div className="mt-1.5 flex gap-1">
           {staff ? <Button size="sm" variant={q.answer ? "ghost" : "outline"} onClick={() => setAnswer(q.answer)}>{q.answer ? "Change answer" : "Answer"}</Button> : null}
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { if (window.confirm("Delete this question?")) void post({ action: "delete-question", id: q.id }); }}>Delete</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { if (window.confirm("Delete this question?")) void post({ action: "delete-question", id: q.id }); }}>Delete question</Button>
         </div>
       ) : null}
+    </li>
+  );
+}
+
+function ReplyItem({ r, canThank, staff, busy, post }: { r: Reply; canThank: boolean; staff: boolean; busy: boolean; post: Teaching["post"] }) {
+  return (
+    <li className="rounded-lg px-3 py-2.5 text-sm" style={{ background: r.helpful ? "var(--tint, var(--surface-soft))" : "var(--surface-soft)" }}>
+      <p className="whitespace-pre-wrap break-words">{r.body}</p>
+      <p className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
+        <span>{r.author || (r.mine ? "Your answer" : "A classmate")}{r.helpful ? (r.mine ? ". It helped." : ". Marked as helpful.") : ""}</span>
+        {canThank ? (
+          <button type="button" disabled={busy} className="min-h-8 font-semibold text-foreground underline underline-offset-4" onClick={() => void post({ action: "helpful", id: r.id, helpful: !r.helpful })}>{r.helpful ? "Not helpful after all" : "This helped"}</button>
+        ) : null}
+        {staff || r.mine ? (
+          <button type="button" disabled={busy} className="min-h-8 underline underline-offset-4" onClick={() => { if (window.confirm("Delete this answer?")) void post({ action: "delete-reply", id: r.id }); }}>Delete</button>
+        ) : null}
+      </p>
     </li>
   );
 }

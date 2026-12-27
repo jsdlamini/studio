@@ -1,0 +1,46 @@
+/* A course page in the course's own shades. */
+.page { --tint: var(--day); --mark: var(--band); --ahead: #9fc0d2; --empty: #e3eff5; --ink: #1c2b4a; --soft: #53607b; --leg: #1c2b4a; flex: 1; width: 100%; }
+:global([data-theme="dark"]) .page { --tint: var(--night); --mark: var(--onNight); --ahead: #435886; --empty: #273963; --ink: #eef1f6; --soft: #b2bdd3; --leg: #d5deea; }
+
+.head { position: relative; overflow: hidden; background: var(--band); color: #fff; }
+:global([data-theme="dark"]) .head { background: color-mix(in srgb, var(--band) 72%, #101a38); }
+.head > div { position: relative; z-index: 1; max-width: 1240px; margin: 0 auto; padding: 40px 40px 42px; }
+.head h1 { max-width: 14em; margin: 4px 0 12px; font-family: var(--font-display); font-size: clamp(32px, 4.4vw, 56px); line-height: 1.04; font-weight: 700; letter-spacing: -0.03em; overflow-wrap: anywhere; }
+.head p { margin: 0; font-size: 17px; }
+.art { position: absolute; right: max(40px, calc(50vw - 580px)); bottom: 10px; width: 330px; height: 198px; }
+
+.body h2 { font-family: var(--font-display); font-size: 20px; line-height: 1.25; font-weight: 700; }
+
+.body { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 48px; align-items: start; max-width: 1240px; margin: 0 auto; padding: 34px 40px 24px; }
+.path { position: sticky; top: 88px; padding-top: 34px; }
+.path ol { margin: 0; padding: 0; list-style: none; }
+.path li { position: relative; height: 72px; }
+.road { position: absolute; left: 0; top: 36px; overflow: visible; }
+.stop { position: relative; display: flex; align-items: center; height: 72px; color: var(--ink); font-size: 16px; font-weight: 500; text-decoration: none; }
+.stop:hover span:last-child { text-decoration: underline; text-underline-offset: 4px; }
+.stop:focus-visible { outline: 3px solid var(--ink); outline-offset: -4px; border-radius: 12px; }
+.stop > span:first-child { flex: none; width: 104px; }
+.here { font-weight: 700; }
+.bird { position: absolute; z-index: 1; width: 64px; height: 45px; overflow: visible; pointer-events: none; transition: left 0.45s ease-in-out, top 0.45s ease-in-out; }
+
+@media (max-width: 1000px) {
+  .body { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 18px 16px; }
+  .head > div { padding: 28px 16px 30px; }
+  .art { right: 16px; width: 230px; height: 138px; }
+  /* On a phone the stops become a row you can swipe. */
+  .path { position: static; min-width: 0; margin: 0 -16px; padding: 0 16px; overflow-x: auto; scrollbar-width: none; }
+  .path ol { display: flex; gap: 4px; width: max-content; }
+  .path li, .stop { height: auto; }
+  .stop { flex-direction: column; gap: 6px; width: 96px; padding: 6px 0; font-size: 14px; text-align: center; line-height: 1.25; }
+  .stop > span:first-child { width: auto; padding: 0 !important; }
+  .road, .bird { display: none; }
+}
+@media (max-width: 760px) { .art { display: none; } }
+@media (prefers-reduced-motion: reduce) { .bird { transition: none; } }
+
+.wire { flex: 1 1 100%; padding: 16px 18px; border-radius: 12px; background: var(--tint); font-size: 15px; }
+.wire p { margin: 4px 0 0; }
+.wire .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; margin-top: 10px; }
+.wire a { color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+.wire button { min-height: 42px; padding: 0 18px; border: 2px solid var(--ink); border-radius: 10px; background: transparent; color: var(--ink); font-weight: 600; cursor: pointer; }
+.wire button:disabled { border-color: transparent; padding: 0; cursor: default; }

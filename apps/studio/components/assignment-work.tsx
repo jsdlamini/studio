@@ -7,6 +7,7 @@ import { TouchKeys } from "./touch-keys";
 import type { EditorView } from "@codemirror/view";
 import ThemeToggle from "@wiserfiles/ui/theme-toggle";
 import styles from "./learn-studio.module.css";
+import { Fireworks } from "./drawings";
 import { exerciseMark, isSolved, type Exercise } from "@/lib/assignments";
 import type { Assignment } from "@/lib/assignment-store";
 import { formatDue } from "@/lib/due";
@@ -19,7 +20,7 @@ type Outcome =
   | { kind: "ran"; output: string }
   | { kind: "error"; help: ErrorHelp; passed?: number; total?: number }
   | { kind: "wrong"; input: string; expected: string; actual: string; passed: number; total: number }
-  | { kind: "solved"; late: boolean }
+  | { kind: "solved"; late: boolean; stamps: string[] }
   | { kind: "failed"; message: string };
 
 async function send(url: string, body: unknown) {
@@ -144,7 +145,7 @@ function ExerciseScreen({ assignmentId, item, partMarks, work, closed, onWork, o
       }
       const data = await send(`/api/courses/assignments/${assignmentId}`, { challengeId: item.id, code });
       onWork(data.work);
-      if (!data.failure) setOutcome({ kind: "solved", late: data.late });
+      if (!data.failure) setOutcome({ kind: "solved", late: data.late, stamps: data.stamps ?? [] });
       else if (data.failure.exitCode !== 0) {
         setOutcome({ kind: "error", help: explainError(data.failure.error || "Your program stopped with an error.", item.language), passed: data.passed, total: data.total });
       } else setOutcome({ kind: "wrong", ...data.failure, passed: data.passed, total: data.total });
@@ -188,7 +189,8 @@ function ExerciseScreen({ assignmentId, item, partMarks, work, closed, onWork, o
           )}
         </div>
         <div className={styles.result} aria-live="polite">
-          <Result outcome={outcome} work={work} />
+          {outcome?.kind === "solved" ? <Fireworks className={styles.burst} colors={["#f0a391", "#e9edf7", "#86b0e4", "#7fcdb5", "#d996bb"]} /> : null}
+          <Result outcome={outcome} work={work} title={item.title} />
           {outcome?.kind === "solved" && onNext ? <button type="button" className={`${styles.primary} ${styles.next}`} onClick={onNext}>Next exercise</button> : null}
         </div>
       </section>
@@ -196,7 +198,7 @@ function ExerciseScreen({ assignmentId, item, partMarks, work, closed, onWork, o
   );
 }
 
-function Result({ outcome, work }: { outcome: Outcome | null; work?: Work }) {
+function Result({ outcome, work, title }: { outcome: Outcome | null; work?: Work; title: string }) {
   if (!outcome) {
     return (
       <p className={styles.muted}>
@@ -206,7 +208,7 @@ function Result({ outcome, work }: { outcome: Outcome | null; work?: Work }) {
   }
   if (outcome.kind === "ran") return <><h2>Your program printed</h2><pre className={styles.out}>{outcome.output || "(nothing)"}</pre></>;
   if (outcome.kind === "failed") return <div className={styles.bad}><h2>That didn&apos;t work</h2><p>{outcome.message}</p></div>;
-  if (outcome.kind === "solved") return <><h2>All tests passed</h2><p>{outcome.late ? "Saved as late work." : "Your work is saved."}</p></>;
+  if (outcome.kind === "solved") return <><h2 className={styles.won}>Well done</h2><p>{title} passes every test. {outcome.late ? "Saved as late work." : "Your work is saved."}{outcome.stamps.length ? ` New stamp: ${outcome.stamps.join(" and ")}.` : ""}</p></>;
   if (outcome.kind === "error") {
     return (
       <div className={styles.bad}>

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Studio">
-  <rect width="64" height="64" rx="0" fill="#0b6e52"/>
+  <rect width="64" height="64" rx="0" fill="#b8445a"/>
   <g transform="translate(32 32) scale(0.84) translate(-32 -32)"><path d="M32 20.5C27 16 19.5 14.8 12.4 15.6A1.6 1.6 0 0 0 11 17.2V45.6A1.6 1.6 0 0 0 12.8 47.2C19.8 46.4 27.2 47.6 32 51.5Z" fill="#fff"/>
-  <path d="M32 20.5C37 16 44.5 14.8 51.6 15.6A1.6 1.6 0 0 1 53 17.2V45.6A1.6 1.6 0 0 1 51.2 47.2C44.2 46.4 36.8 47.6 32 51.5Z" fill="#9ed8c2"/>
-  <path d="M25.5 26L18.5 32L25.5 38" fill="none" stroke="#0b6e52" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M38.5 26L45.5 32L38.5 38" fill="none" stroke="#0b3d30" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <path d="M32 20.5C37 16 44.5 14.8 51.6 15.6A1.6 1.6 0 0 1 53 17.2V45.6A1.6 1.6 0 0 1 51.2 47.2C44.2 46.4 36.8 47.6 32 51.5Z" fill="#f4cdc6"/>
+  <path d="M25.5 26L18.5 32L25.5 38" fill="none" stroke="#1c2b4a" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M38.5 26L45.5 32L38.5 38" fill="none" stroke="#1c2b4a" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></g>
 </svg>

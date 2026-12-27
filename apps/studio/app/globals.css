@@ -7,24 +7,24 @@
 
 :root {
   /* Self-hosted type families (see @fontsource imports in layout.tsx). */
-  --font-body: "DM Sans", system-ui, -apple-system, sans-serif;
-  --font-display: "Space Grotesk", system-ui, sans-serif;
+  --font-body: "Figtree", system-ui, -apple-system, sans-serif;
+  --font-display: "Familjen Grotesk", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
-  --background: #f4f6f1;
-  --foreground: #10211b;
+  --background: #fbfcfb;
+  --foreground: #1c2b4a;
   --surface: #ffffff;
-  --surface-soft: #ecf1ed;
-  --border: #d8e0da;
-  --line-strong: #9db0a6;
-  --muted: #54655d;
-  --headline: #10211b;
-  --accent: #0b6e52;
-  --accent-strong: #095a43;
-  --accent-deep: #0b3d30;
-  --success: #166534;
-  --warning: #b45309;
-  --danger: #dc2626;
+  --surface-soft: #eaf1f4;
+  --border: #d6dde3;
+  --line-strong: #8495ab;
+  --muted: #53607b;
+  --headline: #1c2b4a;
+  --accent: #1c2b4a;
+  --accent-strong: #2f4470;
+  --accent-deep: #16223c;
+  --success: #2a7050;
+  --warning: #a84a2c;
+  --danger: #b8323a;
 
   /* shadcn/ui primitives (Base UI preset) — mapped onto our tokens. These
      reference var(--accent) etc. so they follow the dark ramp automatically. */
@@ -43,9 +43,9 @@
   --radius: 0.5rem;
   --radius-md: 0.5rem;
 
-  --accent-50: #e8f3ee; --accent-100: #cfe6dc; --accent-200: #a6d2c0; --accent-300: #74b89f; --accent-400: #3f9a7c; --accent-500: #1a8364; --accent-600: #0b6e52; --accent-700: #095a43; --accent-800: #0b4a38; --accent-900: #0b3d30;
+  --accent-50: #eaf1f4; --accent-100: #dbe8ef; --accent-200: #cbe1ec; --accent-300: #9fc0d2; --accent-400: #6b95ad; --accent-500: #45708c; --accent-600: #2f4470; --accent-700: #24365c; --accent-800: #1c2b4a; --accent-900: #16223c;
   /* The only shadow in the app: for things that float over the page, like menus. */
-  --shadow-float: 0 4px 14px rgba(16, 33, 27, 0.14);
+  --shadow-float: 0 4px 14px rgba(28, 43, 74, 0.14);
 
   /* Unified card + surface tokens */
   --radius-card: 16px;
@@ -58,8 +58,8 @@
   --studio-text: #e2e8f0;
   --studio-muted: #64748b;
   --studio-border: #334155;
-  --studio-accent: #0b6e52;
-  --studio-accent-hover: #095a43;
+  --studio-accent: #2f5a92;
+  --studio-accent-hover: #24486f;
 }
 
 /* ── Research Studio Dark Theme (default) ───── */
@@ -118,21 +118,21 @@ html[data-theme="light"] .studio-dark .studio-btn-secondary:hover {
 }
 
 html[data-theme="dark"] {
-  --background: #0f1714;
-  --foreground: #e6f0eb;
-  --surface: #17221d;
-  --surface-soft: #1f2d27;
-  --border: #2f4239;
-  --line-strong: #5f776c;
-  --muted: #a3b7ad;
-  --headline: #f1f6f3;
-  --accent: #5fd3a8;
-  --accent-strong: #7fe0bb;
-  --accent-deep: #0f4a3a;
-  --success: #4ade80;
-  --warning: #fbbf24;
-  --danger: #f87171;
-  --primary-foreground: #10201a;
+  --background: #141f3b;
+  --foreground: #eef1f6;
+  --surface: #1d2b50;
+  --surface-soft: #273963;
+  --border: #33446e;
+  --line-strong: #6478a8;
+  --muted: #b2bdd3;
+  --headline: #ffffff;
+  --accent: #f0a391;
+  --accent-strong: #f6bcae;
+  --accent-deep: #273963;
+  --success: #7fcdb5;
+  --warning: #f0a391;
+  --danger: #ff9a9a;
+  --primary-foreground: #1c2440;
   --shadow-float: 0 4px 14px rgba(0, 0, 0, 0.45);
 }
 
@@ -165,7 +165,7 @@ html[data-theme="dark"] {
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: var(--font-body), "DM Sans", sans-serif;
+  font-family: var(--font-body), sans-serif;
 }
 
 /* ── Research Studio Shell ───── */
@@ -2938,7 +2938,7 @@ html[data-theme="light"] .studio-dark .swal2-input {
 }
 
 .font-display {
-  font-family: var(--font-display), "Space Grotesk", sans-serif;
+  font-family: var(--font-display), sans-serif;
 }
 
 .type-eyebrow {
@@ -3662,7 +3662,7 @@ html[data-theme="light"] .studio-menu-kbd {
 }
 .studio-project-card:hover {
   box-shadow: none;
-  border-color: var(--accent-color, #0b6e52);
+  border-color: var(--accent-color, #1c2b4a);
 }
 
 /* Menubar: cleaner divider */
@@ -3896,37 +3896,37 @@ html[data-theme="light"] .studio-dark ::-webkit-scrollbar-thumb {
 .toast-exit { animation: toast-out 0.3s ease both; }
 
 /* ── The editor workspace ─────
-   The same greens and amber as the Learn pages, so moving between a lesson
+   The same inks as the Learn pages, so moving between a lesson
    and a project feels like one place. */
 .studio-shell {
-  --bg-primary: #0f1714;
-  --bg-secondary: #131d19;
-  --bg-sidebar: #131d19;
-  --bg-surface: #1a2622;
-  --text-primary: #e4ede8;
-  --text-secondary: #b3c2ba;
-  --text-muted: #93a59b;
-  --border-color: #283731;
-  --accent-color: #5fd3a8;
-  --accent-hover: #7fe0bb;
-  --accent-dim: rgba(95, 211, 168, 0.14);
+  --bg-primary: #0f1830;
+  --bg-secondary: #141f3b;
+  --bg-sidebar: #141f3b;
+  --bg-surface: #1d2b50;
+  --text-primary: #e9edf7;
+  --text-secondary: #b2bdd3;
+  --text-muted: #94a2c4;
+  --border-color: #2c3c68;
+  --accent-color: #f0a391;
+  --accent-hover: #f6bcae;
+  --accent-dim: rgba(240, 163, 145, 0.16);
   background: var(--bg-primary);
 }
 html[data-theme="light"] .studio-shell {
   --bg-primary: #ffffff;
   --bg-secondary: #ffffff;
-  --bg-sidebar: #f3f6f4;
+  --bg-sidebar: #eef3f6;
   --bg-surface: #ffffff;
-  --text-primary: #17231d;
-  --text-secondary: #46564d;
-  --text-muted: #5f7168;
-  --border-color: #d9e2dd;
-  --accent-color: #0b6e52;
-  --accent-hover: #0b3d30;
-  --accent-dim: rgba(14, 124, 95, 0.1);
+  --text-primary: #1c2b4a;
+  --text-secondary: #46536e;
+  --text-muted: #5a6780;
+  --border-color: #d6dde3;
+  --accent-color: #1c2b4a;
+  --accent-hover: #2f4470;
+  --accent-dim: rgba(28, 43, 74, 0.08);
 }
 .studio-shell .studio-topbar { height: 50px; box-shadow: none; background: var(--bg-sidebar); backdrop-filter: none; }
-.studio-shell .studio-topbar-title { font-family: "Space Grotesk", var(--font-body), sans-serif; font-size: 16px; }
+.studio-shell .studio-topbar-title { font-family: var(--font-body), sans-serif; font-size: 16px; }
 .studio-shell .studio-topbar-title > svg { display: inline; }
 .studio-shell .studio-topbar-meta { font-size: 12px; }
 .studio-shell .studio-btn-secondary,
@@ -3937,19 +3937,15 @@ html[data-theme="light"] .studio-dark.studio-shell .studio-btn-secondary {
   box-shadow: none;
 }
 html[data-theme="light"] .studio-dark.studio-shell .studio-btn-secondary:hover { background: var(--accent-dim); }
-.studio-shell .studio-btn-primary,
-html[data-theme="light"] .studio-dark.studio-shell .studio-btn-primary {
-  background: #ffc24b;
-  border-color: #ffc24b;
-  color: #17231d;
+.studio-shell .studio-btn-primary {
+  background: #f0a391;
+  border-color: #f0a391;
+  color: #1c2440;
   box-shadow: none;
 }
-.studio-shell .studio-btn-primary:hover:not(:disabled),
-html[data-theme="light"] .studio-dark.studio-shell .studio-btn-primary:hover:not(:disabled) {
-  background: #ffce6e;
-  border-color: #ffce6e;
-  box-shadow: none;
-}
+html[data-theme="light"] .studio-dark.studio-shell .studio-btn-primary { background: #1c2b4a; border-color: #1c2b4a; color: #fff; box-shadow: none; }
+.studio-shell .studio-btn-primary:hover:not(:disabled) { background: #f6bcae; border-color: #f6bcae; box-shadow: none; }
+html[data-theme="light"] .studio-dark.studio-shell .studio-btn-primary:hover:not(:disabled) { background: #2f4470; border-color: #2f4470; box-shadow: none; }
 .studio-shell .studio-menubar { box-shadow: none; }
 .studio-shell .studio-statusbar { height: 28px; flex-wrap: nowrap; overflow: hidden; white-space: nowrap; background: var(--bg-sidebar); font-family: var(--font-body); font-size: 12px; color: var(--text-secondary); }
 .studio-shell .studio-statusbar-left { overflow: hidden; }
@@ -3996,8 +3992,8 @@ html[data-theme="light"] .studio-dark.studio-shell .studio-btn-primary:hover:not
 @container (max-width: 860px) {
   .studio-status-extra { display: none; }
 }
-.studio-new-project { --accent: #0b6e52; --primary: #0b6e52; --ring: #0b6e52; --accent-50: rgba(14, 124, 95, 0.1); }
-html[data-theme="dark"] .studio-new-project { --accent: #5fd3a8; --primary: #5fd3a8; --primary-foreground: #10201a; --ring: #5fd3a8; --accent-50: rgba(95, 211, 168, 0.14); }
+.studio-new-project { --accent: #1c2b4a; --primary: #1c2b4a; --ring: #1c2b4a; --accent-50: rgba(28, 43, 74, 0.08); }
+html[data-theme="dark"] .studio-new-project { --accent: #f0a391; --primary: #f0a391; --primary-foreground: #1c2440; --ring: #f0a391; --accent-50: rgba(240, 163, 145, 0.16); }
 
 /* ── Phones ─────
    The text gets the whole screen. Everything else is one tap away in the
@@ -4122,16 +4118,16 @@ html[data-theme="dark"] .studio-new-project { --accent: #5fd3a8; --primary: #5fd
 
 /* Studio buttons and group cards used on course pages, outside the editor. */
 .studio-course-tokens {
-  --bg-primary: #0f1714; --bg-secondary: #1a2622; --bg-surface: #1a2622;
-  --text-primary: #e4ede8; --text-secondary: #b3c2ba; --text-muted: #93a59b;
-  --border-color: #34473e; --accent-color: #5fd3a8; --accent-hover: #7fe0bb;
-  --accent-dim: rgba(95, 211, 168, 0.14); --danger-color: #ff8f85;
+  --bg-primary: #0f1830; --bg-secondary: #1d2b50; --bg-surface: #1d2b50;
+  --text-primary: #e9edf7; --text-secondary: #b2bdd3; --text-muted: #94a2c4;
+  --border-color: #33446e; --accent-color: #f0a391; --accent-hover: #f6bcae;
+  --accent-dim: rgba(240, 163, 145, 0.16); --danger-color: #ff8f85;
 }
 html[data-theme="light"] .studio-course-tokens {
-  --bg-primary: #e6ede9; --bg-secondary: #f7faf8; --bg-surface: #ffffff;
-  --text-primary: #17231d; --text-secondary: #3f4f46; --text-muted: #5f7168;
-  --border-color: #d0dbd5; --accent-color: #0b6e52; --accent-hover: #0b3d30;
-  --accent-dim: rgba(14, 124, 95, 0.1); --danger-color: #b91c1c;
+  --bg-primary: #e6edf2; --bg-secondary: #f7f9fb; --bg-surface: #ffffff;
+  --text-primary: #1c2b4a; --text-secondary: #46536e; --text-muted: #5a6780;
+  --border-color: #d0d8e0; --accent-color: #1c2b4a; --accent-hover: #2f4470;
+  --accent-dim: rgba(28, 43, 74, 0.08); --danger-color: #b91c1c;
 }
 html[data-theme="light"] .studio-course-tokens .studio-btn-primary,
 html[data-theme="light"] .studio-course-tokens.studio-btn-primary { color: #fff; }

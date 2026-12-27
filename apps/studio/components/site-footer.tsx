@@ -14,7 +14,7 @@ export default function SiteFooter() {
 
   return (
     <footer className="mt-12 border-t border-border bg-[var(--surface)]">
-      <div className="mx-auto flex w-full max-w-6xl flex-wrap items-baseline justify-between gap-x-10 gap-y-4 px-6 py-8 text-sm text-muted-foreground md:px-10">
+      <div className="mx-auto flex w-full max-w-[1240px] flex-wrap items-baseline justify-between gap-x-10 gap-y-4 px-4 py-8 text-sm text-muted-foreground md:px-10">
         <p>
           <span className="font-display text-lg font-semibold text-foreground">Studio</span> by{" "}
           <a href="https://spanway.si" className="footer-link">Spanway</a>

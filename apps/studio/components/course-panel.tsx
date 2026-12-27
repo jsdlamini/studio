@@ -20,6 +20,7 @@ import type { JoinPolicy } from "@/lib/class-list";
 import { JOIN_POLICIES } from "@/components/course-invite";
 import type { DueWork } from "@/components/studio-home";
 import { formatDue } from "@/lib/due";
+import { courseLook } from "@/lib/course-look";
 import styles from "./studio-home.module.css";
 
 export type Course = {
@@ -38,30 +39,56 @@ export type Course = {
   join_code: string | null;
 };
 
-// Dark enough for white text. A course keeps its colour and pattern everywhere.
-const BANDS = ["#0b6e52", "#1f5872", "#5b3b73", "#14666b", "#3f4c86", "#2f5d43", "#75375a", "#44546a"];
-const PATTERNS = [
-  "M0 12L12 0L24 12L12 24ZM6 12L12 6L18 12L12 18Z",
-  "M0 18L12 6L24 18M0 24L12 12L24 24M0 12L12 0L24 12",
-  "M0 0L12 12L0 24M12 0L24 12L12 24",
-  "M0 6H12V18H24M0 18H6M18 6H24M12 0V6M12 18V24",
-];
+// Each course is a line through time: today is the dashed mark, and work due in
+// the next weeks sits on the line as rings.
+const WEEK = 7 * 86_400_000;
+const NOW_X = 387, END_X = 846, WEEKS_SHOWN = 5;
+type P = [number, number];
+const LANES: number[][] = [[72, 36, 76, 44, 74, 38, 60], [40, 74, 40, 68, 38, 72, 48], [68, 42, 74, 38, 68, 42, 70]];
+const LANE_X = [14, 140, 265, NOW_X, 540, 690, END_X];
 
-/** The course's colour, and a quiet line pattern. */
-export function courseLook(course: { id: number }) {
-  return { band: BANDS[course.id % BANDS.length], pattern: PATTERNS[Math.floor(course.id / BANDS.length + course.id) % PATTERNS.length] };
+function lane(id: number) {
+  const pts = LANES[id % LANES.length].map((y, i): P => [LANE_X[i], y]);
+  const d = (list: P[]) => `M${list[0].join(" ")}${list.slice(1).map((b, i) => { const a = list[i], m = (a[0] + b[0]) / 2; return `C${m} ${a[1]} ${m} ${b[1]} ${b[0]} ${b[1]}`; }).join("")}`;
+  /** The line's height at x, so a ring sits on it. */
+  const at = (x: number) => {
+    const i = Math.max(0, LANE_X.findIndex((v, k) => k > 0 && x <= v) - 1);
+    const [a, b] = [pts[i], pts[i + 1]];
+    const mid = (a[0] + b[0]) / 2;
+    let lo = 0, hi = 1;
+    for (let k = 0; k < 20; k++) {
+      const t = (lo + hi) / 2;
+      if ((1 - t) ** 3 * a[0] + 3 * t * (1 - t) * mid + t ** 3 * b[0] < x) lo = t; else hi = t;
+    }
+    return a[1] + (b[1] - a[1]) * (3 * lo * lo - 2 * lo ** 3);
+  };
+  return { past: d(pts.slice(0, 4)), rest: d(pts.slice(3)), at };
 }
 
-export function CoursePattern({ course }: { course: { id: number } }) {
-  const id = `pattern-${course.id}`;
+function Lane({ course, due }: { course: Course; due: DueWork[] }) {
+  const { past, rest, at } = lane(course.id);
+  // The clock is only read once the list has loaded in the browser.
+  const [now] = useState(() => Date.now());
+  const rings = due.flatMap((d) => {
+    if (!d.dueAt) return [];
+    const weeks = (new Date(d.dueAt).getTime() - now) / WEEK;
+    return weeks < -0.5 || weeks > WEEKS_SHOWN ? [] : [Math.max(NOW_X - 20, NOW_X + 30 + (weeks / WEEKS_SHOWN) * (END_X - NOW_X - 50))];
+  });
+  const marks = rings.map((x) => `M${x} ${at(x).toFixed(1)}h.1`).join("");
   return (
-    <svg aria-hidden="true">
-      <pattern id={id} width="24" height="24" patternUnits="userSpaceOnUse">
-        <path d={courseLook(course).pattern} fill="none" stroke="#fff" strokeOpacity="0.2" strokeWidth="2" />
-      </pattern>
-      <rect width="100%" height="100%" fill={`url(#${id})`} />
+    <svg viewBox="0 0 860 108" preserveAspectRatio="none" aria-hidden="true" className={styles.road}>
+      <path d={`M${NOW_X} 0V108`} stroke="var(--ink)" strokeWidth="2" strokeDasharray="5 6" />
+      <path d={rest} fill="none" stroke="var(--rail)" strokeWidth="12" strokeLinecap="round" />
+      <path d={past} fill="none" stroke="var(--line)" strokeWidth="12" strokeLinecap="round" />
+      {marks ? <><path d={marks} stroke="var(--line)" strokeWidth="28" strokeLinecap="round" vectorEffect="non-scaling-stroke" /><path d={marks} stroke="var(--tint)" strokeWidth="15" strokeLinecap="round" vectorEffect="non-scaling-stroke" /></> : null}
     </svg>
   );
+}
+
+/** A course's own colours, for the page it is on. */
+export function courseColours(course: { id: number }): CSSProperties {
+  const look = courseLook(course);
+  return { "--band": look.band, "--deep": look.deep, "--day": look.day, "--night": look.night, "--onNight": look.onNight } as CSSProperties;
 }
 
 const FIRST_SHOWN = 8;
@@ -340,18 +367,15 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
             {shown.map((course) => {
               const next = due.find((d) => d.courseId === course.id);
               return (
-                <li key={course.id} className={styles.course} style={{ "--band": courseLook(course).band } as CSSProperties}>
-                  <div className={styles.band}><CoursePattern course={course} /><span className={styles.code}>{course.code}</span></div>
+                <li key={course.id} className={styles.course} style={courseColours(course)}>
                   <div className={styles.about}>
                     <h3><Link href={`/course/${course.id}`}>{course.title}</Link></h3>
-                    <p>
-                      {course.institution ? `${course.institution}, ` : ""}{course.member_count} member{course.member_count === 1 ? "" : "s"}
-                      {course.is_teacher ? ". You teach this course." : ""}
-                    </p>
+                    <p>{course.code}, {course.member_count} member{course.member_count === 1 ? "" : "s"}{course.is_teacher ? ". You teach this course." : ""}</p>
                     {course.waiting_count ? <p className={styles.next}>{course.waiting_count} waiting to join</p> : null}
                     {course.group_waiting ? <p className={styles.next}>{course.group_waiting} waiting for a group</p> : null}
-                    {next ? <p className={styles.next}>{next.title}{next.dueAt ? `, ${next.state === "late" ? "was due" : "due"} ${formatDue(next.dueAt)}` : ""}</p> : null}
+                    {next ? <p className={styles.next}>{next.title}{next.dueAt ? `, ${next.state === "late" ? "was due" : "due"} ${formatDue(next.dueAt)}` : ""}{next.total ? `, ${next.solved} of ${next.total} done` : ""}</p> : null}
                   </div>
+                  <Lane course={course} due={due.filter((d) => d.courseId === course.id)} />
                   {course.is_teacher ? (
                     <div className={styles.more} data-course-menu>
                       <button type="button" aria-label={`Options for ${course.code}`} aria-expanded={menuFor === course.id} onClick={() => setMenuFor(menuFor === course.id ? null : course.id)}>
@@ -369,6 +393,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
               );
             })}
           </ul>
+          {due.some((d) => d.dueAt) ? <p className={styles.key}>The dashed line is today. A ring marks work to hand in over the next five weeks.</p> : null}
           {courses.length > FIRST_SHOWN ? (
             <button type="button" className={`${small} ${styles.showAll}`} onClick={() => setShowAll((v) => !v)}>{showAll ? "Show fewer" : `Show all ${courses.length} courses`}</button>
           ) : null}

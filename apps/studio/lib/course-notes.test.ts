@@ -76,4 +76,9 @@ describe("links and classes", () => {
   it("sorts weeks by number, loose notes last", () => {
     expect(byTopic([{ topic: "" }, { topic: "Week 10" }, { topic: "Week 2" }, { topic: "Week 10" }]).map((g) => [g.topic, g.items.length])).toEqual([["Week 2", 1], ["Week 10", 2], ["", 1]]);
   });
+
+  it("reads a block with more words after its language, so no answer shows as text", () => {
+    const parts = splitNote("```python run\nprint(1)\n```\n\n```quiz\nHow many?\n- 2\n- [x] 3\n```");
+    expect(parts.map((p) => p.kind)).toEqual(["code", "quiz"]);
+  });
 });

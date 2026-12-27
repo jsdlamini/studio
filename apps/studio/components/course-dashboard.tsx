@@ -1,16 +1,11 @@
 "use client";
 
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
-  ChevronRightIcon,
-} from "lucide-react";
-import {
   Card,
   CardContent,
-  CardHeader,
-  CardTitle,
 } from "@wiserfiles/ui/card";
 import CourseMaterialsPanel from "@/components/course-materials-panel";
 import CourseStarterProjectsPanel from "@/components/course-starter-projects-panel";
@@ -24,8 +19,12 @@ import CourseNotices from "@/components/course-notices";
 import CourseQuestions, { type AskAbout } from "@/components/course-questions";
 import { useTeaching } from "@/components/use-teaching";
 import CourseInvite from "@/components/course-invite";
-import { CoursePattern, courseLook } from "@/components/course-panel";
-import homeStyles from "@/components/studio-home.module.css";
+import CoursePath, { type PathStop } from "@/components/course-path";
+import GroupWire from "@/components/group-wire";
+import { CourseArt } from "@/components/drawings";
+import { courseColours } from "@/components/course-panel";
+import { courseLook } from "@/lib/course-look";
+import styles from "@/components/course-page.module.css";
 import type { JoinPolicy } from "@/lib/class-list";
 
 type CourseDashboardProps = {
@@ -76,27 +75,31 @@ export default function CourseDashboard({
   const roleLabel =
     role === "assistant" ? "You are an assistant here." : isTeacher ? "You teach this course." : "You are in this course.";
 
-  return (
-    <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-6 py-8 md:px-10">
-      <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm">
-        <Link
-          href="/?view=projects"
-          className="font-medium text-muted-foreground transition-colors hover:text-foreground"
-        >
-          Home
-        </Link>
-        <ChevronRightIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-        <span className="font-semibold text-foreground">{course.code}</span>
-      </nav>
+  const look = courseLook(course);
+  const stops = ([
+    ["live", "Online classes", "camera"],
+    ["notices", "Notices", "notice"],
+    ["materials", "Course notes", "notes"],
+    ["assignments", "Assignments", "task"],
+    ["questions", "Questions", "say"],
+    ["starters", "Starter projects", "folder"],
+    isTeacher ? ["class", "Class list", "rows"] : null,
+    showGroups ? [isTeacher || role !== "student" ? "groups" : "my-group", "Practical groups", "people"] : null,
+  ].filter(Boolean) as PathStop[]);
 
-      <header className={homeStyles.courseHead} style={{ "--band": courseLook(course).band } as CSSProperties}>
-        <CoursePattern course={course} />
+  return (
+    <div className={styles.page} style={courseColours(course)}>
+      <header className={styles.head}>
         <div>
           <p>{course.code}{course.institution ? `, ${course.institution}` : ""}</p>
           <h1>{course.title}</h1>
           <p>{memberCount} member{memberCount === 1 ? "" : "s"}. {roleLabel}</p>
         </div>
+        <CourseArt look={look} className={styles.art} />
       </header>
+      <div className={styles.body}>
+      <CoursePath stops={stops} look={look} />
+      <main className="flex min-w-0 flex-col gap-5">
 
       {isTeacher ? (
         <Card id="invite" className="scroll-mt-6 overflow-hidden">
@@ -131,11 +134,11 @@ export default function CourseDashboard({
               ) : null}
             </div>
             <CourseGroupsPanel courseId={course.id} courseCode={course.code} institution={course.institution} label={myGroup || waiting ? "See groups" : "Choose a group"} />
+            {myGroup ? <GroupWire courseId={course.id} /> : null}
           </CardContent>
         </Card>
       ) : null}
 
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_290px]">
         <div className="space-y-5">
           <section id="live" className="scroll-mt-6">
             <Card className="overflow-hidden">
@@ -211,34 +214,8 @@ export default function CourseDashboard({
             </section>
           ) : null}
         </div>
-
-        <aside className="hidden space-y-5 lg:sticky lg:top-24 lg:block">
-          <Card className="overflow-hidden">
-            <CardHeader className="border-b border-input px-4 py-3">
-              <CardTitle className="flex items-center gap-2 text-sm">
-                On this page
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-2">
-              <nav className="flex flex-col">
-                {([
-                  ["live", "Online classes"],
-                  ["notices", "Notices"],
-                  ["materials", "Course notes"],
-                  ["assignments", "Assignments"],
-                  ["questions", "Questions"],
-                  ["starters", "Starter projects"],
-                  isTeacher ? ["class", "Class list"] : null,
-                  showGroups ? [isTeacher || role !== "student" ? "groups" : "my-group", "Practical groups"] : null,
-                ].filter(Boolean) as [string, string][]).map(([id, label]) => (
-                  <a key={id} href={`#${id}`} className="flex min-h-9 items-center rounded-lg px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground">{label}</a>
-                ))}
-              </nav>
-            </CardContent>
-          </Card>
-
-        </aside>
+      </main>
       </div>
-    </main>
+    </div>
   );
 }

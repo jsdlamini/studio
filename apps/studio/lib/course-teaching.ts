@@ -127,6 +127,7 @@ export const removeCourseFiles = (courseId: number) => rm(courseFolder(courseId)
 
 export type Session = { id: number; title: string; link: string; startsAt: string; minutes: number; weekly: boolean; until: string | null };
 export type Notice = { id: number; body: string; createdAt: string };
+export type Reply = { id: number; body: string; helpful: boolean; mine: boolean; /** Staff only. */ author: string };
 export type Question = {
   id: number;
   body: string;
@@ -137,6 +138,7 @@ export type Question = {
   mine: boolean;
   /** Who asked. Staff only; classmates see the question without a name. */
   asker: string;
+  replies: Reply[];
 };
 
 const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
@@ -155,15 +157,20 @@ export async function listTeaching(courseId: number, userId: string, staff: bool
       [courseId]
     ),
   ]);
-  const names = staff && questions.rows.length ? await getEmailsForUsers([...new Set(questions.rows.map((q) => String(q.user_id)))]) : null;
+  const replies = (await db.query(
+    `SELECT id, question_id, user_id, body, helpful FROM wiserfiles_question_replies WHERE question_id = ANY($1) ORDER BY helpful DESC, created_at`,
+    [questions.rows.map((q) => q.id)]
+  )).rows;
+  const names = staff && questions.rows.length ? await getEmailsForUsers([...new Set([...questions.rows, ...replies].map((q) => String(q.user_id)))]) : null;
+  const nameOf = (id: unknown) => { const who = names?.get(String(id)); return names ? who?.name || who?.email || "Student" : ""; };
   return {
     sessions: sessions.rows.map(toSession),
     notices: notices.rows.map((n) => ({ id: Number(n.id), body: n.body, createdAt: iso(n.created_at)! })),
     questions: questions.rows.map((q) => {
-      const who = names?.get(String(q.user_id));
       return {
         id: Number(q.id), body: q.body, code: q.code, about: q.about, answer: q.answer, createdAt: iso(q.created_at)!,
-        mine: q.user_id === userId, asker: names ? who?.name || who?.email || "Student" : "",
+        mine: q.user_id === userId, asker: nameOf(q.user_id),
+        replies: replies.filter((r) => r.question_id === q.id).map((r) => ({ id: Number(r.id), body: String(r.body), helpful: r.helpful === true, mine: r.user_id === userId, author: nameOf(r.user_id) })),
       };
     }),
   };

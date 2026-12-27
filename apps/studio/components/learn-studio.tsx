@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { SignInButton, SignUpButton } from "@clerk/nextjs";
+import { SignInButton, SignUpButton, useUser } from "@clerk/nextjs";
 import ThemeToggle from "@wiserfiles/ui/theme-toggle";
 import { LatexEditor } from "./latex-editor";
 import { TouchKeys } from "./touch-keys";
@@ -12,6 +12,7 @@ import styles from "./learn-studio.module.css";
 import { explainError, type ErrorHelp } from "@/lib/error-help";
 import { challengeTests } from "@/lib/learn-check";
 import { currentLesson, LEARN_SECTIONS, solvedIn, type LearnLanguage, type LearnLesson } from "@/lib/learn-curriculum";
+import { Bird, Fireworks, LESSON_PICTURE, Pin } from "@/components/drawings";
 import { formatDue } from "@/lib/due";
 import { GOALS, levelFor } from "@/lib/learn-game";
 import type { Award, LearnProgress } from "@/lib/learn-store";
@@ -21,7 +22,7 @@ type Outcome =
   | { kind: "error"; output: string; help: ErrorHelp }
   | { kind: "wrong"; output: string; expected: string; input: string; passedBefore: number }
   | { kind: "typed" }
-  | { kind: "solved"; output: string; award: Award; progress: LearnProgress }
+  | { kind: "solved"; output: string; award: Award; stamps: string[]; progress: LearnProgress }
   | { kind: "failed"; message: string };
 
 type Course = { id: number; code: string; title: string };
@@ -33,7 +34,6 @@ const PLACE_KEY = "wiserfiles-learn-place";
 const DAY_LETTERS = ["M", "T", "W", "T", "F", "S", "S"];
 
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
-const isChallengeLesson = (lesson: LearnLesson) => lesson.title.startsWith("Challenge");
 
 async function postJson(url: string, body: unknown) {
   const res = await fetch(url, {
@@ -57,6 +57,7 @@ function writeStorage(key: string, value: string | null) {
 }
 
 export function LearnStudio({ onBack, isSignedIn, userId, resume = false }: { onBack: () => void; isSignedIn: boolean; userId?: string | null; resume?: boolean }) {
+  const name = useUser().user?.firstName?.trim();
   const [language, setLanguage] = useState<LearnLanguage>("python");
   const [progress, setProgress] = useState<LearnProgress | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -158,6 +159,7 @@ export function LearnStudio({ onBack, isSignedIn, userId, resume = false }: { on
           solved={solved}
           isSignedIn={isSignedIn}
           userId={userId}
+          name={name}
           nextLesson={lessons[lessons.indexOf(openLessonData) + 1]}
           onOpen={(index) => setOpen({ lessonId: open.lessonId, index })}
           onOpenLesson={openLesson}
@@ -282,33 +284,30 @@ function Continue({ lessons, solved, ready, onOpen }: { lessons: LearnLesson[]; 
   );
 }
 
+const HUES = [["#2c8078", "#1f625c"], ["#3f6fb0", "#2f568d"], ["#6d5aa6", "#544484"], ["#a94f79", "#863a5e"], ["#cb5450", "#a53d3b"]] as const;
+
 function Path({ lessons, solved, onOpen }: { lessons: LearnLesson[]; solved: Set<string>; onOpen: (l: LearnLesson) => void }) {
   const now = currentLesson(lessons, solved);
+  const at = now ? lessons.indexOf(now) : lessons.length;
+  const x = (i: number) => (i % 2 ? 78 : 40);
   return (
     <ol className={styles.path}>
       {lessons.map((lesson, i) => {
         const count = solvedIn(lesson, solved);
         const done = count === lesson.challenges.length;
         const isNow = lesson === now;
-        const branch = isChallengeLesson(lesson);
-        const cx = branch ? 52 : 24;
-        const rail = done ? "var(--green)" : "var(--rail)";
-        const before = i > 0 && solvedIn(lessons[i - 1], solved) === lessons[i - 1].challenges.length ? "var(--green)" : "var(--rail)";
+        const [color, deep] = HUES[[0, 1, 2, 3, 4, 3, 2, 1][i % 8]];
+        const next = i < lessons.length - 1;
         return (
           <li key={lesson.id}>
+            {next ? (
+              <svg aria-hidden="true" className={styles.road} width="120" height="96" viewBox="0 0 120 96"><path d={`M${x(i)} 0C${x(i)} 48 ${x(i + 1)} 48 ${x(i + 1)} 96`} fill="none" stroke={i < at ? color : "var(--ahead)"} strokeWidth="11" /></svg>
+            ) : null}
+            {isNow ? <svg aria-hidden="true" className={styles.bird} viewBox="-40 -54 80 56" style={{ left: x(i) - 40 }}><Bird /></svg> : null}
             <button type="button" className={styles.row} onClick={() => onOpen(lesson)}>
-              <svg aria-hidden="true" width="76" height="60" viewBox="0 0 76 60" fill="none" strokeWidth="4">
-                {branch ? (
-                  <path d="M24 0C24 20 34 30 52 30" stroke={before} />
-                ) : (
-                  <>
-                    {i > 0 ? <path d="M24 0V30" stroke={before} /> : null}
-                    {i < lessons.length - 1 ? <path d="M24 30V60" stroke={rail} /> : null}
-                  </>
-                )}
-                <circle cx={cx} cy="30" r="12" fill={done ? "var(--green)" : isNow ? "var(--amber)" : "var(--panel)"} stroke={done ? "var(--green)" : isNow ? "var(--ink)" : "var(--node)"} />
-                {done ? <path d={`M${cx - 5} 30l4 4 7-8`} stroke="#fff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" /> : null}
-              </svg>
+              <span className={styles.pinBox} style={{ paddingLeft: x(i) - (isNow ? 33 : 26) }}>
+                <Pin picture={LESSON_PICTURE[lesson.id.replace(/^\w+-/, "")] ?? "flag"} size={isNow ? 66 : 52} color={color} deep={deep} open={done || isNow || count > 0} />
+              </span>
               <span className={styles.rowText}>
                 <span className={isNow ? styles.now : undefined}>{lesson.title}</span>
                 <span className={styles.rowNote}>
@@ -335,7 +334,7 @@ function LevelPanel({ progress, onGoal }: { progress: LearnProgress; onGoal: (go
           {level.progress > 0 ? (
             <circle cx="46" cy="46" r="39" stroke="var(--ring)" strokeLinecap="round" strokeDasharray={`${level.progress * circumference} ${circumference}`} transform="rotate(-90 46 46)" />
           ) : null}
-          <text x="46" y="56" textAnchor="middle" fontFamily="Space Grotesk, sans-serif" fontWeight="700" fontSize="30" fill="var(--ink)">{level.level}</text>
+          <text x="46" y="56" textAnchor="middle" fontFamily="var(--font-display)" fontWeight="700" fontSize="30" fill="var(--ink)">{level.level}</text>
         </svg>
         <div>
           <h2>{level.title}</h2>
@@ -401,6 +400,7 @@ type LessonProps = {
   solved: Set<string>;
   isSignedIn: boolean;
   userId?: string | null;
+  name?: string;
   nextLesson?: LearnLesson;
   onOpen: (index: number) => void;
   onOpenLesson: (lesson: LearnLesson) => void;
@@ -409,7 +409,7 @@ type LessonProps = {
   onProgress: (p: LearnProgress) => void;
 };
 
-function LessonScreen({ lesson, index, solved, isSignedIn, userId, nextLesson, onOpen, onOpenLesson, onHome, onSignIn, onProgress }: LessonProps) {
+function LessonScreen({ lesson, index, solved, isSignedIn, userId, name, nextLesson, onOpen, onOpenLesson, onHome, onSignIn, onProgress }: LessonProps) {
   const challenge = lesson.challenges[index];
   const key = `${lesson.id}:${index}`;
   const draftKey = `wiserfiles-learn-draft:${userId || "guest"}:${key}`;
@@ -459,12 +459,9 @@ function LessonScreen({ lesson, index, solved, isSignedIn, userId, nextLesson, o
       } else if (data.result === "typed") {
         setOutcome({ kind: "typed" });
       } else {
-        setOutcome({ kind: "solved", output: data.output, award: data.award, progress: data.progress });
+        setOutcome({ kind: "solved", output: data.output, award: data.award, stamps: data.stamps ?? [], progress: data.progress });
         onProgress(data.progress);
         trackEvent("learn-solve", { userId: userId || "guest", detail: key });
-        if ((data.award as Award).levelUp && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-          void import("canvas-confetti").then((m) => m.default({ particleCount: 90, spread: 70, origin: { y: 0.7 } }));
-        }
       }
     } catch (error) {
       setOutcome({ kind: "failed", message: error instanceof Error ? error.message : "Something went wrong. Try again." });
@@ -492,6 +489,19 @@ function LessonScreen({ lesson, index, solved, isSignedIn, userId, nextLesson, o
   }
 
   const isLast = index + 1 >= lesson.challenges.length;
+  // After a solved exercise the next one opens by itself. Any touch, key or
+  // scroll means the student is still looking, and then only the button moves on.
+  const goOn = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => { goOn.current = isLast ? undefined : () => onOpen(index + 1); });
+  const justSolved = outcome?.kind === "solved" && outcome.award.xp > 0;
+  useEffect(() => {
+    if (!justSolved || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const timer = setTimeout(() => goOn.current?.(), 6000);
+    const stay = () => clearTimeout(timer);
+    const events = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
+    events.forEach((e) => window.addEventListener(e, stay, { passive: true }));
+    return () => { stay(); events.forEach((e) => window.removeEventListener(e, stay)); };
+  }, [justSolved]);
   return (
     <main className={`${styles.root} ${styles.lesson}`}>
       <header className={styles.bar}>
@@ -556,7 +566,8 @@ function LessonScreen({ lesson, index, solved, isSignedIn, userId, nextLesson, o
             <button type="button" className={styles.plain} onClick={reset}>Start again</button>
           </div>
           <div className={styles.result} aria-live="polite">
-            <Result outcome={outcome} />
+            {justSolved ? <Fireworks className={styles.burst} colors={["#f0a391", "#e9edf7", "#86b0e4", "#7fcdb5", "#d996bb"]} /> : null}
+            <Result outcome={outcome} what={challenge.kind === "word" ? "a real-life problem" : `exercise ${index + 1}`} name={name} />
             {outcome?.kind === "solved" ? (
               !isLast ? (
                 <button type="button" className={`${styles.primary} ${styles.next}`} onClick={() => onOpen(index + 1)}>Next exercise</button>
@@ -582,7 +593,7 @@ function describeOutcome(o: Outcome | null): string {
   return "";
 }
 
-function Result({ outcome }: { outcome: Outcome | null }) {
+function Result({ outcome, what, name }: { outcome: Outcome | null; what: string; name?: string }) {
   if (!outcome) return <p className={styles.muted}>Run your code to see what it prints.</p>;
   if (outcome.kind === "ran") {
     return (
@@ -616,15 +627,16 @@ function Result({ outcome }: { outcome: Outcome | null }) {
       </div>
     );
   }
-  const { award, progress } = outcome;
+  const { award, progress, stamps } = outcome;
   const level = levelFor(progress.xp);
+  if (!award.xp) return <><h2>Correct</h2><p>You had already solved this one.</p></>;
   return (
     <>
-      <h2>{award.levelUp ? `Level ${level.level}: ${level.title}` : award.xp ? `Correct, ${award.xp} XP` : "Correct"}</h2>
+      <h2 className={styles.won}>{award.levelUp ? `You are now level ${level.level}, ${level.title}` : `Well done${name ? `, ${name}` : ""}`}</h2>
       <p>
-        {award.goalReached ? "You reached today's goal. " : ""}
-        {award.xp === 0 ? "You had already solved this one. " : ""}
-        {level.toNext ? `${level.toNext} XP to level ${level.level + 1}.` : ""}
+        You solved {what} and earned {award.xp} XP.{award.goalReached ? " That reaches today's goal." : ""}
+        {stamps.length ? ` New stamp: ${stamps.join(" and ")}.` : ""}
+        {level.toNext ? ` ${level.toNext} XP to level ${level.level + 1}.` : ""}
       </p>
     </>
   );

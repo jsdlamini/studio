@@ -32,7 +32,7 @@ function mapFences(body: string, onFence: (language: string, content: string, ra
   const flush = () => { if (text.length) out.push(onText(text.join("\n"))); text = []; };
   const lines = body.replace(/\r\n?/g, "\n").split("\n");
   for (let i = 0; i < lines.length; i += 1) {
-    const open = /^(`{3,}|~{3,})\s*([^\s`]*)\s*$/.exec(lines[i]);
+    const open = /^(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/.exec(lines[i]);
     if (!open) { text.push(lines[i]); continue; }
     let end = i + 1;
     while (end < lines.length && !(lines[end].trim().startsWith(open[1]) && /^(`+|~+)$/.test(lines[end].trim()))) end += 1;

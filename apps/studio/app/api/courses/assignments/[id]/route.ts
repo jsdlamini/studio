@@ -1,3 +1,4 @@
+import { newStamps } from "@/lib/stamps";
 import { auth } from "@clerk/nextjs/server";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 import { classInsight, marksCsv, windowState } from "@/lib/assignments";
@@ -78,5 +79,6 @@ export async function POST(request: Request, { params }: Props) {
   if (!isTeacher) {
     await recordWork({ assignmentId: assignment.id, challengeId: exercise.id, userId, code, passed: graded.passed, total: graded.total, late: state === "late" });
   }
-  return Response.json({ ...graded, late: state === "late", work: await getOwnWork(assignment.id, userId) });
+  const stamps = !isTeacher && !graded.failure ? await newStamps(userId) : [];
+  return Response.json({ ...graded, late: state === "late", stamps, work: await getOwnWork(assignment.id, userId) });
 }

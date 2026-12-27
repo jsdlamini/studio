@@ -8,26 +8,26 @@
 .note img { max-width: 100%; }
 .maths { margin: 12px 0; overflow-x: auto; overflow-y: hidden; }
 
-.program { overflow: hidden; border-radius: 10px; background: #0d1a16; color: #e4efea; }
+.program { overflow: hidden; border-radius: 10px; background: #1f2f52; color: #eef1f6; }
 .editor { overflow: hidden; }
 /* The big editor lets you scroll past the end. Here that would show an empty box. */
 .note .editor :global(.cm-content) { padding-bottom: 10px !important; }
-.input { display: block; padding: 10px 14px; border-top: 1px solid #22372f; font-size: 14px; }
-.input textarea { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; border: 1px solid #4a6a5e; border-radius: 6px; background: #071611; color: inherit; font-family: var(--font-mono); font-size: 14px; }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 8px 14px; border-top: 1px solid #22372f; }
-.actions button { min-height: 40px; padding: 0; color: #b9d6ca; font-size: 15px; cursor: pointer; }
+.input { display: block; padding: 10px 14px; border-top: 1px solid #44567f; font-size: 14px; }
+.input textarea { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; border: 1px solid #6478a8; border-radius: 6px; background: #16223f; color: inherit; font-family: var(--font-mono); font-size: 14px; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 8px 14px; border-top: 1px solid #44567f; }
+.actions button { min-height: 40px; padding: 0; color: #c5cfe4; font-size: 15px; cursor: pointer; }
 .actions button:hover { color: #fff; text-decoration: underline; text-underline-offset: 4px; }
-.actions .run { padding: 0 20px; border-radius: 7px; background: #ffc24b; color: #2b1c00; font-weight: 600; }
-.actions .run:hover:not(:disabled) { background: #ffd071; color: #2b1c00; text-decoration: none; }
+.actions .run { padding: 0 20px; border-radius: 7px; background: #fbfcfb; color: #1c2b4a; font-weight: 600; }
+.actions .run:hover:not(:disabled) { background: #dbe8ef; color: #1c2b4a; text-decoration: none; }
 .actions .run:disabled { opacity: 0.65; }
 .actions .ask { margin-left: auto; }
-.output { padding: 12px 16px 14px; border-top: 1px solid #22372f; background: #071611; font-size: 15px; }
+.output { padding: 12px 16px 14px; border-top: 1px solid #44567f; background: #16223f; font-size: 15px; }
 .output pre { max-height: 300px; margin: 0; overflow: auto; font-family: var(--font-mono); font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .output p { margin: 0 0 8px; } .output p:last-child { margin: 0; }
 .output img { display: block; max-width: min(100%, 560px); margin-top: 10px; border-radius: 6px; background: #fff; }
-.program button:focus-visible, .program textarea:focus-visible { outline: 3px solid #ffc24b; outline-offset: 2px; }
+.program button:focus-visible, .program textarea:focus-visible { outline: 3px solid #f0a391; outline-offset: 2px; }
 
-.quiz { padding: 16px 18px; border: 1px solid var(--accent); border-radius: 10px; }
+.quiz { position: relative; padding: 20px 22px; border-radius: 12px; background: var(--tint, var(--surface-soft)); }
 .quiz > :global(.challenge-markdown) { font-weight: 600; }
 .quiz ul { display: grid; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
 .quiz li > * { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; padding: 8px 14px; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); text-align: left; }
@@ -37,7 +37,9 @@
 .quiz li span { position: relative; z-index: 1; flex: 1; min-width: 0; }
 .quiz em, .quiz b { position: relative; z-index: 1; font-size: 14px; font-style: normal; }
 .quiz i { position: absolute; inset: 0 auto 0 0; background: var(--accent-100); transition: width 0.4s ease-out; }
-:global([data-theme="dark"]) .quiz i { background: #1f4a3c; }
-.quiz li > .right { border: 2px solid var(--accent); }
+:global([data-theme="dark"]) .quiz i { background: #33446e; }
+.quiz li > .right { border: 2px solid var(--success); }
 .quiz li > .wrong { border: 2px dashed var(--danger); }
 .quiz > p { margin: 12px 0 0; font-size: 15px; }
+.quiz .won { font-family: var(--font-display); font-size: 22px; line-height: 1.2; font-weight: 700; }
+.quiz .burst { position: absolute; right: 6px; bottom: 0; width: min(240px, 44%); }

@@ -3,6 +3,7 @@ import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 import { webAddress } from "@/lib/course-notes";
 import { answerQuiz, courseAccess, isStaff, listTeaching, mySessions } from "@/lib/course-teaching";
 import { db } from "@/lib/db";
+import { newStamps } from "@/lib/stamps";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -65,6 +66,37 @@ export async function POST(request: Request) {
       [id, courseId, isStaff(access), userId]
     );
     return gone.rows.length ? Response.json({ ok: true }) : jsonError("Question not found.", 404);
+  }
+
+  // A classmate's answer. The asker's and the helper's names stay hidden from the class.
+  if (body.action === "reply") {
+    const reply = text(body.body, 3000);
+    if (!reply) return jsonError("Write your answer first.", 400);
+    if (!askLimit(`ask:${userId}`)) return jsonError("That is a lot of answers at once. Wait a few minutes.", 429);
+    const added = await db.query(
+      `INSERT INTO wiserfiles_question_replies (question_id, user_id, body) SELECT id, $3, $4 FROM wiserfiles_course_questions WHERE id = $1 AND course_id = $2 RETURNING id`,
+      [id, courseId, userId, reply]
+    );
+    return added.rows.length ? Response.json({ ok: true }) : jsonError("Question not found.", 404);
+  }
+  if (body.action === "delete-reply") {
+    const gone = await db.query(
+      `DELETE FROM wiserfiles_question_replies r USING wiserfiles_course_questions q
+       WHERE r.id = $1 AND q.id = r.question_id AND q.course_id = $2 AND ($3 OR r.user_id = $4) RETURNING r.id`,
+      [id, courseId, isStaff(access), userId]
+    );
+    return gone.rows.length ? Response.json({ ok: true }) : jsonError("Answer not found.", 404);
+  }
+  // Only the person who asked, or staff, and never for your own answer.
+  if (body.action === "helpful") {
+    const marked = await db.query(
+      `UPDATE wiserfiles_question_replies r SET helpful = $5 FROM wiserfiles_course_questions q
+       WHERE r.id = $1 AND q.id = r.question_id AND q.course_id = $2 AND ($3 OR q.user_id = $4) AND r.user_id <> $4 RETURNING r.user_id`,
+      [id, courseId, isStaff(access), userId, body.helpful === true]
+    );
+    if (!marked.rows.length) return jsonError("Only the person who asked can do that.", 403);
+    await newStamps(String(marked.rows[0].user_id));
+    return Response.json({ ok: true });
   }
 
   // ── Lecturers and assistants ──

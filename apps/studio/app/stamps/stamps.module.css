@@ -1,0 +1,12 @@
+.page { width: 100%; }
+.page header { padding: 40px max(40px, calc(50vw - 580px)) 34px; background: #cbe1ec; }
+:global([data-theme="dark"]) .page header { background: #1d2c52; }
+.page h1 { margin: 0; font-family: var(--font-display); font-size: clamp(36px, 4.6vw, 60px); line-height: 1.03; font-weight: 700; letter-spacing: -0.03em; }
+.page header p { max-width: 36em; margin: 12px 0 0; font-size: 19px; }
+.book { --page: #eaf1f4; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 34px 30px; max-width: 1160px; margin: 34px auto 20px; padding: 36px; list-style: none; border-radius: 14px; background: var(--page); }
+:global([data-theme="dark"]) .book { --page: #1d2b50; }
+.book h2 { margin: 12px 0 0; font-family: var(--font-display); font-size: 21px; line-height: 1.2; font-weight: 700; }
+.book p { margin: 2px 0 0; line-height: 1.4; }
+.book .soft { color: var(--muted); }
+@media (max-width: 1240px) { .book { margin-left: 16px; margin-right: 16px; } }
+@media (max-width: 860px) { .page header { padding: 26px 16px; } .book { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 16px; padding: 18px; } }

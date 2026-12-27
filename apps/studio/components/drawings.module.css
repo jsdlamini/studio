@@ -1,0 +1,11 @@
+.pin { display: block; flex: none; overflow: visible; transition: transform 0.2s ease-out; }
+button:hover > .pin { transform: translateY(-3px); }
+.fireworks { pointer-events: none; overflow: visible; }
+.ray { stroke-dasharray: 0.42 3; stroke-dashoffset: -1.05; animation: ray 1.05s cubic-bezier(0.15, 0.6, 0.4, 1) both; }
+@keyframes ray { from { stroke-dashoffset: 0.42; } to { stroke-dashoffset: -1.05; } }
+.wire { display: block; width: 100%; height: auto; }
+.land { animation: land 0.45s ease-out; }
+@keyframes land { 0% { transform: translateY(-34px); } 70% { transform: translateY(0); } 85% { transform: translateY(-5px); } 100% { transform: translateY(0); } }
+.stamp { display: block; width: 100%; height: auto; overflow: visible; --leg: #1c2b4a; }
+.waiting { filter: grayscale(1); opacity: 0.42; }
+@media (prefers-reduced-motion: reduce) { .pin { transition: none; } .ray, .land { animation: none; } }
