@@ -20,6 +20,7 @@ import { db, ensureMigrated } from "./db";
 import { PAPER_STOPS } from "./first-paper";
 import { awardSolve, getProgress, importSolves, recordAttempt } from "./learn-store";
 import { awardStamps } from "./stamps";
+import { seedChallenges } from "./challenges";
 
 const id = () => randomUUID().slice(0, 12);
 type Handler = (request: Request) => Promise<Response>;
@@ -47,7 +48,10 @@ async function classWithGroup(owner: string, students: string[], dueInHours: num
 }
 
 describe.skipIf(!process.env.DATABASE_URL)("stamps and helping", () => {
-  beforeAll(ensureMigrated, 60_000);
+  beforeAll(async () => {
+    await ensureMigrated();
+    await seedChallenges();
+  }, 60_000);
 
   it("marks the front page challenges in order, once each", async () => {
     const user = id();
