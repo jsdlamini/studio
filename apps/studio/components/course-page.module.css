@@ -27,11 +27,11 @@
   .body { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 18px 16px; }
   .head > div { padding: 28px 16px 30px; }
   .art { right: 16px; width: 230px; height: 138px; }
-  /* On a phone the stops become a row you can swipe. */
-  .path { position: static; min-width: 0; margin: 0 -16px; padding: 0 16px; overflow-x: auto; scrollbar-width: none; }
-  .path ol { display: flex; gap: 4px; width: max-content; }
+  /* On a phone the stops stand in rows, all of them on the screen. */
+  .path { position: static; min-width: 0; padding: 0; }
+  .path ol { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 8px 4px; }
   .path li, .stop { height: auto; }
-  .stop { flex-direction: column; gap: 6px; width: 96px; padding: 6px 0; font-size: 14px; text-align: center; line-height: 1.25; }
+  .stop { flex-direction: column; gap: 6px; padding: 6px 0; font-size: 14px; text-align: center; line-height: 1.25; }
   .stop > span:first-child { width: auto; padding: 0 !important; }
   .road, .bird { display: none; }
 }

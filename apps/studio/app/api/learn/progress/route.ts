@@ -13,7 +13,7 @@ export async function GET(request: Request) {
   const { userId } = await auth();
   if (!userId) return jsonError("Sign in required.", 401);
   const tz = new URL(request.url).searchParams.get("tz");
-  return Response.json(await getProgress(userId, localDay(new Date(), tz)));
+  return Response.json(await getProgress(userId, localDay(new Date(), tz), tz));
 }
 
 // POST { goal } or { importSolved: string[] }
@@ -27,5 +27,5 @@ export async function POST(request: Request) {
     await setGoal(userId, body.goal);
   }
   if (body.importSolved !== undefined) await importSolves(userId, body.importSolved);
-  return Response.json(await getProgress(userId, localDay(new Date(), body.tz)));
+  return Response.json(await getProgress(userId, localDay(new Date(), body.tz), body.tz));
 }

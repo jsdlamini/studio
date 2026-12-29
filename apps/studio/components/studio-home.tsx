@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { SignInButton, SignUpButton, useUser } from "@clerk/nextjs";
 import ThemeToggle from "@wiserfiles/ui/theme-toggle";
 import CoursePanel, { type Course } from "@/components/course-panel";
 import StudioAccount from "@/components/studio-account";
+import NavMenu from "@/components/nav-menu";
 import HomePath from "@/components/home-path";
 import { StudioFooter } from "@/components/site-footer";
 import { formatDue } from "@/lib/due";
@@ -18,7 +19,6 @@ import styles from "./studio-home.module.css";
 
 export type DueWork = { id: number; courseId: number; courseCode: string; title: string; dueAt: string | null; state: string; solved: number; total: number };
 
-const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const greetingAt = (hour: number) => (hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening");
 
@@ -31,11 +31,13 @@ type Props = {
   onNewProject: () => void;
   /** Open Learn; with resume, straight into the next exercise. */
   onLearn: (resume: boolean) => void;
+  /** Id of the element to start at, such as the project just left. */
+  landOn?: string;
   /** The projects section. */
   children: ReactNode;
 };
 
-export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProject, onLearn, children }: Props) {
+export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProject, onLearn, landOn, children }: Props) {
   const { user } = useUser();
   const [greeting, setGreeting] = useState("Welcome");
   const [progress, setProgress] = useState<LearnProgress | null>(null);
@@ -68,19 +70,32 @@ export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProj
     return () => clearInterval(timer);
   }, [isSignedIn]);
 
-  // Arriving from another page at #courses or #projects: the lists above are
-  // still loading and push it down, so stay on it until they settle or the reader moves.
+  // Arriving at #courses or #projects, or back from a project: the lists above
+  // are still loading and push it down, so stay on it until they settle or the reader moves.
+  const page = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const target = /^#(courses|projects)$/.test(window.location.hash) ? document.getElementById(window.location.hash.slice(1)) : null;
-    if (!target?.parentElement) return;
-    const watch = new ResizeObserver(() => target.scrollIntoView());
+    const home = page.current;
+    const section = /^#(courses|projects)$/.exec(window.location.hash)?.[1];
+    if (!home || !(landOn || section)) return;
+    const land = () => {
+      const exact = landOn ? document.getElementById(landOn) : null;
+      if (exact) exact.scrollIntoView({ block: "center" });
+      else if (section) document.getElementById(section)?.scrollIntoView();
+    };
+    const sizes = new ResizeObserver(land);
+    const watchParts = () => { for (const part of home.children) sizes.observe(part); };
+    // The strip under the picture only appears once classes have loaded.
+    const parts = new MutationObserver(() => { watchParts(); land(); });
     const moves = ["wheel", "touchstart", "pointerdown", "keydown"];
-    const stop = () => { watch.disconnect(); clearTimeout(timer); moves.forEach((m) => window.removeEventListener(m, stop)); };
-    const timer = setTimeout(stop, 5000);
+    const stop = () => { sizes.disconnect(); parts.disconnect(); clearTimeout(timer); moves.forEach((m) => window.removeEventListener(m, stop)); };
+    const timer = setTimeout(stop, 15_000);
     moves.forEach((m) => window.addEventListener(m, stop, { passive: true }));
-    watch.observe(target.parentElement);
+    land();
+    watchParts();
+    parts.observe(home, { childList: true });
+    if (landOn) document.getElementById(landOn)?.querySelector("button")?.focus({ preventScroll: true });
     return stop;
-  }, []);
+  }, [landOn]);
 
   const lessons = LEARN_SECTIONS.find((s) => s.language === language)?.lessons ?? [];
   const lesson = currentLesson(lessons, new Set(progress?.solved ?? []));
@@ -103,21 +118,21 @@ export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProj
   }
 
   return (
-    <div className={`${styles.home} studio-scrollbar`}>
+    <div ref={page} className={`${styles.home} studio-scrollbar`}>
       <header className={styles.bar}>
         <div className={`${styles.wrap} ${styles.barRow}`}>
           <a href="/" className={styles.brand}>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/icon.svg" alt="" width={34} height={34} />Studio
           </a>
-          <nav className={styles.nav} aria-label="Main">
+          <NavMenu className={styles.nav} label="Main">
             {show.learn ? <button type="button" onClick={() => onLearn(false)}>Learn</button> : null}
             <a href="#courses">Courses</a>
             <a href="#projects">Projects</a>
             {show.contests ? <a href="/contests">Contests</a> : null}
             {isSignedIn && !teacher ? <a href="/stamps">Stamps</a> : null}
             {isAdmin ? <a href="/dashboard">Dashboard</a> : null}
-          </nav>
+          </NavMenu>
           <div className={styles.end}><ThemeToggle />{ready && !isSignedIn ? <SignInButton mode="modal"><button type="button" className={`${styles.secondary} ${styles.small}`}>Sign in</button></SignInButton> : <StudioAccount />}</div>
         </div>
       </header>
@@ -135,7 +150,7 @@ export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProj
         <div className={styles.say}>
           <div>
             <h1>{isSignedIn ? `${greeting}${name ? `, ${name}` : ""}` : "Learn to code. Write up what you find."}</h1>
-            <p>{message || (isSignedIn && !teacher ? "Solve a challenge at each stop, and your first paper fills in." : "Python, C++ and LaTeX in one editor, with your courses beside it.")}</p>
+            <p>{message || (isSignedIn && !teacher ? "Solve a challenge at each stop and watch your score grow." : "Python, C++ and LaTeX in one editor, with your courses beside it.")}</p>
           </div>
           {teacher ? (
             <a href={`/course/${(waiting[0] ?? taught[0]).id}`} className={styles.primary}>Open {(waiting[0] ?? taught[0]).code}</a>
@@ -170,7 +185,7 @@ export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProj
 
       <div className={styles.wrap}>
         <CoursePanel due={due} onCourses={(list) => setTaught(list.filter((c) => c.is_teacher))} />
-        {progress && !teacher ? <Week progress={progress} /> : null}
+        {progress && !teacher ? <Progress progress={progress} /> : null}
         {children}
       </div>
       <StudioFooter onHome learn={show.learn} contests={show.contests} stamps={isSignedIn && !teacher} />
@@ -178,26 +193,16 @@ export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProj
   );
 }
 
-function Week({ progress }: { progress: LearnProgress }) {
+function Progress({ progress }: { progress: LearnProgress }) {
   const level = levelFor(progress.xp);
   const pct = Math.min(100, Math.round((progress.todayXp / progress.goal) * 100));
-  const practised = progress.week.filter((d) => d.xp > 0).length;
-  const most = Math.max(progress.goal, ...progress.week.map((d) => d.xp));
   return (
-    <section className={styles.section} aria-labelledby="week-title">
+    <section className={styles.section} aria-labelledby="progress-title">
       <div className={styles.head}>
-        <h2 id="week-title">Your week</h2>
+        <h2 id="progress-title">Your progress</h2>
         <a href="/stamps" className={`${styles.secondary} ${styles.small}`}>Stamp book</a>
       </div>
       <div className={styles.weekRow}>
-        <ul className={styles.days} aria-label={`${practised} of 7 days practised this week`}>
-          {progress.week.map((d, i) => (
-            <li key={d.day} className={d.day === progress.today ? styles.now : undefined}>
-              <span className={d.xp ? styles.did : undefined} style={{ height: d.xp ? 12 + Math.round((d.xp / most) * 54) : 6 }} />
-              {DAYS[i]}<span className="sr-only">{d.xp ? `, ${d.xp} XP` : ""}</span>
-            </li>
-          ))}
-        </ul>
         <div>
           <strong>Today&apos;s goal</strong>
           <p>{progress.todayXp >= progress.goal ? `Reached, ${progress.todayXp} XP` : `${progress.todayXp} of ${progress.goal} XP`}</p>

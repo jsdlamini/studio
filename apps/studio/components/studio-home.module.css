@@ -42,16 +42,10 @@
 .bandButton:hover { background: #2f4470; }
 .home .band :is(a, button):focus-visible { outline-color: #1c2b4a; }
 
-.weekRow { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr); gap: 24px 56px; align-items: end; }
+.weekRow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px 56px; align-items: end; }
 .weekRow p { margin: 2px 0 10px; color: var(--soft); font-variant-numeric: tabular-nums; }
 .meter { height: 12px; background: var(--track); overflow: hidden; }
 .meter div { height: 100%; background: #c04a5c; }
-.days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; align-items: end; margin: 0; padding: 0; list-style: none; text-align: center; font-size: 15px; color: var(--soft); }
-.days > li > span:first-child { display: block; margin-bottom: 6px; border-radius: 3px; background: var(--ahead); }
-.days > li:nth-child(3n + 1) > .did { background: #2c8078; }
-.days > li:nth-child(3n + 2) > .did { background: #3f6fb0; }
-.days > li:nth-child(3n) > .did { background: #7d62ad; }
-.now { color: var(--ink); font-weight: 700; }
 
 .section { padding-top: 40px; }
 .section:last-child { padding-bottom: 72px; }
@@ -89,9 +83,10 @@
 
 @media (max-width: 860px) {
   .wrap { padding: 0 16px; }
-  .barRow { flex-wrap: wrap; padding-top: 8px; }
-  .nav { order: 3; width: 100%; justify-content: space-between; gap: 14px; overflow-x: auto; scrollbar-width: none; }
-  .nav :is(a, button) { flex: none; padding: 0 2px; }
+  /* The bar stays in reach, with the menu hanging from it. */
+  .home { scroll-padding-top: 64px; }
+  .bar { position: sticky; z-index: 20; top: 0; --menu: var(--sky); --rule: var(--rail); }
+  .barRow { gap: 8px; }
   .say { padding-top: 14px; }
   .say > :is(a, button) { flex: 1 1 100%; }
   .section { padding-top: 32px; }
@@ -104,6 +99,6 @@
 }
 
 @media (max-width: 360px) {
-  .nav { gap: 6px; }
-  .nav :is(a, button) { font-size: .9rem; }
+  .end { gap: 4px; }
+  .end .small { padding: 0 12px; }
 }
