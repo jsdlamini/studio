@@ -796,6 +796,9 @@ export const MIGRATIONS: string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS wiserfiles_courses_code_period_key ON wiserfiles_courses (code, institution, period)`,
   `ALTER TABLE wiserfiles_courses DROP CONSTRAINT IF EXISTS wiserfiles_courses_code_institution_key`,
 
+  // Which file a partner is in, so their cursor only shows in that file.
+  `ALTER TABLE wiserfiles_collab_presence ADD COLUMN IF NOT EXISTS file_path TEXT NOT NULL DEFAULT ''`,
+
   // ── Emails about early warning signs ────────────────────────────
   // Off until the lecturer turns them on. A row for each warning, so that a
   // student hears about it once, and not at all if the mark is corrected first.

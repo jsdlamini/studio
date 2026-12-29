@@ -25,6 +25,11 @@ function jsonError(message: string, status: number) {
   return Response.json({ error: message }, { status });
 }
 
+// The answer replaces the selected text, so text that does not fit is refused.
+// Cutting it short would delete the rest of the person's work.
+const MAX_TEXT = 15_000;
+const TOO_LONG = "That is too much text to do in one go. Select a smaller part and try again.";
+
 function sanitizeText(raw: string, maxChars: number) {
   if (!raw) return "";
   return raw.length > maxChars ? raw.slice(0, maxChars) : raw;
@@ -59,7 +64,8 @@ export async function POST(request: Request) {
     return jsonError("Provide a valid 'action'.", 400);
   }
 
-  const text = sanitizeText(typeof payload.text === "string" ? payload.text : "", 15_000);
+  const text = typeof payload.text === "string" ? payload.text : "";
+  if (text.length > MAX_TEXT) return jsonError(TOO_LONG, 413);
   if (!text.trim()) {
     return jsonError("Provide text to process.", 400);
   }
@@ -80,7 +86,7 @@ export async function POST(request: Request) {
       body: JSON.stringify({
         model,
         temperature: 0.3,
-        max_tokens: 2000,
+        max_tokens: 8000,
         messages: [
           {
             role: "system",
@@ -102,9 +108,10 @@ export async function POST(request: Request) {
     }
 
     const raw = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
     };
 
+    if (raw.choices?.[0]?.finish_reason === "length") return jsonError(TOO_LONG, 413);
     const content = raw.choices?.[0]?.message?.content;
     if (!content || !content.trim()) {
       return jsonError("DeepSeek returned an empty response.", 502);

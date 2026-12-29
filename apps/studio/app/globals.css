@@ -1367,6 +1367,8 @@ html[data-theme="light"] .studio-projects-panel {
   font-family: inherit;
 }
 .studio-editor-codemirror .cm-content {
+  /* <= and != must look like what was typed. */
+  font-variant-ligatures: none;
   padding: 8px 0 40vh;
 }
 .studio-editor-codemirror .cm-gutter-lint {

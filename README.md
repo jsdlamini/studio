@@ -56,6 +56,12 @@ pnpm build       # production Next.js build
 > Do not deploy if this fails. To go back to the older version, restore this
 > file first.
 
+> **Editor fixes (pull request 7): rebuild and restart both `studio` and
+> `sandbox`.** They share one image, and the exports, saved files and terminal
+> fail if only one is updated. Afterwards, in a LaTeX project, try Export to
+> Word and add one citation from a DOI. The server must be able to reach
+> `api.crossref.org` and `data.crosscite.org`.
+
 Single-image build:
 
 ```bash

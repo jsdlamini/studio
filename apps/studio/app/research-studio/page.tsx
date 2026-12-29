@@ -17,6 +17,8 @@ import { latexProblems, runProblems, type Problem } from "@/lib/problems";
 import { applyDraft, readDraft, writeDraft } from "@/lib/editor-draft";
 import { mergeText } from "@/lib/text-merge";
 import { describeImport } from "@/lib/zip-project";
+import { mergeProgramFiles, toSandboxFiles, type ChangedFile } from "@/lib/sandbox-files";
+import { addToLibrary, libraryPath } from "@/lib/bib";
 import { readsInput, runCommandFor } from "@/lib/run-command";
 import { buildLatexTable, ensurePackages, inLatexMath, type LatexSymbol } from "@/lib/latex-commands";
 import { TouchKeys } from "@/components/touch-keys";
@@ -1433,6 +1435,7 @@ export default function ResearchStudioPage() {
   // The last things the terminal printed, and what the current run printed.
   const termTailRef = useRef("");
   const termInputRef = useRef("");
+  const sentFilesRef = useRef<ReadonlyMap<string, string>>(new Map());
   const termSendingRef = useRef(false);
   const runOutputRef = useRef<{ language: "python" | "cpp"; text: string } | null>(null);
   const runCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1735,7 +1738,7 @@ export default function ResearchStudioPage() {
 
   // ── Collaboration presence ─────
   const [collabCursors, setCollabCursors] = useState<
-    { userId: string; name: string; color: string; cursorPos: number }[]
+    { userId: string; name: string; color: string; cursorPos: number; filePath: string }[]
   >([]);
 
   // ── Command palette / outline / journal target ─────
@@ -2034,12 +2037,12 @@ export default function ResearchStudioPage() {
         const res = await fetch("/api/collab-presence", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId: activeProjectId, name, color, cursorPos: pos }),
+          body: JSON.stringify({ projectId: activeProjectId, name, color, cursorPos: pos, filePath: activePathRef.current }),
         });
         if (!res.ok) return;
         const getRes = await fetch(`/api/collab-presence?projectId=${encodeURIComponent(activeProjectId)}`);
         if (getRes.ok) {
-          const data = (await getRes.json()) as { cursors?: { userId: string; name: string; color: string; cursorPos: number }[] };
+          const data = (await getRes.json()) as { cursors?: { userId: string; name: string; color: string; cursorPos: number; filePath: string }[] };
           setCollabCursors(data.cursors || []);
         }
       } catch {
@@ -2058,10 +2061,12 @@ export default function ResearchStudioPage() {
   // Collaborative document sync (polling-based optimistic concurrency).
   // For each file: the last version both sides agreed on, so edits made by two
   // people at the same time are combined instead of one replacing the other.
+  const activePathRef = useRef("");
   const syncedDocsRef = useRef<Record<string, { revision: number; text: string }>>({});
   const collabPostTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [collabKick, setCollabKick] = useState(0);
   const activePath = activeEntry?.path ?? "";
+  activePathRef.current = activePath;
 
   const applyRemoteDoc = useEffectEvent((path: string, remote: { content: string; revision: number; updatedAt?: string }) => {
     const key = `${activeProjectId}:${path}`;
@@ -3324,6 +3329,18 @@ export default function ResearchStudioPage() {
     }
   }
 
+  // The answer takes a while. Work on the text as it is now, so nothing typed
+  // or opened in the meantime is lost.
+  const placeAiText = useEffectEvent((documentKey: string, original: string, start: number, text: string) => {
+    const view = editorViewRef.current;
+    const now = view?.state.doc.toString() ?? "";
+    const from = now.startsWith(original, start) ? start : now.indexOf(original);
+    if (!view || documentKey !== `${activeProjectId}:${activePath}` || from === -1 || (from !== start && now.indexOf(original, from + 1) !== -1)) {
+      throw new Error("The text changed while the AI was working, so nothing was replaced. Try again.");
+    }
+    view.dispatch({ changes: { from, to: from + original.length, insert: text } });
+  });
+
   async function runAiWriting(action: "summarize" | "rewrite" | "expand" | "improve" | "explain" | "fix" | "comment") {
     if (!activeEntry || aiWritingBusy) return;
     // During a graded challenge the assistant may explain, never write the code.
@@ -3344,11 +3361,16 @@ export default function ResearchStudioPage() {
       selected = activeSource;
     }
 
+    if (selected.length > 15_000) {
+      setCompileNotice("That is too much text to do in one go. Select a smaller part and try again.");
+      return;
+    }
     if (!selected.trim()) {
       setCompileNotice("Select some text first, then run the AI writing action.");
       return;
     }
 
+    const documentKey = `${activeProjectId}:${activeEntry.path}`;
     setAiWritingBusy(true);
     setCompileNotice(`AI ${action} in progress...`);
     try {
@@ -3370,13 +3392,11 @@ export default function ResearchStudioPage() {
           .split("\n")
           .map((line) => `${token} ${line}`.trimEnd())
           .join("\n");
-        const nextText = activeSource.slice(0, start) + commentLines + "\n" + activeSource.slice(start);
-        updateActiveFile(nextText);
+        placeAiText(documentKey, selected, start, `${commentLines}\n${selected}`);
         setCompileNotice("Explanation added above the code.");
       } else {
-        const nextText = activeSource.slice(0, start) + result + activeSource.slice(end);
-        updateActiveFile(nextText);
-        setCompileNotice(`AI ${action} applied.`);
+        placeAiText(documentKey, selected, start, result);
+        setCompileNotice(`AI ${action} applied. Press Ctrl+Z to undo it.`);
       }
       trackStudioEvent("ai-write", action);
     } catch (error) {
@@ -3402,18 +3422,19 @@ export default function ResearchStudioPage() {
         throw new Error(payload.error || "Citation lookup failed.");
       }
 
-      // Insert into refs.bib (create if missing)
-      const bibPath = "refs.bib";
-      const bibEntry = projectEntries.find((e) => e.path === bibPath);
-      const bibContent = (bibEntry?.content || "").trim();
-      const nextBib = bibContent ? `${bibContent}\n\n${payload.bibtex.trim()}\n` : `${payload.bibtex.trim()}\n`;
-
-      const nextEntries = bibEntry
-        ? projectEntries.map((e) => (e.path === bibPath ? { ...e, content: nextBib } : e))
-        : [...projectEntries, { path: bibPath, kind: "file" as const, content: nextBib }];
-
-      setProjectEntries(nextEntries);
-      setCompileNotice(`Citation added to ${bibPath}.`);
+      const bibPath = libraryPath(projectEntries);
+      const library = projectEntries.find((e) => e.path === bibPath)?.content ?? "";
+      const result = addToLibrary(library, payload.bibtex);
+      if (!result) throw new Error("The reference came back in a form that can't be read.");
+      if (result.added) {
+        const bibtex = payload.bibtex;
+        setProjectEntries((current) =>
+          current.some((e) => e.path === bibPath)
+            ? current.map((e) => (e.path === bibPath ? { ...e, content: addToLibrary(e.content, bibtex)?.bib ?? e.content } : e))
+            : [...current, { path: bibPath, kind: "file" as const, content: result.bib }]
+        );
+      }
+      setCompileNotice(`${result.added ? `Added to ${bibPath}` : `Already in ${bibPath}`}. Cite it with \\cite{${result.key}}.`);
       trackStudioEvent("citation-import", doi);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Citation lookup failed.";
@@ -3563,7 +3584,7 @@ export default function ResearchStudioPage() {
       const res = await fetch("/api/run-figure", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code: activeSource, mainPath: activeEntry?.path, files: toSandboxFiles(projectEntries) }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -4355,13 +4376,67 @@ export default function ResearchStudioPage() {
   function noteTerminalOutput(fresh: string) {
     termTailRef.current = (termTailRef.current + fresh).slice(-200);
     const run = runOutputRef.current;
-    if (!run) return;
-    run.text = (run.text + fresh).slice(-60_000);
+    if (run) run.text = (run.text + fresh).slice(-60_000);
     if (runCheckTimerRef.current) clearTimeout(runCheckTimerRef.current);
     runCheckTimerRef.current = setTimeout(() => {
-      if (runOutputRef.current === run) setProblems(runProblems(run.text, run.language));
+      if (run && runOutputRef.current === run) setProblems(runProblems(run.text, run.language));
+      if (atPrompt()) void collectSavedFiles();
     }, 250);
   }
+
+  // eslint-disable-next-line no-control-regex
+  const terminalTail = () => termTailRef.current.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "");
+  /** True when the last command has finished and the terminal waits for the next. */
+  const atPrompt = () => /(?:^|[\r\n])\$ $/.test(terminalTail());
+
+  // What the programs in the terminal were given, to tell their changes to a
+  // file from the person's own.
+  function rememberSentFiles() {
+    sentFilesRef.current = new Map(projectEntries.filter((e) => e.kind === "file").map((e) => [e.path, e.content]));
+    return toSandboxFiles(projectEntries);
+  }
+
+  // A program finished: bring the files it saved into the project.
+  const collectSavedFiles = useEffectEvent(async () => {
+    const sessionId = termSessionRef.current;
+    const projectId = activeProjectId;
+    if (!sessionId || currentAccessLevel === "read") return;
+    try {
+      const res = await fetch("/api/terminal/changes", {
+        method: "POST",
+        headers: await terminalHeaders(),
+        body: JSON.stringify({ sessionId }),
+      });
+      const data = (await res.json()) as { files?: ChangedFile[]; tooBig?: string[] };
+      if (termSessionRef.current !== sessionId || (!data.files?.length && !data.tooBig?.length)) return;
+      placeSavedFiles(projectId, data.files ?? [], data.tooBig ?? []);
+    } catch { /* the files stay in the terminal */ }
+  });
+
+  const placeSavedFiles = useEffectEvent((projectId: string, files: ChangedFile[], tooBig: string[]) => {
+    if (projectId !== activeProjectId) return;
+    const sent = sentFilesRef.current;
+    const result = mergeProgramFiles(projectEntries, sent, files);
+    const { saved, kept } = result;
+    const left = [...result.unreadable, ...tooBig];
+    if (saved.length) {
+      setProjectEntries((current) => mergeProgramFiles(current, sent, files).entries);
+      const added = result.entries.filter((e) => saved.includes(e.path));
+      sentFilesRef.current = new Map([...sent, ...added.map((e) => [e.path, e.content] as const)]);
+      if (userId && added.some((e) => isBinaryAssetPath(e.path))) {
+        // The store is replaced as a whole, so send every picture.
+        const pictures = result.entries.filter((e) => e.kind === "file" && isBinaryAssetPath(e.path) && e.content);
+        void uploadProjectAssets(projectId, pictures).catch(() => { /* a compile sends them again */ });
+      }
+    }
+    const names = (list: string[]) => list.slice(0, 3).join(", ") + (list.length > 3 ? ` and ${list.length - 3} more` : "");
+    setCompileNotice([
+      saved.length ? `Your program saved ${names(saved)}.` : "",
+      kept.length ? `You changed ${names(kept)} while it ran, so your version was kept.` : "",
+      left.length ? `${names(left)} can't be shown here, but it is still in the terminal.` : "",
+    ].filter(Boolean).join(" "));
+    if (saved.length) showToast(`Your program saved ${names(saved)}`, "success");
+  });
 
   async function pollTerminal(sessionId: string) {
     if (termSessionRef.current !== sessionId) return;
@@ -4369,7 +4444,7 @@ export default function ResearchStudioPage() {
       const res = await fetch("/api/terminal/poll", {
         method: "POST",
         headers: await terminalHeaders(),
-        body: JSON.stringify({ sessionId }),
+        body: JSON.stringify({ sessionId, since: termSeenRef.current }),
       });
       if (res.status === 401) {
         // The sign-in session expired mid-run. Stop polling and say it once
@@ -4381,22 +4456,19 @@ export default function ResearchStudioPage() {
         writeToTerm("\r\nSession expired — reload the page to sign in again.\r\n");
         return;
       }
-      const data = (await res.json().catch(() => null)) as { running?: boolean; exitCode?: number; stdout?: string; stderr?: string; error?: string } | null;
+      const data = (await res.json().catch(() => null)) as { running?: boolean; exitCode?: number; output?: string; next?: number; skipped?: number; error?: string } | null;
       if (!data || data.error) {
         if (data?.error && !String(data.error).includes("not found")) {
           writeToTerm(`\r\n${data.error}\r\n`);
         }
       } else {
-        const chunk = `${data.stdout || ""}${data.stderr || ""}`;
-        if (chunk.length > termSeenRef.current) {
-          const fresh = chunk.slice(termSeenRef.current);
-          // If xterm isn't initialised yet, don't advance the offset so the
-          // next poll re-sends the backlog once it is.
-          if (xtermRef.current) {
-            xtermRef.current.term.write(fresh);
-            termSeenRef.current = chunk.length;
-            noteTerminalOutput(fresh);
-          }
+        // If xterm isn't ready yet, keep the position so the next poll asks for
+        // the same output again.
+        if (data.output && xtermRef.current && termSessionRef.current === sessionId) {
+          if (data.skipped) writeToTerm("\r\n[Some lines were printed too fast to show]\r\n");
+          xtermRef.current.term.write(data.output);
+          termSeenRef.current = data.next ?? 0;
+          noteTerminalOutput(data.output);
         }
         if (!data.running) {
           termSessionRef.current = null;
@@ -4425,7 +4497,7 @@ export default function ResearchStudioPage() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            files: projectEntries.filter((e) => e.kind === "file").map((e) => ({ path: e.path, content: e.content })),
+            files: rememberSentFiles(),
             folders: projectEntries.filter((e) => e.kind === "folder").map((e) => e.path),
           }),
         });
@@ -4593,7 +4665,7 @@ export default function ResearchStudioPage() {
       const res = await fetch("/api/export-document", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rootFile: rootPath, files: editableFiles.map((e) => ({ path: e.path, content: e.content })), format }),
+        body: JSON.stringify({ rootFile: rootPath, files: toSandboxFiles(projectEntries), format }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -4602,7 +4674,8 @@ export default function ResearchStudioPage() {
       const blob = await res.blob();
       const name = format === "docx" ? `${projectName || "document"}.docx` : `${projectName || "document"}.md`;
       downloadBlob(blob, name);
-      setCompileNotice(`Exported to ${name}.`);
+      const notes = decodeURIComponent(res.headers.get("X-Export-Notes") ?? "");
+      setCompileNotice(`Exported to ${name}.${notes ? ` ${notes}` : ""}`);
       trackStudioEvent("export", format);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Export failed.";
@@ -5123,7 +5196,7 @@ export default function ResearchStudioPage() {
 
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-1 rounded-lg p-1" style={{ background: "var(--surface-soft, #f1f5f9)" }}>
-              {([["fresh", "Start fresh"], ["zip", "Import a ZIP"]] as const).map(([value, label]) => (
+              {([["fresh", "Start fresh"], ["zip", "Import a project"]] as const).map(([value, label]) => (
                 <button
                   key={value}
                   type="button"
@@ -5149,7 +5222,7 @@ export default function ResearchStudioPage() {
                 <input type="file" accept=".zip,application/zip" className="sr-only" onChange={(e) => { chooseZip(e.target.files?.[0]); e.currentTarget.value = ""; }} />
                 <span className="block font-semibold">{newProjectZip ? newProjectZip.name : "Choose a ZIP file, or drop it here"}</span>
                 <span className="mt-1 block text-xs text-muted-foreground">
-                  {newProjectZip ? "Click to choose a different file" : "From Overleaf: open your project, then download its source as a ZIP."}
+                  {newProjectZip ? "Click to choose a different file" : "Moving from another editor? Download your project there as a ZIP, then add it here."}
                 </span>
               </label>
             ) : null}
@@ -5499,7 +5572,7 @@ export default function ResearchStudioPage() {
         headers: await terminalHeaders(),
         body: JSON.stringify({
           sessionId,
-          files: projectEntries.filter((e) => e.kind === "file").map((e) => ({ path: e.path, content: e.content })),
+          files: rememberSentFiles(),
           folders: projectEntries.filter((e) => e.kind === "folder").map((e) => e.path),
         }),
       }).catch(() => {});
@@ -5511,9 +5584,7 @@ export default function ResearchStudioPage() {
       }).catch(() => {});
       // A program from the last run may still be waiting for input. Stop it, or
       // it would read this command as its input.
-      // eslint-disable-next-line no-control-regex
-      const tail = termTailRef.current.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "");
-      if (sessionExisted && tail && !/[$#] $/.test(tail)) {
+      if (sessionExisted && terminalTail() && !atPrompt()) {
         await send("\u0003");
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
@@ -8540,7 +8611,7 @@ export default function ResearchStudioPage() {
                 { label: <>Export to Markdown</>, action: () => { setOpenMenu(""); void exportDocument("md"); } },
               ] as any[] : []),
               "-",
-              { label: <>Import from Overleaf or ZIP</>, action: () => { setOpenMenu(""); createNewProject("zip"); } },
+              { label: <>Import a project</>, action: () => { setOpenMenu(""); createNewProject("zip"); } },
               "-",
               { label: <>Push to GitHub <kbd className="studio-menu-kbd">Ctrl+S</kbd></>, action: () => { setOpenMenu(""); void handlePushButton(); } },
               { label: <>Open from GitHub</>, action: () => { setOpenMenu(""); void openFromGithub(); } },
@@ -9159,7 +9230,7 @@ export default function ResearchStudioPage() {
               />
               {collabCursors.length > 0 ? (
                 <div className="studio-collab-cursors">
-                  {collabCursors.map((c) => {
+                  {collabCursors.filter((c) => c.filePath === activePath).map((c) => {
                     const clampedPos = Math.min(Math.max(0, c.cursorPos), editorViewRef.current?.state.doc.length ?? 0);
                     const coords = editorViewRef.current?.coordsAtPos(clampedPos);
                     const rect = editorViewRef.current?.dom.getBoundingClientRect();

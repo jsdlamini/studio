@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { getAuth } from "@clerk/nextjs/server";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 import { proxyTerminal } from "@/lib/terminal-proxy";
+import type { SandboxFile } from "@/lib/sandbox-files";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,7 +20,7 @@ export async function POST(request: NextRequest) {
   if (!checkRateLimit(`terminal:${userId}`)) return jsonError("Too many commands. Wait a minute and try again.", 429);
 
   const body = (await request.json().catch(() => null)) as {
-    files?: Array<{ path: string; content: string }>;
+    files?: SandboxFile[];
     folders?: string[];
   } | null;
   if (!body) return jsonError("Invalid payload.", 400);
