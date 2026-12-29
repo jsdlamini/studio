@@ -18,7 +18,11 @@ import { applyDraft, readDraft, writeDraft } from "@/lib/editor-draft";
 import { mergeText } from "@/lib/text-merge";
 import { describeImport } from "@/lib/zip-project";
 import { mergeProgramFiles, toSandboxFiles, type ChangedFile } from "@/lib/sandbox-files";
-import { addToLibrary, libraryPath } from "@/lib/bib";
+import { addToLibrary, confirmReference, libraryPath, markForReview, papersToReview, removeReference } from "@/lib/bib";
+import { citeCommand, citeEdit, citeSpot, hasReferenceList, removeCitation, withReferenceList, type CiteSpot } from "@/lib/cite-context";
+import type { Paper } from "@/lib/scholar";
+import { ReferencePanel } from "@/components/reference-panel";
+import { citeStars, refreshStars } from "@/components/cite-stars";
 import { readsInput, runCommandFor } from "@/lib/run-command";
 import { buildLatexTable, ensurePackages, inLatexMath, type LatexSymbol } from "@/lib/latex-commands";
 import { TouchKeys } from "@/components/touch-keys";
@@ -1435,6 +1439,12 @@ export default function ResearchStudioPage() {
   // The last things the terminal printed, and what the current run printed.
   const termTailRef = useRef("");
   const termInputRef = useRef("");
+  const [suggestReferences, setSuggestReferences] = useState(() => typeof window === "undefined" || localStorage.getItem("studio-suggest-references") !== "off");
+  const [suggested, setSuggested] = useState<{ documentKey: string; spot: CiteSpot; papers: Paper[] } | null>(null);
+  const [referenceView, setReferenceView] = useState<"suggest" | "review" | null>(null);
+  const [citingDoi, setCitingDoi] = useState("");
+  const lastPaperSearchRef = useRef("");
+  const paperSearchRef = useRef(0);
   const sentFilesRef = useRef<ReadonlyMap<string, string>>(new Map());
   const termSendingRef = useRef(false);
   const runOutputRef = useRef<{ language: "python" | "cpp"; text: string } | null>(null);
@@ -3406,6 +3416,126 @@ export default function ResearchStudioPage() {
     } finally {
       setAiWritingBusy(false);
     }
+  }
+
+  // ── References while writing ─────
+  const isPaper = !isCodeMode && /\.tex$/i.test(activePath);
+  const toReview = useMemo(
+    () => projectEntries.filter((e) => e.kind === "file" && /\.bib$/i.test(e.path)).flatMap((e) => papersToReview(e.content)),
+    [projectEntries]
+  );
+  const reviewKeys = toReview.map((p) => p.key).join(",");
+  const reviewKeysRef = useRef(new Set<string>());
+  const starExtension = useMemo(() => [citeStars(() => reviewKeysRef.current, () => setReferenceView("review"))], []);
+  useEffect(() => {
+    reviewKeysRef.current = new Set(reviewKeys ? reviewKeys.split(",") : []);
+    editorViewRef.current?.dispatch({ effects: refreshStars.of(null) });
+  }, [reviewKeys, activePath, activeProjectId]);
+
+  const findPapers = useEffectEvent(async (asked: boolean) => {
+    const view = editorViewRef.current;
+    if (!view || !isPaper) return;
+    const documentKey = `${activeProjectId}:${activePath}`;
+    const spot = citeSpot(view.state.doc.toString(), view.state.selection.main.head);
+    if (!spot || spot.words.length < 2) {
+      if (asked) setCompileNotice("Put the cursor in a sentence that has no citation yet, then try again.");
+      return;
+    }
+    const query = spot.words.join(" ");
+    if (!asked && query === lastPaperSearchRef.current) return;
+    lastPaperSearchRef.current = query;
+    const search = ++paperSearchRef.current;
+    if (asked) setCompileNotice("Looking for papers...");
+    try {
+      const res = await fetch(`/api/reference-suggestions?q=${encodeURIComponent(query)}`);
+      const data = (await res.json()) as { papers?: Paper[]; error?: string };
+      if (search !== paperSearchRef.current) return;
+      if (!res.ok || !data.papers) throw new Error(data.error || "The search failed.");
+      if (data.papers.length) {
+        setSuggested({ documentKey, spot, papers: data.papers });
+        if (asked) setReferenceView("suggest");
+      }
+      if (asked) setCompileNotice(data.papers.length ? "Ready." : "No published paper matched this sentence closely enough.");
+    } catch (error) {
+      // While typing, a failed search is not worth an interruption.
+      if (asked) setCompileNotice(error instanceof Error ? error.message : "The search failed.");
+    }
+  });
+
+  // Search after a pause in the typing. Opening a file is not typing.
+  const typedInRef = useRef({ documentKey: "", text: "" });
+  useEffect(() => {
+    const documentKey = `${activeProjectId}:${activePath}`;
+    const before = typedInRef.current;
+    typedInRef.current = { documentKey, text: activeSource };
+    if (!suggestReferences || !isPaper || before.documentKey !== documentKey || before.text === activeSource) return;
+    const timer = setTimeout(() => void findPapers(false), 1200);
+    return () => clearTimeout(timer);
+  }, [activeSource, activePath, activeProjectId, suggestReferences, isPaper]);
+
+  async function citePaper(paper: Paper) {
+    if (!suggested || citingDoi) return;
+    const { documentKey, spot } = suggested;
+    setCitingDoi(paper.doi);
+    try {
+      const res = await fetch(`/api/citation-lookup?doi=${encodeURIComponent(paper.doi)}&suggested=${encodeURIComponent(paper.title)}`);
+      const data = (await res.json()) as { bibtex?: string; error?: string };
+      if (!res.ok || !data.bibtex) throw new Error(data.error || "This paper could not be checked, so it was not added.");
+      placeReference(documentKey, spot, markForReview(data.bibtex));
+      trackStudioEvent("citation-suggested", paper.doi);
+    } catch (error) {
+      setCompileNotice(error instanceof Error ? error.message : "This paper could not be added.");
+      showToast(error instanceof Error ? error.message : "This paper could not be added.", "error");
+    } finally {
+      setCitingDoi("");
+    }
+  }
+
+  // Files the record, cites it, and makes sure the paper prints its references.
+  const placeReference = useEffectEvent((documentKey: string, spot: CiteSpot, record: string) => {
+    if (documentKey.split(":")[0] !== activeProjectId) return;
+    const bibPath = libraryPath(projectEntries);
+    const filed = addToLibrary(projectEntries.find((e) => e.path === bibPath)?.content ?? "", record);
+    if (!filed) throw new Error("The reference came back in a form that can't be read.");
+    const papers = projectEntries.filter((e) => e.kind === "file" && /\.tex$/i.test(e.path));
+    const view = editorViewRef.current;
+    let cited = false;
+    if (view && documentKey === `${activeProjectId}:${activePath}`) {
+      const doc = view.state.doc.toString();
+      const edit = citeEdit(doc, spot, filed.key, citeCommand(papers.map((e) => e.content).join("\n")));
+      if (edit) {
+        const done = edit.from + edit.insert.length;
+        const closes = spot.kind === "cite" && doc[edit.to] === "}" ? 1 : 0;
+        view.dispatch({ changes: edit, ...(spot.kind === "cite" ? { selection: { anchor: done + closes } } : {}) });
+        view.focus();
+        cited = true;
+      }
+    }
+    const listed = papers.some((e) => hasReferenceList(e.content));
+    const root = papers.find((e) => e.path === "main.tex" && withReferenceList(e.content, bibPath)) ?? papers.find((e) => withReferenceList(e.content, bibPath));
+    setProjectEntries((current) => {
+      const next = current.map((e) => {
+        if (e.path === bibPath) return { ...e, content: addToLibrary(e.content, record)?.bib ?? e.content };
+        const list = !listed && e.path === root?.path ? withReferenceList(e.content, bibPath) : null;
+        return list ? { ...e, content: e.content.slice(0, list.from) + list.insert + e.content.slice(list.from) } : e;
+      });
+      return next.some((e) => e.path === bibPath) ? next : [...next, { path: bibPath, kind: "file" as const, content: filed.bib }];
+    });
+    setSuggested(null);
+    setReferenceView(null);
+    setCompileNotice(cited ? `Cited, and added to ${bibPath}. The star stays until you have reviewed the paper.` : `Added to ${bibPath}. Cite it with \\cite{${filed.key}}.`);
+  });
+
+  function reviewReference(key: string, keep: boolean) {
+    setProjectEntries((current) =>
+      current.map((e) => {
+        if (e.kind !== "file") return e;
+        if (/\.bib$/i.test(e.path)) return { ...e, content: (keep ? confirmReference : removeReference)(e.content, key) };
+        return !keep && /\.tex$/i.test(e.path) ? { ...e, content: removeCitation(e.content, key) } : e;
+      })
+    );
+    setCompileNotice(keep ? `${key} is confirmed.` : `${key} was taken out of the text and the library.`);
+    if (toReview.length <= 1) setReferenceView(null);
   }
 
   async function importCitationFromDoi() {
@@ -8646,6 +8776,7 @@ export default function ResearchStudioPage() {
               { label: "Symbols", action: () => { setOpenMenu(""); setLatexTool("symbols"); } },
               { label: "Table from cells or Excel", action: () => { setOpenMenu(""); setLatexTool("table"); } },
               { label: "Citation", action: () => { setOpenMenu(""); insertEditorSnippet({ before: "\\cite{", after: "}" }); } },
+              { label: "Find papers for this sentence", action: () => { setOpenMenu(""); void findPapers(true); } },
               { label: "Citation from DOI", action: () => { setOpenMenu(""); void importCitationFromDoi(); } },
               { label: "CSV to LaTeX table", action: () => { setOpenMenu(""); void generateLatexTableFromCsv(); } },
               { label: "Reference", action: () => { setOpenMenu(""); insertEditorSnippet({ before: "\\ref{", after: "}", placeholder: "key" }); } },
@@ -8695,6 +8826,12 @@ export default function ResearchStudioPage() {
               "-",
               { label: "Version History", action: () => { setOpenMenu(""); setHistoryOpen(true); } },
               ...(!isCodeMode ? [{ label: spellcheckEnabled ? "Disable Spell Check" : "Enable Spell Check", action: () => { setOpenMenu(""); setSpellcheckEnabled((v) => !v); } }] as any[] : []),
+              ...(!isCodeMode ? [{ label: suggestReferences ? "Stop Suggesting References" : "Suggest References", action: () => {
+                setOpenMenu("");
+                localStorage.setItem("studio-suggest-references", suggestReferences ? "off" : "on");
+                setSuggestReferences(!suggestReferences);
+                setSuggested(null);
+              } }] as any[] : []),
               { label: "Keyboard Shortcuts", action: () => { setOpenMenu(""); setShowShortcuts(!showShortcuts); } },
               "-",
               ...(isPhone ? [
@@ -9226,6 +9363,7 @@ export default function ResearchStudioPage() {
                 onFontSizeChange={setEditorFontSize}
                 completionContext={completionContext}
                 spellcheckEnabled={spellcheckEnabled}
+                extensions={starExtension}
                 className="studio-editor-codemirror"
               />
               {collabCursors.length > 0 ? (
@@ -9258,6 +9396,19 @@ export default function ResearchStudioPage() {
 
           {!problemsHidden && !(isPhone && (isCodeMode || typing)) ? (
             <ProblemsPanel problems={problems} currentPath={activePath} onOpen={openProblem} onClose={() => setProblemsHidden(true)} />
+          ) : null}
+
+          {isPaper && currentAccessLevel !== "read" ? (
+            <ReferencePanel
+              papers={suggested?.documentKey === `${activeProjectId}:${activePath}` ? suggested.papers : []}
+              toReview={toReview}
+              view={referenceView}
+              citing={citingDoi}
+              onView={setReferenceView}
+              onCite={(paper) => void citePaper(paper)}
+              onDismiss={() => { setSuggested(null); setReferenceView(null); }}
+              onReviewed={reviewReference}
+            />
           ) : null}
 
           {/* Status bar */}

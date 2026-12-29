@@ -149,3 +149,22 @@
   font-size: 15px;
   font-weight: 600;
 }
+
+/* References: one line until it is opened. */
+.refs { flex-shrink: 0; max-height: 46%; overflow-y: auto; border-top: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-primary); font-size: 13px; line-height: 1.45; }
+.refsBar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px; min-height: 34px; padding: 2px 8px; background: inherit; }
+.refsTab { border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; font-weight: 600; padding: 5px 8px; cursor: pointer; }
+.refsTab:hover, .refsTab[aria-expanded="true"] { background: var(--accent-dim); }
+.star { color: var(--warning-color); }
+.refList { list-style: none; margin: 0; padding: 0 8px 4px; }
+.ref { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px; border-top: 1px solid var(--border-color); }
+.ref > div { min-width: 0; }
+.refTitle { display: block; color: inherit; font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+a.refTitle:hover { text-decoration: underline; }
+.refMeta { display: block; color: var(--text-secondary); font-size: 12px; }
+.refActs { display: flex; flex-shrink: 0; align-items: center; gap: 4px; }
+.refAct { flex-shrink: 0; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); color: inherit; font: inherit; font-weight: 600; text-decoration: none; padding: 5px 12px; cursor: pointer; }
+.refAct:hover:not(:disabled) { background: var(--accent-dim); }
+.refAct:disabled { opacity: 0.6; cursor: default; }
+.refNote { margin: 0; padding: 2px 16px 10px; color: var(--text-secondary); font-size: 12px; }
+@media (max-width: 640px) { .ref { flex-wrap: wrap; gap: 8px; } }
