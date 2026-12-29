@@ -21,7 +21,7 @@ export async function GET(request: Request) {
 
   await ensureMigrated();
   const result = await db.query(
-    `SELECT user_id, name, color, cursor_pos, updated_at
+    `SELECT user_id, name, color, cursor_pos, file_path, updated_at
      FROM wiserfiles_collab_presence
      WHERE project_id = $1
        AND updated_at > NOW() - INTERVAL '15 seconds'
@@ -35,6 +35,7 @@ export async function GET(request: Request) {
     name: r.name || "Collaborator",
     color: r.color,
     cursorPos: r.cursor_pos,
+    filePath: r.file_path,
     updatedAt: r.updated_at,
   }));
 
@@ -51,6 +52,7 @@ export async function POST(request: Request) {
     name?: string;
     color?: string;
     cursorPos?: number;
+    filePath?: string;
   } | null;
 
   const projectId = body?.projectId;
@@ -60,14 +62,15 @@ export async function POST(request: Request) {
   await ensureMigrated();
   const cursorPos = typeof body?.cursorPos === "number" && body.cursorPos >= 0 ? body.cursorPos : 0;
   const name = (body?.name || "Collaborator").slice(0, 60);
+  const filePath = typeof body?.filePath === "string" ? body.filePath.slice(0, 500) : "";
   const color = (body?.color || "#4ade80").slice(0, 20);
 
   await db.query(
-    `INSERT INTO wiserfiles_collab_presence (user_id, project_id, name, color, cursor_pos, updated_at)
-     VALUES ($1, $2, $3, $4, $5, NOW())
+    `INSERT INTO wiserfiles_collab_presence (user_id, project_id, name, color, cursor_pos, file_path, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, NOW())
      ON CONFLICT (user_id, project_id)
-     DO UPDATE SET name = EXCLUDED.name, color = EXCLUDED.color, cursor_pos = EXCLUDED.cursor_pos, updated_at = NOW()`,
-    [userId, projectId, name, color, cursorPos]
+     DO UPDATE SET name = EXCLUDED.name, color = EXCLUDED.color, cursor_pos = EXCLUDED.cursor_pos, file_path = EXCLUDED.file_path, updated_at = NOW()`,
+    [userId, projectId, name, color, cursorPos, filePath]
   );
 
   return Response.json({ ok: true });

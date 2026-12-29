@@ -19,8 +19,8 @@ export async function POST(request: NextRequest) {
   if (!userId) return jsonError("Sign in required.", 401);
   if (!checkRateLimit(`terminal-poll:${userId}`)) return jsonError("Too many requests.", 429);
 
-  const body = (await request.json().catch(() => null)) as { sessionId?: string } | null;
+  const body = (await request.json().catch(() => null)) as { sessionId?: string; since?: number } | null;
   if (!body?.sessionId) return jsonError("sessionId is required.", 400);
 
-  return Response.json(await proxyTerminal("/term/poll", { sessionId: body.sessionId }));
+  return Response.json(await proxyTerminal("/term/poll", { sessionId: body.sessionId, since: body.since }));
 }

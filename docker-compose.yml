@@ -71,6 +71,8 @@ services:
       DEEPSEEK_API_URL: ${DEEPSEEK_API_URL:-https://api.deepseek.com/chat/completions}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       RESEND_FROM_EMAIL: ${RESEND_FROM_EMAIL:-Studio <invites@spanway.si>}
+      # Optional contact address for reference searches at Crossref.
+      CROSSREF_MAILTO: ${CROSSREF_MAILTO:-}
       # Sandbox runner for user code/terminal sessions.
       SANDBOX_URL: http://sandbox:3100
       SANDBOX_TOKEN: ${SANDBOX_TOKEN:?Set SANDBOX_TOKEN in .env (openssl rand -hex 32)}

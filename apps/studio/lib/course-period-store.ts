@@ -168,8 +168,8 @@ async function copyGroups(client: PoolClient, fromId: number, toId: number, keep
     );
     // The practicals and tests to mark, with their totals. No marks.
     await client.query(
-      `INSERT INTO wiserfiles_group_sessions (group_id, kind, title, max_marks, sort_order)
-       SELECT $2, kind, title, max_marks, sort_order FROM wiserfiles_group_sessions WHERE group_id = $1 ORDER BY id`,
+      `INSERT INTO wiserfiles_group_sessions (group_id, kind, title, max_marks, max_set, sort_order)
+       SELECT $2, kind, title, max_marks, max_set, sort_order FROM wiserfiles_group_sessions WHERE group_id = $1 ORDER BY id`,
       [g.id, id]
     );
     if (keepStaff) await client.query(`INSERT INTO wiserfiles_group_staff (group_id, user_id, role) SELECT $2, user_id, role FROM wiserfiles_group_staff WHERE group_id = $1`, [g.id, id]);

@@ -5,7 +5,8 @@
 //   POST /run     { command, files }              one allowlisted command
 //   POST /code    { language, files, mainPath }   run a program
 //   POST /test    { mode, files, testFile... }    unit-test grading
-//   POST /figure  { code }                        matplotlib -> PNG (base64)
+//   POST /figure  { code, files, mainPath }       matplotlib -> PNG (base64)
+//   POST /export  { files, rootFile, format }     LaTeX -> Word or Markdown (base64)
 //   POST /latex   { files, engine, rootFile }     LaTeX -> PDF (base64)
 //   POST /latex-install { pkg }                   add a TeX package
 //   POST /term... interactive terminal sessions
@@ -180,6 +181,9 @@ const TIMEOUT_MS = 30_000;
 const CODE_TIMEOUT_MS = 15_000;
 const TERM_IDLE_TIMEOUT_MS = 30 * 60_000;
 const MAX_OUTPUT = 64 * 1024;
+// A terminal keeps its newest output; one poll returns at most this much.
+const TERM_BUFFER = 256 * 1024;
+const TERM_MAX_READ = 64 * 1024;
 
 // Interactive terminal sessions: a live process with an open stdin, polled for
 // output and fed input over /term/stdin. Stored in-memory (single sandbox
@@ -195,6 +199,24 @@ function cleanupTermSession(id) {
   if (s.job) destroyJob(s.job).catch(() => {});
 }
 
+function appendTermOutput(session, text) {
+  session.output += text;
+  const extra = session.output.length - TERM_BUFFER;
+  if (extra > 0) {
+    session.output = session.output.slice(extra);
+    session.dropped += extra;
+  }
+}
+
+// Output after position `since`. A program that prints faster than the browser
+// reads loses its oldest lines, never its newest, so the prompt always shows.
+function readTermOutput(session, since) {
+  const total = session.dropped + session.output.length;
+  const from = Number.isInteger(since) && since >= 0 && since <= total ? since : 0;
+  const start = Math.max(from, session.dropped, total - TERM_MAX_READ);
+  return { output: session.output.slice(start - session.dropped), next: total, skipped: start - from };
+}
+
 // (Re)arm the idle watchdog. Every real activity (stdin, file sync) resets it;
 // if nothing arrives for TERM_IDLE_TIMEOUT_MS the session and its whole
 // descendant tree are killed. Polling does NOT reset it — the client polls
@@ -205,7 +227,7 @@ function armTermIdle(id) {
   if (s.idleTimer) clearTimeout(s.idleTimer);
   s.idleTimer = setTimeout(() => {
     if (s.running) {
-      s.stderr += "\n[Terminal closed after 30 minutes of inactivity]\n";
+      appendTermOutput(s, "\r\n[Terminal closed after 30 minutes of inactivity]\r\n");
       killTree(s.child.pid);
     }
   }, TERM_IDLE_TIMEOUT_MS);
@@ -260,13 +282,16 @@ function sanitizeRelPath(path) {
   return parts.length ? parts.join("/") : "main";
 }
 
+// Pictures and PDFs travel as base64 (encoding: "base64"), the rest as text.
+const fileBytes = (file) => Buffer.from(file.content, file.encoding === "base64" ? "base64" : "utf8");
+
 async function writeProjectFiles(files, tempDir, uid = null) {
   for (const file of files) {
     if (!file || typeof file.path !== "string" || typeof file.content !== "string") continue;
     const safe = sanitizeRelPath(file.path);
     const full = join(tempDir, safe);
     await mkdir(dirname(full), { recursive: true });
-    await writeFile(full, file.content, "utf8");
+    await writeFile(full, fileBytes(file));
   }
   await chownTree(tempDir, uid);
 }
@@ -280,7 +305,7 @@ const { files, folders } = JSON.parse(fs.readFileSync(0, "utf8"));
 for (const f of folders) try { fs.mkdirSync(f, { recursive: true }); } catch {}
 for (const f of files) try {
   fs.mkdirSync(path.dirname(f.path), { recursive: true });
-  fs.writeFileSync(f.path, f.content);
+  fs.writeFileSync(f.path, Buffer.from(f.content, f.encoding));
 } catch {}
 `;
 
@@ -289,7 +314,7 @@ async function syncIntoLiveJob(files, folders, job) {
     folders: folders.filter((f) => typeof f === "string").map(sanitizePath).filter(Boolean),
     files: files
       .filter((f) => f && typeof f.path === "string" && typeof f.content === "string")
-      .map((f) => ({ path: sanitizeRelPath(f.path), content: f.content })),
+      .map((f) => ({ path: sanitizeRelPath(f.path), content: f.content, encoding: f.encoding === "base64" ? "base64" : "utf8" })),
   };
   await execWithStdin(process.execPath, ["-e", SYNC_HELPER], {
     stdin: JSON.stringify(payload),
@@ -298,6 +323,72 @@ async function syncIntoLiveJob(files, folders, job) {
     env: sandboxedEnv(job.dir),
     timeout: 15_000,
   });
+}
+
+// ── Files a program saved ────────────────────────────────────────────────
+const CHANGED_MAX_FILE = 4 * 1024 * 1024;
+const CHANGED_MAX_TOTAL = 10 * 1024 * 1024;
+const CHANGED_MAX_FILES = 40;
+const hashOf = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const knownFiles = (files) =>
+  new Map(
+    files
+      .filter((f) => f && typeof f.path === "string" && typeof f.content === "string")
+      .map((f) => [sanitizeRelPath(f.path), hashOf(fileBytes(f))])
+  );
+
+// Runs with the session's own identity, so a planted link can only reach what
+// the student's program could already read. Links are not followed anyway.
+const CHANGES_HELPER = `
+const fs = require("fs"), path = require("path"), crypto = require("crypto");
+const { known, maxFile, maxTotal, maxFiles } = JSON.parse(fs.readFileSync(0, "utf8"));
+const files = [], tooBig = [];
+let total = 0, seen = 0;
+const walk = (dir, depth) => {
+  let list = [];
+  try { list = fs.readdirSync(dir || ".", { withFileTypes: true }); } catch {}
+  for (const e of list) {
+    if (++seen > 5000) return;
+    if (e.name.startsWith(".") || e.name === "__pycache__" || e.name === "node_modules") continue;
+    const rel = dir ? dir + "/" + e.name : e.name;
+    if (e.isDirectory()) { if (depth < 8) walk(rel, depth + 1); continue; }
+    if (!e.isFile() || /\\.(o|pyc|out|exe|class)$/i.test(e.name)) continue;
+    try {
+      const fd = fs.openSync(rel, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      try {
+        const info = fs.fstatSync(fd);
+        if (!info.isFile()) continue;
+        if (info.size > maxFile) { if (!known[rel]) tooBig.push(rel); continue; }
+        const bytes = fs.readFileSync(fd);
+        if (bytes.subarray(0, 4).toString("latin1") === "\\x7fELF") continue;
+        const hash = crypto.createHash("sha256").update(bytes).digest("hex");
+        if (known[rel] === hash) continue;
+        if (files.length >= maxFiles || total + bytes.length > maxTotal) { tooBig.push(rel); continue; }
+        total += bytes.length;
+        files.push({ path: rel, b64: bytes.toString("base64"), hash });
+      } finally { fs.closeSync(fd); }
+    } catch {}
+  }
+};
+walk("", 0);
+process.stdout.write(JSON.stringify({ files, tooBig: tooBig.slice(0, 20) }));
+`;
+
+/** Files made or changed since the last sync or the last call. */
+async function collectChanges(session) {
+  const { stdout } = await execWithStdin(process.execPath, ["-e", CHANGES_HELPER], {
+    stdin: JSON.stringify({ known: Object.fromEntries(session.known), maxFile: CHANGED_MAX_FILE, maxTotal: CHANGED_MAX_TOTAL, maxFiles: CHANGED_MAX_FILES }),
+    uid: session.job.uid,
+    cwd: session.job.dir,
+    env: sandboxedEnv(session.job.dir),
+    timeout: 15_000,
+    maxBuffer: 2 * CHANGED_MAX_TOTAL,
+  });
+  const found = JSON.parse(stdout);
+  for (const f of found.files) session.known.set(f.path, f.hash);
+  // Say it once for each file, not after every run.
+  for (const path of found.tooBig) session.known.set(path, "too big");
+  return { files: found.files.map(({ path, b64 }) => ({ path, b64 })), tooBig: found.tooBig };
 }
 
 async function isPlainPath(root, rel) {
@@ -419,25 +510,87 @@ async function readBody(req) {
 }
 
 // ── Figures ──────────────────────────────────────────────────────────────
+// Runs the student's file as it is, so its line numbers and file names are
+// right in any error, then saves the first figure it drew.
+const FIGURE_RUNNER = `import os, runpy, sys
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+main = sys.argv[1]
+sys.path[0] = os.path.dirname(os.path.abspath(main))
+runpy.run_path(main, init_globals={"plt": plt}, run_name="__main__")
+drawn = plt.get_fignums()
+if not drawn:
+    sys.exit("This program did not draw a figure. Use plt.plot(...) or another plt command, and don't call plt.close().")
+plt.figure(drawn[0]).savefig(sys.argv[2], dpi=150, bbox_inches="tight")
+`;
+
 async function handleFigure(req, res) {
   const body = await readBody(req);
   const code = typeof body?.code === "string" ? body.code : "";
+  const files = Array.isArray(body?.files) ? body.files : [];
   if (!code.trim()) return json(res, 400, { error: "Provide Python code." });
   await codeQueue(async () => {
     const job = await createJob("sandbox-fig-");
     try {
-      await writeProjectFiles([{ path: "script.py", content: code }], job.dir, job.uid);
-      await execWithStdin("python3", [join(job.dir, "script.py")], {
+      const main = sanitizeRelPath(body.mainPath || "main.py");
+      await writeProjectFiles([...files, { path: main, content: code }], job.dir, job.uid);
+      const png = ".studio-figure.png";
+      await execWithStdin("python3", ["-c", FIGURE_RUNNER, main, join(job.dir, png)], {
         uid: job.uid,
         cwd: job.dir,
         timeout: 30_000,
-        env: sandboxedEnv(job.dir, { MPLBACKEND: "Agg", MPLCONFIGDIR: job.dir }),
+        env: sandboxedEnv(job.dir, { MPLBACKEND: "Agg", MPLCONFIGDIR: join(job.dir, ".mpl") }),
       });
       killUid(job.uid);
-      const png = await readJobFile(job.dir, "figure_0.png");
-      json(res, 200, { png: png.toString("base64") });
+      json(res, 200, { png: (await readJobFile(job.dir, png)).toString("base64") });
     } catch (err) {
-      json(res, 200, { error: (err.stderr || err.message || "Figure generation failed.").slice(-4000) });
+      const error = err.killed ? "The program took too long to draw the figure (over 30 seconds)." : err.stderr || err.message || "Figure generation failed.";
+      json(res, 200, { error: error.slice(-4000) });
+    } finally {
+      await destroyJob(job);
+    }
+  });
+}
+
+// ── Export ───────────────────────────────────────────────────────────────
+const EXPORT_ARGS = {
+  docx: ["-t", "docx", "-o", ".studio-export.docx"],
+  md: ["-t", "markdown-citations-raw_html-native_divs-native_spans-raw_attribute-fenced_divs-bracketed_spans-link_attributes-header_attributes", "--wrap=none", "-o", ".studio-export.md"],
+};
+
+async function handleExport(req, res) {
+  const body = await readBody(req);
+  const target = Object.hasOwn(EXPORT_ARGS, String(body?.format)) ? EXPORT_ARGS[body.format] : null;
+  const root = sanitizePath(body?.rootFile || "");
+  if (!target || !root || !/\.tex$/i.test(root) || !Array.isArray(body.files)) {
+    return json(res, 400, { error: "format, rootFile and files are required." });
+  }
+  await latexQueue(async () => {
+    const job = await createJob("sandbox-export-");
+    try {
+      await writeProjectFiles(body.files, job.dir, job.uid);
+      const run = (extra) =>
+        execWithStdin("pandoc", ["-f", "latex", "-s", ...extra, ...target, "--", root], {
+          uid: job.uid, cwd: job.dir, timeout: 60_000, env: sandboxedEnv(job.dir), cpu: 60, maxBuffer: 256 * 1024,
+        });
+      let result;
+      let references = true;
+      try {
+        result = await run(["--citeproc"]);
+      } catch (err) {
+        if (err.killed || err.code === "ENOENT") throw err;
+        // A mistake in the .bib file must not stop the whole export.
+        references = false;
+        result = await run([]);
+      }
+      killUid(job.uid);
+      const file = await readJobFile(job.dir, target.at(-1));
+      const missing = [...result.stderr.matchAll(/Could not (?:fetch resource|determine image size for) '?"?([^\s'":]+)/g)].map((m) => m[1]);
+      json(res, 200, { file: file.toString("base64"), references, missing: [...new Set(missing)] });
+    } catch (err) {
+      const error = err.killed ? "The export took too long." : err.code === "ENOENT" ? "The export tool is not installed on the server." : (err.stderr || err.message || "Export failed.");
+      json(res, 200, { error: error.slice(-2000) });
     } finally {
       await destroyJob(job);
     }
@@ -617,6 +770,7 @@ async function handle(req, res) {
   }
 
   if (req.url === "/figure") return handleFigure(req, res);
+  if (req.url === "/export") return handleExport(req, res);
   if (req.url === "/latex") return handleLatex(req, res);
   if (req.url === "/latex-install") return handleLatexInstall(req, res);
 
@@ -717,22 +871,21 @@ async function handle(req, res) {
     const session = {
       child,
       job,
+      known: knownFiles(files),
       running: true,
       exitCode: null,
-      stdout: "",
-      stderr: "",
+      output: "",
+      // How much output has been let go to keep the buffer small.
+      dropped: 0,
       idleTimer: null,
       cleanupTimer: null,
     };
-    const cap = () => {
-      if (session.stdout.length > MAX_OUTPUT) session.stdout = session.stdout.slice(0, MAX_OUTPUT);
-      if (session.stderr.length > MAX_OUTPUT) session.stderr = session.stderr.slice(0, MAX_OUTPUT);
-    };
-    child.stdout.on("data", (d) => { session.stdout += d; cap(); });
-    child.stderr.on("data", (d) => { session.stderr += d; cap(); });
+    const add = (text) => appendTermOutput(session, text);
+    child.stdout.setEncoding("utf8").on("data", add);
+    child.stderr.setEncoding("utf8").on("data", add);
     child.stdin.on("error", () => {});
     child.on("error", (err) => {
-      session.stderr += `${err.message}\n`;
+      add(`${err.message}\n`);
       session.running = false;
       session.exitCode = 1;
     });
@@ -769,6 +922,7 @@ async function handle(req, res) {
     const files = Array.isArray(body.files) ? body.files : [];
     const folders = Array.isArray(body.folders) ? body.folders : [];
     await syncIntoLiveJob(files, folders, s.job);
+    for (const [path, hash] of knownFiles(files)) s.known.set(path, hash);
     armTermIdle(id);
     return json(res, 200, { ok: true });
   }
@@ -782,9 +936,16 @@ async function handle(req, res) {
     return json(res, 200, {
       running: s.running,
       exitCode: s.exitCode,
-      stdout: s.stdout,
-      stderr: s.stderr,
+      ...readTermOutput(s, body.since),
     });
+  }
+
+  if (req.url === "/term/changes") {
+    const body = await readBody(req);
+    if (body === null) return json(res, 400, { error: "invalid json" });
+    const s = termSessions.get(String(body.sessionId || ""));
+    if (!s) return json(res, 404, { error: "Session not found or expired." });
+    return json(res, 200, await collectChanges(s));
   }
 
   if (req.url === "/term/kill") {

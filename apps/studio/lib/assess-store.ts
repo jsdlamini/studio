@@ -1,4 +1,4 @@
-import { db, ensureMigrated } from "@/lib/db";
+import { db, ensureMigrated, inTransaction } from "@/lib/db";
 import { DEFAULT_SESSION_COUNT, DEFAULT_TEST_COUNT, DEFAULT_EXAM_COUNT } from "@/lib/groups";
 import {
   getStudentMarksVisibility,
@@ -8,7 +8,8 @@ import {
   isTest3CappedVisible,
   type MarksKind,
 } from "@/lib/student-marks-visibility";
-import { capTest3, computeContinuousAssessment } from "@/lib/assessment-ca";
+import { capTest3, computeContinuousAssessment, toPercent } from "@/lib/assessment-ca";
+import { markProblem } from "@/lib/mark-check";
 import { getAssessmentWindows, isAssessmentLockedFor } from "@/lib/assessment-windows";
 
 export type AssessKind = "practical" | "test" | "exam";
@@ -28,7 +29,9 @@ export type AssessItem = {
   maxMarks: number;
 };
 
-export type AssessMark = { itemId: number; studentId: string; score: number | null };
+export type AssessMark = { itemId: number; studentId: string; score: number | null; absent?: boolean };
+
+export type SaveResult = { ok: true } | { ok: false; error: string };
 
 /** Assessment rows are keyed by the student number (marks use `student_id`),
  *  so a duplicate membership — the same student number joined under a second
@@ -88,8 +91,13 @@ async function ensureItems(groupId: string): Promise<void> {
     // Add missing items.
     for (let i = items.length + 1; i <= target; i++) {
       await db.query(
-        `INSERT INTO wiserfiles_group_sessions (group_id, kind, title, max_marks, sort_order)
-         VALUES ($1, $2, $3, 10, $4)`,
+        // Out of the same number as this item in the course's other groups.
+        `INSERT INTO wiserfiles_group_sessions (group_id, kind, title, sort_order, max_marks, max_set)
+         SELECT $1, $2, $3, $4, COALESCE(MAX(s.max_marks), 100), COUNT(s.id) > 0
+         FROM wiserfiles_group_sessions s
+         JOIN wiserfiles_groups g ON g.id = s.group_id
+         WHERE s.max_set AND s.kind = $2 AND s.sort_order = $4
+           AND g.course_id = (SELECT course_id FROM wiserfiles_groups WHERE id = $1)`,
         [groupId, kind, `${kind === "practical" ? "Practical" : kind === "test" ? "Test" : "Exam"} ${i}`, i]
       );
     }
@@ -121,7 +129,7 @@ export async function getAssessment(groupId: string) {
     [groupId]
   );
   const marks = await db.query(
-    `SELECT m.session_id, m.student_id, m.score
+    `SELECT m.session_id, m.student_id, m.score, m.absent
      FROM wiserfiles_assessment_marks m
      JOIN wiserfiles_group_sessions s ON s.id = m.session_id
      WHERE s.group_id = $1`,
@@ -164,6 +172,7 @@ export async function getAssessment(groupId: string) {
       itemId: x.session_id as number,
       studentId: x.student_id as string,
       score: x.score == null ? null : Number(x.score),
+      ...(x.absent ? { absent: true } : {}),
     })) as AssessMark[],
     lockedItemIds,
   };
@@ -217,24 +226,33 @@ export async function getAssessmentForClass(courseId: number) {
      WHERE g.course_id = $1`,
     [courseId]
   );
-  const sessionMeta = new Map<number, { kind: AssessKind; order: number }>();
+  const sessionMeta = new Map<number, { kind: AssessKind; order: number; groupId: string }>();
   for (const x of sessions.rows) {
-    sessionMeta.set(x.id as number, { kind: x.kind as AssessKind, order: x.sort_order as number });
+    sessionMeta.set(x.id as number, { kind: x.kind as AssessKind, order: x.sort_order as number, groupId: x.group_id as string });
   }
 
   const marks = await db.query(
-    `SELECT student_id, session_id, score FROM wiserfiles_assessment_marks`
+    `SELECT m.student_id, m.session_id, m.score, m.absent
+     FROM wiserfiles_assessment_marks m
+     JOIN wiserfiles_group_sessions s ON s.id = m.session_id
+     JOIN wiserfiles_groups g ON g.id = s.group_id
+     WHERE g.course_id = $1`,
+    [courseId]
   );
+  // A student who switched still has marks in the group they left. Only the
+  // ones in their group now count, and those are the ones that can be edited.
+  const groupNow = new Map(members.rows.map((x) => [x.student_id as string, x.group_id as string]));
   const marksOut: AssessMark[] = [];
   for (const x of marks.rows) {
     const meta = sessionMeta.get(x.session_id as number);
-    if (!meta) continue;
+    if (!meta || groupNow.get(x.student_id as string) !== meta.groupId) continue;
     const score = x.score == null ? null : Number(x.score);
-    if (score == null) continue;
+    if (score == null && !x.absent) continue;
     marksOut.push({
       itemId: encodeClassItemId(meta.kind, meta.order),
       studentId: x.student_id as string,
       score,
+      ...(x.absent ? { absent: true } : {}),
     });
   }
 
@@ -269,55 +287,73 @@ export async function getAssessmentForClass(courseId: number) {
   };
 }
 
-export async function saveAssessment(
-  groupId: string,
-  marks: AssessMark[]
-): Promise<void> {
+type SaveItem = { sessionId: number; kind: AssessKind; order: number; title: string; maxMarks: number };
+
+/** Saves every mark, or none. `itemFor` finds the test or practical a mark
+ *  belongs to, and only when the student and the item are the caller's to mark. */
+async function saveMarks(marks: AssessMark[], itemFor: (m: AssessMark) => SaveItem | string): Promise<SaveResult> {
+  const windows = await getAssessmentWindows();
+  const last = new Map<string, { sessionId: number; studentId: string; score: number | null; absent: boolean }>();
+  for (const m of marks) {
+    const item = itemFor(m);
+    if (typeof item === "string") return { ok: false, error: item };
+    if (isAssessmentLockedFor(windows, item.kind, item.order)) {
+      return { ok: false, error: `${item.title} is closed for editing.` };
+    }
+    const absent = m.absent === true;
+    const wrong = absent || m.score == null ? null : markProblem(m.score, item.maxMarks);
+    if (wrong) return { ok: false, error: `${m.studentId}: ${wrong}` };
+    last.set(`${item.sessionId}:${m.studentId}`, { sessionId: item.sessionId, studentId: m.studentId, score: absent ? null : m.score ?? null, absent });
+  }
+  const all = [...last.values()];
+  const cleared = all.filter((m) => m.score == null && !m.absent);
+  const kept = all.filter((m) => m.score != null || m.absent);
+  await inTransaction(async (client) => {
+    if (cleared.length) {
+      await client.query(
+        `DELETE FROM wiserfiles_assessment_marks m USING unnest($1::int[], $2::text[]) AS x(session_id, student_id)
+         WHERE m.session_id = x.session_id AND m.student_id = x.student_id`,
+        [cleared.map((m) => m.sessionId), cleared.map((m) => m.studentId)]
+      );
+    }
+    if (kept.length) {
+      await client.query(
+        `INSERT INTO wiserfiles_assessment_marks (session_id, student_id, score, absent)
+         SELECT * FROM unnest($1::int[], $2::text[], $3::numeric[], $4::boolean[])
+         ON CONFLICT (session_id, student_id) DO UPDATE SET score = EXCLUDED.score, absent = EXCLUDED.absent`,
+        [kept.map((m) => m.sessionId), kept.map((m) => m.studentId), kept.map((m) => m.score), kept.map((m) => m.absent)]
+      );
+    }
+  });
+  return { ok: true };
+}
+
+const saveItem = (x: Record<string, unknown>): SaveItem => ({
+  sessionId: x.id as number,
+  kind: x.kind as AssessKind,
+  order: x.sort_order as number,
+  title: x.title as string,
+  maxMarks: Number(x.max_marks),
+});
+
+export async function saveAssessment(groupId: string, marks: AssessMark[]): Promise<SaveResult> {
   await ensureMigrated();
-  for (const m of marks) {
-    await upsertMark(m.itemId, m.studentId, m.score);
-  }
+  const items = await db.query(
+    `SELECT id, kind, sort_order, title, max_marks FROM wiserfiles_group_sessions WHERE group_id = $1`,
+    [groupId]
+  );
+  const members = await db.query(`SELECT student_id FROM wiserfiles_group_members WHERE group_id = $1`, [groupId]);
+  const byId = new Map(items.rows.map((x) => [x.id as number, saveItem(x)]));
+  const students = new Set(members.rows.map((x) => x.student_id as string));
+  return saveMarks(marks, (m) => {
+    const item = byId.get(m.itemId);
+    if (!item) return "That test or practical is not in this group. Open the sheet again.";
+    if (!students.has(m.studentId)) return `${m.studentId} is not in this group any more. Open the sheet again.`;
+    return item;
+  });
 }
 
-async function upsertMark(
-  sessionId: number,
-  studentId: string,
-  score: number | null
-): Promise<void> {
-  if (score == null || Number.isNaN(score)) {
-    await db.query(
-      `DELETE FROM wiserfiles_assessment_marks WHERE session_id = $1 AND student_id = $2`,
-      [sessionId, studentId]
-    );
-  } else {
-    await db.query(
-      `INSERT INTO wiserfiles_assessment_marks (session_id, student_id, score)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (session_id, student_id) DO UPDATE SET score = $3`,
-      [sessionId, studentId, score]
-    );
-  }
-}
-
-/** Resolve whole-class virtual item ids to each student's own group's session. */
-export function resolveClassMarks(
-  marks: AssessMark[],
-  groupByStudent: Map<string, string>,
-  sessionByKey: Map<string, number>
-): { sessionId: number; studentId: string; score: number | null }[] {
-  const resolved: { sessionId: number; studentId: string; score: number | null }[] = [];
-  for (const m of marks) {
-    const { kind, order } = decodeClassItemId(m.itemId);
-    const groupId = groupByStudent.get(m.studentId);
-    if (!groupId) continue;
-    const sessionId = sessionByKey.get(`${groupId}:${kind}:${order}`);
-    if (sessionId == null) continue;
-    resolved.push({ sessionId, studentId: m.studentId, score: m.score });
-  }
-  return resolved;
-}
-
-export async function saveAssessmentForClass(marks: AssessMark[], courseId: number): Promise<void> {
+export async function saveAssessmentForClass(marks: AssessMark[], courseId: number): Promise<SaveResult> {
   await ensureMigrated();
 
   const members = await db.query(
@@ -327,26 +363,63 @@ export async function saveAssessmentForClass(marks: AssessMark[], courseId: numb
      WHERE g.course_id = $1`,
     [courseId]
   );
-  const groupByStudent = new Map<string, string>();
-  for (const x of members.rows) {
-    groupByStudent.set(x.student_id as string, x.group_id as string);
-  }
+  const groupByStudent = new Map(members.rows.map((x) => [x.student_id as string, x.group_id as string]));
 
   const sessions = await db.query(
-    `SELECT s.group_id, s.kind, s.sort_order, s.id
+    `SELECT s.id, s.group_id, s.kind, s.sort_order, s.title, s.max_marks
      FROM wiserfiles_group_sessions s
      JOIN wiserfiles_groups g ON g.id = s.group_id
      WHERE g.course_id = $1`,
     [courseId]
   );
-  const sessionByKey = new Map<string, number>();
-  for (const x of sessions.rows) {
-    sessionByKey.set(`${x.group_id}:${x.kind}:${x.sort_order}`, x.id as number);
-  }
+  const byKey = new Map(sessions.rows.map((x) => [`${x.group_id}:${x.kind}:${x.sort_order}`, saveItem(x)]));
 
-  for (const m of resolveClassMarks(marks, groupByStudent, sessionByKey)) {
-    await upsertMark(m.sessionId, m.studentId, m.score);
+  return saveMarks(marks, (m) => {
+    const groupId = groupByStudent.get(m.studentId);
+    if (!groupId) return `${m.studentId} is not in this class any more. Open the sheet again.`;
+    const { kind, order } = decodeClassItemId(m.itemId);
+    return byKey.get(`${groupId}:${kind}:${order}`) ?? `${m.studentId} is in a group that does not have this test or practical.`;
+  });
+}
+
+export const MAX_OUT_OF = 1000;
+
+/** Sets what one test or practical is out of, for every group in the course, so
+ *  that a mark means the same in each. Marks already entered stay as they are. */
+export async function setMaxMarks(target: { courseId: number | null; groupId: string | null; itemId: number }, maxMarks: number): Promise<SaveResult> {
+  await ensureMigrated();
+  if (!Number.isInteger(maxMarks) || maxMarks < 1 || maxMarks > MAX_OUT_OF) {
+    return { ok: false, error: `Use a whole number from 1 to ${MAX_OUT_OF}.` };
   }
+  let item: { kind: AssessKind; order: number };
+  if (target.groupId) {
+    const r = await db.query(`SELECT kind, sort_order FROM wiserfiles_group_sessions WHERE id = $1 AND group_id = $2`, [target.itemId, target.groupId]);
+    if (!r.rows.length) return { ok: false, error: "That test or practical is not in this group. Open the sheet again." };
+    item = { kind: r.rows[0].kind as AssessKind, order: r.rows[0].sort_order as number };
+  } else {
+    item = decodeClassItemId(target.itemId);
+  }
+  if (isAssessmentLockedFor(await getAssessmentWindows(), item.kind, item.order)) return { ok: false, error: "This is closed for editing." };
+  // A group from before courses existed stands alone.
+  const scope = target.courseId != null ? "g.course_id = $3" : "g.id = $3";
+  const params = [item.kind, item.order, target.courseId ?? target.groupId];
+  const over = await db.query(
+    `SELECT COUNT(*)::int AS n FROM wiserfiles_assessment_marks m
+     JOIN wiserfiles_group_sessions s ON s.id = m.session_id
+     JOIN wiserfiles_groups g ON g.id = s.group_id
+     JOIN wiserfiles_group_members gm ON gm.group_id = g.id AND gm.student_id = m.student_id
+     WHERE s.kind = $1 AND s.sort_order = $2 AND ${scope} AND m.score > $4`,
+    [...params, maxMarks]
+  );
+  const n = Number(over.rows[0].n);
+  if (n) return { ok: false, error: `${n} ${n === 1 ? "mark is" : "marks are"} above ${maxMarks}. Correct ${n === 1 ? "it" : "them"} first.` };
+  await db.query(
+    `UPDATE wiserfiles_group_sessions s SET max_marks = $4, max_set = TRUE
+     FROM wiserfiles_groups g
+     WHERE g.id = s.group_id AND s.kind = $1 AND s.sort_order = $2 AND ${scope}`,
+    [...params, maxMarks]
+  );
+  return { ok: true };
 }
 
 export type RosterColumn = {
@@ -423,12 +496,15 @@ export async function getRosterWithMarks(
   // Sessions keyed by group + kind + sort_order so each student's raw score
   // maps to their own group's item of the same position.
   const sessions = await db.query(
-    `SELECT group_id, kind, sort_order, id FROM wiserfiles_group_sessions`
+    `SELECT group_id, kind, sort_order, id, max_marks FROM wiserfiles_group_sessions`
   );
   const sessionByKey = new Map<string, number>();
+  const maxByKey = new Map<string, number>();
   for (const x of sessions.rows) {
     sessionByKey.set(`${x.group_id}:${x.kind}:${x.sort_order}`, x.id as number);
+    maxByKey.set(`${x.group_id}:${x.kind}:${x.sort_order}`, Number(x.max_marks));
   }
+  const maxFor = (gid: string, c: RosterColumn) => maxByKey.get(`${gid}:${c.kind}:${c.order}`) ?? c.maxMarks;
 
   const marks = await db.query(
     `SELECT student_id, session_id, score FROM wiserfiles_assessment_marks`
@@ -446,8 +522,9 @@ export async function getRosterWithMarks(
       if (sid == null) return null;
       return markMap.has(`${studentNumber}:${sid}`) ? (markMap.get(`${studentNumber}:${sid}`) as number | null) : null;
     };
-    const testScores = columns.filter((c) => c.kind === "test").map(scoreFor);
-    const practicalScores = columns.filter((c) => c.kind === "practical").map(scoreFor);
+    const percentFor = (c: RosterColumn) => toPercent(scoreFor(c), maxFor(gid, c));
+    const testScores = columns.filter((c) => c.kind === "test").map(percentFor);
+    const practicalScores = columns.filter((c) => c.kind === "practical").map(percentFor);
     const test3Col = columns.find((c) => c.kind === "test" && c.order === 3);
     return {
       group: m.group_name as string,
@@ -457,7 +534,7 @@ export async function getRosterWithMarks(
       programme: (m.programme as string).toUpperCase(),
       studentId: m.student_id as string,
       scores: columns.map(scoreFor).map((s) => s ?? 0),
-      test3Capped: test3Col ? Number(capTest3(scoreFor(test3Col)).toFixed(1)) : 0,
+      test3Capped: test3Col ? Number(capTest3(percentFor(test3Col)).toFixed(1)) : 0,
       ca: Number(computeContinuousAssessment(testScores, practicalScores).toFixed(1)),
     };
   });
@@ -581,9 +658,10 @@ export async function getStudentScores(
   // CA is derived from the full set of practical/test items (before the
   // visibility filter) so hiding one session never silently changes the
   // summary; the admin's hiddenCa toggle alone decides whether to show it.
+  const percentOf = (x: Record<string, unknown>) => toPercent(markMap.get(x.id as number), Number(x.max_marks));
   const ca = computeContinuousAssessment(
-    items.rows.filter((x) => x.kind === "test").map((x) => markMap.get(x.id as number) ?? null),
-    items.rows.filter((x) => x.kind === "practical").map((x) => markMap.get(x.id as number) ?? null)
+    items.rows.filter((x) => x.kind === "test").map(percentOf),
+    items.rows.filter((x) => x.kind === "practical").map(percentOf)
   );
 
   // "Test 3 capped" only exists when the group actually has a Test 3 item;
@@ -591,7 +669,7 @@ export async function getStudentScores(
   const test3Item = items.rows.find((x) => x.kind === "test" && (x.sort_order as number) === 3);
   const test3Capped =
     isTest3CappedVisible(visibility) && test3Item
-      ? capTest3(markMap.get(test3Item.id as number) ?? null)
+      ? capTest3(percentOf(test3Item))
       : null;
 
   // Exam marks are their own release switch (hidden by default); the

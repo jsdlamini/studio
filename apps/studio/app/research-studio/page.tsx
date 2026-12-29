@@ -17,6 +17,12 @@ import { latexProblems, runProblems, type Problem } from "@/lib/problems";
 import { applyDraft, readDraft, writeDraft } from "@/lib/editor-draft";
 import { mergeText } from "@/lib/text-merge";
 import { describeImport } from "@/lib/zip-project";
+import { mergeProgramFiles, toSandboxFiles, type ChangedFile } from "@/lib/sandbox-files";
+import { addToLibrary, confirmReference, libraryPath, markForReview, papersToReview, removeReference } from "@/lib/bib";
+import { citeCommand, citeEdit, citeSpot, hasReferenceList, removeCitation, withReferenceList, type CiteSpot } from "@/lib/cite-context";
+import type { Paper } from "@/lib/scholar";
+import { ReferencePanel } from "@/components/reference-panel";
+import { citeStars, refreshStars } from "@/components/cite-stars";
 import { readsInput, runCommandFor } from "@/lib/run-command";
 import { buildLatexTable, ensurePackages, inLatexMath, type LatexSymbol } from "@/lib/latex-commands";
 import { TouchKeys } from "@/components/touch-keys";
@@ -33,8 +39,8 @@ import { loadJson, persistJson, removeJson } from "@/lib/json-storage";
 import { mergeAssetContents, unrecoverableAssetPaths, isBinaryAssetPath } from "@/lib/project-assets";
 import { renderPdfFirstPagePreview } from "@wiserfiles/shared/transforms/rasterize";
 import { CLASS_ASSESS_GROUP, VALID_PROGRAMMES } from "@/lib/groups";
-import { filterAssessStudents } from "@/lib/assess-filter";
-import { capTest3, computeContinuousAssessment, formatCa, TEST3_CAP } from "@/lib/assessment-ca";
+import MarkEntry, { type MarkSheetData } from "@/components/mark-entry";
+import { formatCa } from "@/lib/assessment-ca";
 import { classifyUpload, joinUploadPath } from "@/lib/project-upload";
 import { Button } from "@wiserfiles/ui/button";
 import {
@@ -1433,6 +1439,13 @@ export default function ResearchStudioPage() {
   // The last things the terminal printed, and what the current run printed.
   const termTailRef = useRef("");
   const termInputRef = useRef("");
+  const [suggestReferences, setSuggestReferences] = useState(() => typeof window === "undefined" || localStorage.getItem("studio-suggest-references") !== "off");
+  const [suggested, setSuggested] = useState<{ documentKey: string; spot: CiteSpot; papers: Paper[] } | null>(null);
+  const [referenceView, setReferenceView] = useState<"suggest" | "review" | null>(null);
+  const [citingDoi, setCitingDoi] = useState("");
+  const lastPaperSearchRef = useRef("");
+  const paperSearchRef = useRef(0);
+  const sentFilesRef = useRef<ReadonlyMap<string, string>>(new Map());
   const termSendingRef = useRef(false);
   const runOutputRef = useRef<{ language: "python" | "cpp"; text: string } | null>(null);
   const runCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1617,18 +1630,8 @@ export default function ResearchStudioPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [groupsIsAssistant, setGroupsIsAssistant] = useState(false);
   const [assessGroupOpen, setAssessGroupOpen] = useState<string | null>(null);
-  const [assessData, setAssessData] = useState<{
-    students: { userId: string; name: string; surname: string; studentId: string; programme: string; group?: string; groupId?: string }[];
-    practicals: { id: number; title: string; maxMarks: number }[];
-    tests: { id: number; title: string; maxMarks: number }[];
-    exams: { id: number; title: string; maxMarks: number }[];
-    marks: { itemId: number; studentId: string; score: number | null }[];
-    lockedItemIds: number[];
-  } | null>(null);
-  const [assessBusy, setAssessBusy] = useState(false);
+  const [assessData, setAssessData] = useState<MarkSheetData | null>(null);
   const [assessNotice, setAssessNotice] = useState("");
-  const [assessSearch, setAssessSearch] = useState("");
-  const [assessType, setAssessType] = useState<"all" | "practicals" | "tests" | "exams">("all");
   const [scoresGroupOpen, setScoresGroupOpen] = useState<string | null>(null);
   const [scoresData, setScoresData] = useState<{
     practicals: { id: number; title: string; maxMarks: number; score: number | null }[];
@@ -1638,7 +1641,6 @@ export default function ResearchStudioPage() {
     ca: number | null;
   } | null>(null);
   const [scoresNotice, setScoresNotice] = useState("");
-  const assessSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [buttonVisibility, setButtonVisibility] = useState<Record<string, boolean> | null>(null);
   const [groupsBusy, setGroupsBusy] = useState<string | null>(null);
   const [groupsError, setGroupsError] = useState("");
@@ -1746,7 +1748,7 @@ export default function ResearchStudioPage() {
 
   // ── Collaboration presence ─────
   const [collabCursors, setCollabCursors] = useState<
-    { userId: string; name: string; color: string; cursorPos: number }[]
+    { userId: string; name: string; color: string; cursorPos: number; filePath: string }[]
   >([]);
 
   // ── Command palette / outline / journal target ─────
@@ -2045,12 +2047,12 @@ export default function ResearchStudioPage() {
         const res = await fetch("/api/collab-presence", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId: activeProjectId, name, color, cursorPos: pos }),
+          body: JSON.stringify({ projectId: activeProjectId, name, color, cursorPos: pos, filePath: activePathRef.current }),
         });
         if (!res.ok) return;
         const getRes = await fetch(`/api/collab-presence?projectId=${encodeURIComponent(activeProjectId)}`);
         if (getRes.ok) {
-          const data = (await getRes.json()) as { cursors?: { userId: string; name: string; color: string; cursorPos: number }[] };
+          const data = (await getRes.json()) as { cursors?: { userId: string; name: string; color: string; cursorPos: number; filePath: string }[] };
           setCollabCursors(data.cursors || []);
         }
       } catch {
@@ -2069,10 +2071,12 @@ export default function ResearchStudioPage() {
   // Collaborative document sync (polling-based optimistic concurrency).
   // For each file: the last version both sides agreed on, so edits made by two
   // people at the same time are combined instead of one replacing the other.
+  const activePathRef = useRef("");
   const syncedDocsRef = useRef<Record<string, { revision: number; text: string }>>({});
   const collabPostTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [collabKick, setCollabKick] = useState(0);
   const activePath = activeEntry?.path ?? "";
+  activePathRef.current = activePath;
 
   const applyRemoteDoc = useEffectEvent((path: string, remote: { content: string; revision: number; updatedAt?: string }) => {
     const key = `${activeProjectId}:${path}`;
@@ -3335,6 +3339,18 @@ export default function ResearchStudioPage() {
     }
   }
 
+  // The answer takes a while. Work on the text as it is now, so nothing typed
+  // or opened in the meantime is lost.
+  const placeAiText = useEffectEvent((documentKey: string, original: string, start: number, text: string) => {
+    const view = editorViewRef.current;
+    const now = view?.state.doc.toString() ?? "";
+    const from = now.startsWith(original, start) ? start : now.indexOf(original);
+    if (!view || documentKey !== `${activeProjectId}:${activePath}` || from === -1 || (from !== start && now.indexOf(original, from + 1) !== -1)) {
+      throw new Error("The text changed while the AI was working, so nothing was replaced. Try again.");
+    }
+    view.dispatch({ changes: { from, to: from + original.length, insert: text } });
+  });
+
   async function runAiWriting(action: "summarize" | "rewrite" | "expand" | "improve" | "explain" | "fix" | "comment") {
     if (!activeEntry || aiWritingBusy) return;
     // During a graded challenge the assistant may explain, never write the code.
@@ -3355,11 +3371,16 @@ export default function ResearchStudioPage() {
       selected = activeSource;
     }
 
+    if (selected.length > 15_000) {
+      setCompileNotice("That is too much text to do in one go. Select a smaller part and try again.");
+      return;
+    }
     if (!selected.trim()) {
       setCompileNotice("Select some text first, then run the AI writing action.");
       return;
     }
 
+    const documentKey = `${activeProjectId}:${activeEntry.path}`;
     setAiWritingBusy(true);
     setCompileNotice(`AI ${action} in progress...`);
     try {
@@ -3381,13 +3402,11 @@ export default function ResearchStudioPage() {
           .split("\n")
           .map((line) => `${token} ${line}`.trimEnd())
           .join("\n");
-        const nextText = activeSource.slice(0, start) + commentLines + "\n" + activeSource.slice(start);
-        updateActiveFile(nextText);
+        placeAiText(documentKey, selected, start, `${commentLines}\n${selected}`);
         setCompileNotice("Explanation added above the code.");
       } else {
-        const nextText = activeSource.slice(0, start) + result + activeSource.slice(end);
-        updateActiveFile(nextText);
-        setCompileNotice(`AI ${action} applied.`);
+        placeAiText(documentKey, selected, start, result);
+        setCompileNotice(`AI ${action} applied. Press Ctrl+Z to undo it.`);
       }
       trackStudioEvent("ai-write", action);
     } catch (error) {
@@ -3397,6 +3416,126 @@ export default function ResearchStudioPage() {
     } finally {
       setAiWritingBusy(false);
     }
+  }
+
+  // ── References while writing ─────
+  const isPaper = !isCodeMode && /\.tex$/i.test(activePath);
+  const toReview = useMemo(
+    () => projectEntries.filter((e) => e.kind === "file" && /\.bib$/i.test(e.path)).flatMap((e) => papersToReview(e.content)),
+    [projectEntries]
+  );
+  const reviewKeys = toReview.map((p) => p.key).join(",");
+  const reviewKeysRef = useRef(new Set<string>());
+  const starExtension = useMemo(() => [citeStars(() => reviewKeysRef.current, () => setReferenceView("review"))], []);
+  useEffect(() => {
+    reviewKeysRef.current = new Set(reviewKeys ? reviewKeys.split(",") : []);
+    editorViewRef.current?.dispatch({ effects: refreshStars.of(null) });
+  }, [reviewKeys, activePath, activeProjectId]);
+
+  const findPapers = useEffectEvent(async (asked: boolean) => {
+    const view = editorViewRef.current;
+    if (!view || !isPaper) return;
+    const documentKey = `${activeProjectId}:${activePath}`;
+    const spot = citeSpot(view.state.doc.toString(), view.state.selection.main.head);
+    if (!spot || spot.words.length < 2) {
+      if (asked) setCompileNotice("Put the cursor in a sentence that has no citation yet, then try again.");
+      return;
+    }
+    const query = spot.words.join(" ");
+    if (!asked && query === lastPaperSearchRef.current) return;
+    lastPaperSearchRef.current = query;
+    const search = ++paperSearchRef.current;
+    if (asked) setCompileNotice("Looking for papers...");
+    try {
+      const res = await fetch(`/api/reference-suggestions?q=${encodeURIComponent(query)}`);
+      const data = (await res.json()) as { papers?: Paper[]; error?: string };
+      if (search !== paperSearchRef.current) return;
+      if (!res.ok || !data.papers) throw new Error(data.error || "The search failed.");
+      if (data.papers.length) {
+        setSuggested({ documentKey, spot, papers: data.papers });
+        if (asked) setReferenceView("suggest");
+      }
+      if (asked) setCompileNotice(data.papers.length ? "Ready." : "No published paper matched this sentence closely enough.");
+    } catch (error) {
+      // While typing, a failed search is not worth an interruption.
+      if (asked) setCompileNotice(error instanceof Error ? error.message : "The search failed.");
+    }
+  });
+
+  // Search after a pause in the typing. Opening a file is not typing.
+  const typedInRef = useRef({ documentKey: "", text: "" });
+  useEffect(() => {
+    const documentKey = `${activeProjectId}:${activePath}`;
+    const before = typedInRef.current;
+    typedInRef.current = { documentKey, text: activeSource };
+    if (!suggestReferences || !isPaper || before.documentKey !== documentKey || before.text === activeSource) return;
+    const timer = setTimeout(() => void findPapers(false), 1200);
+    return () => clearTimeout(timer);
+  }, [activeSource, activePath, activeProjectId, suggestReferences, isPaper]);
+
+  async function citePaper(paper: Paper) {
+    if (!suggested || citingDoi) return;
+    const { documentKey, spot } = suggested;
+    setCitingDoi(paper.doi);
+    try {
+      const res = await fetch(`/api/citation-lookup?doi=${encodeURIComponent(paper.doi)}&suggested=${encodeURIComponent(paper.title)}`);
+      const data = (await res.json()) as { bibtex?: string; error?: string };
+      if (!res.ok || !data.bibtex) throw new Error(data.error || "This paper could not be checked, so it was not added.");
+      placeReference(documentKey, spot, markForReview(data.bibtex));
+      trackStudioEvent("citation-suggested", paper.doi);
+    } catch (error) {
+      setCompileNotice(error instanceof Error ? error.message : "This paper could not be added.");
+      showToast(error instanceof Error ? error.message : "This paper could not be added.", "error");
+    } finally {
+      setCitingDoi("");
+    }
+  }
+
+  // Files the record, cites it, and makes sure the paper prints its references.
+  const placeReference = useEffectEvent((documentKey: string, spot: CiteSpot, record: string) => {
+    if (documentKey.split(":")[0] !== activeProjectId) return;
+    const bibPath = libraryPath(projectEntries);
+    const filed = addToLibrary(projectEntries.find((e) => e.path === bibPath)?.content ?? "", record);
+    if (!filed) throw new Error("The reference came back in a form that can't be read.");
+    const papers = projectEntries.filter((e) => e.kind === "file" && /\.tex$/i.test(e.path));
+    const view = editorViewRef.current;
+    let cited = false;
+    if (view && documentKey === `${activeProjectId}:${activePath}`) {
+      const doc = view.state.doc.toString();
+      const edit = citeEdit(doc, spot, filed.key, citeCommand(papers.map((e) => e.content).join("\n")));
+      if (edit) {
+        const done = edit.from + edit.insert.length;
+        const closes = spot.kind === "cite" && doc[edit.to] === "}" ? 1 : 0;
+        view.dispatch({ changes: edit, ...(spot.kind === "cite" ? { selection: { anchor: done + closes } } : {}) });
+        view.focus();
+        cited = true;
+      }
+    }
+    const listed = papers.some((e) => hasReferenceList(e.content));
+    const root = papers.find((e) => e.path === "main.tex" && withReferenceList(e.content, bibPath)) ?? papers.find((e) => withReferenceList(e.content, bibPath));
+    setProjectEntries((current) => {
+      const next = current.map((e) => {
+        if (e.path === bibPath) return { ...e, content: addToLibrary(e.content, record)?.bib ?? e.content };
+        const list = !listed && e.path === root?.path ? withReferenceList(e.content, bibPath) : null;
+        return list ? { ...e, content: e.content.slice(0, list.from) + list.insert + e.content.slice(list.from) } : e;
+      });
+      return next.some((e) => e.path === bibPath) ? next : [...next, { path: bibPath, kind: "file" as const, content: filed.bib }];
+    });
+    setSuggested(null);
+    setReferenceView(null);
+    setCompileNotice(cited ? `Cited, and added to ${bibPath}. The star stays until you have reviewed the paper.` : `Added to ${bibPath}. Cite it with \\cite{${filed.key}}.`);
+  });
+
+  function reviewReference(key: string, keep: boolean) {
+    setProjectEntries((current) =>
+      current.map((e) => {
+        if (e.kind !== "file") return e;
+        if (/\.bib$/i.test(e.path)) return { ...e, content: (keep ? confirmReference : removeReference)(e.content, key) };
+        return !keep && /\.tex$/i.test(e.path) ? { ...e, content: removeCitation(e.content, key) } : e;
+      })
+    );
+    setCompileNotice(keep ? `${key} is confirmed.` : `${key} was taken out of the text and the library.`);
+    if (toReview.length <= 1) setReferenceView(null);
   }
 
   async function importCitationFromDoi() {
@@ -3413,18 +3552,19 @@ export default function ResearchStudioPage() {
         throw new Error(payload.error || "Citation lookup failed.");
       }
 
-      // Insert into refs.bib (create if missing)
-      const bibPath = "refs.bib";
-      const bibEntry = projectEntries.find((e) => e.path === bibPath);
-      const bibContent = (bibEntry?.content || "").trim();
-      const nextBib = bibContent ? `${bibContent}\n\n${payload.bibtex.trim()}\n` : `${payload.bibtex.trim()}\n`;
-
-      const nextEntries = bibEntry
-        ? projectEntries.map((e) => (e.path === bibPath ? { ...e, content: nextBib } : e))
-        : [...projectEntries, { path: bibPath, kind: "file" as const, content: nextBib }];
-
-      setProjectEntries(nextEntries);
-      setCompileNotice(`Citation added to ${bibPath}.`);
+      const bibPath = libraryPath(projectEntries);
+      const library = projectEntries.find((e) => e.path === bibPath)?.content ?? "";
+      const result = addToLibrary(library, payload.bibtex);
+      if (!result) throw new Error("The reference came back in a form that can't be read.");
+      if (result.added) {
+        const bibtex = payload.bibtex;
+        setProjectEntries((current) =>
+          current.some((e) => e.path === bibPath)
+            ? current.map((e) => (e.path === bibPath ? { ...e, content: addToLibrary(e.content, bibtex)?.bib ?? e.content } : e))
+            : [...current, { path: bibPath, kind: "file" as const, content: result.bib }]
+        );
+      }
+      setCompileNotice(`${result.added ? `Added to ${bibPath}` : `Already in ${bibPath}`}. Cite it with \\cite{${result.key}}.`);
       trackStudioEvent("citation-import", doi);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Citation lookup failed.";
@@ -3574,7 +3714,7 @@ export default function ResearchStudioPage() {
       const res = await fetch("/api/run-figure", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code: activeSource, mainPath: activeEntry?.path, files: toSandboxFiles(projectEntries) }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -4366,13 +4506,67 @@ export default function ResearchStudioPage() {
   function noteTerminalOutput(fresh: string) {
     termTailRef.current = (termTailRef.current + fresh).slice(-200);
     const run = runOutputRef.current;
-    if (!run) return;
-    run.text = (run.text + fresh).slice(-60_000);
+    if (run) run.text = (run.text + fresh).slice(-60_000);
     if (runCheckTimerRef.current) clearTimeout(runCheckTimerRef.current);
     runCheckTimerRef.current = setTimeout(() => {
-      if (runOutputRef.current === run) setProblems(runProblems(run.text, run.language));
+      if (run && runOutputRef.current === run) setProblems(runProblems(run.text, run.language));
+      if (atPrompt()) void collectSavedFiles();
     }, 250);
   }
+
+  // eslint-disable-next-line no-control-regex
+  const terminalTail = () => termTailRef.current.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "");
+  /** True when the last command has finished and the terminal waits for the next. */
+  const atPrompt = () => /(?:^|[\r\n])\$ $/.test(terminalTail());
+
+  // What the programs in the terminal were given, to tell their changes to a
+  // file from the person's own.
+  function rememberSentFiles() {
+    sentFilesRef.current = new Map(projectEntries.filter((e) => e.kind === "file").map((e) => [e.path, e.content]));
+    return toSandboxFiles(projectEntries);
+  }
+
+  // A program finished: bring the files it saved into the project.
+  const collectSavedFiles = useEffectEvent(async () => {
+    const sessionId = termSessionRef.current;
+    const projectId = activeProjectId;
+    if (!sessionId || currentAccessLevel === "read") return;
+    try {
+      const res = await fetch("/api/terminal/changes", {
+        method: "POST",
+        headers: await terminalHeaders(),
+        body: JSON.stringify({ sessionId }),
+      });
+      const data = (await res.json()) as { files?: ChangedFile[]; tooBig?: string[] };
+      if (termSessionRef.current !== sessionId || (!data.files?.length && !data.tooBig?.length)) return;
+      placeSavedFiles(projectId, data.files ?? [], data.tooBig ?? []);
+    } catch { /* the files stay in the terminal */ }
+  });
+
+  const placeSavedFiles = useEffectEvent((projectId: string, files: ChangedFile[], tooBig: string[]) => {
+    if (projectId !== activeProjectId) return;
+    const sent = sentFilesRef.current;
+    const result = mergeProgramFiles(projectEntries, sent, files);
+    const { saved, kept } = result;
+    const left = [...result.unreadable, ...tooBig];
+    if (saved.length) {
+      setProjectEntries((current) => mergeProgramFiles(current, sent, files).entries);
+      const added = result.entries.filter((e) => saved.includes(e.path));
+      sentFilesRef.current = new Map([...sent, ...added.map((e) => [e.path, e.content] as const)]);
+      if (userId && added.some((e) => isBinaryAssetPath(e.path))) {
+        // The store is replaced as a whole, so send every picture.
+        const pictures = result.entries.filter((e) => e.kind === "file" && isBinaryAssetPath(e.path) && e.content);
+        void uploadProjectAssets(projectId, pictures).catch(() => { /* a compile sends them again */ });
+      }
+    }
+    const names = (list: string[]) => list.slice(0, 3).join(", ") + (list.length > 3 ? ` and ${list.length - 3} more` : "");
+    setCompileNotice([
+      saved.length ? `Your program saved ${names(saved)}.` : "",
+      kept.length ? `You changed ${names(kept)} while it ran, so your version was kept.` : "",
+      left.length ? `${names(left)} can't be shown here, but it is still in the terminal.` : "",
+    ].filter(Boolean).join(" "));
+    if (saved.length) showToast(`Your program saved ${names(saved)}`, "success");
+  });
 
   async function pollTerminal(sessionId: string) {
     if (termSessionRef.current !== sessionId) return;
@@ -4380,7 +4574,7 @@ export default function ResearchStudioPage() {
       const res = await fetch("/api/terminal/poll", {
         method: "POST",
         headers: await terminalHeaders(),
-        body: JSON.stringify({ sessionId }),
+        body: JSON.stringify({ sessionId, since: termSeenRef.current }),
       });
       if (res.status === 401) {
         // The sign-in session expired mid-run. Stop polling and say it once
@@ -4392,22 +4586,19 @@ export default function ResearchStudioPage() {
         writeToTerm("\r\nSession expired — reload the page to sign in again.\r\n");
         return;
       }
-      const data = (await res.json().catch(() => null)) as { running?: boolean; exitCode?: number; stdout?: string; stderr?: string; error?: string } | null;
+      const data = (await res.json().catch(() => null)) as { running?: boolean; exitCode?: number; output?: string; next?: number; skipped?: number; error?: string } | null;
       if (!data || data.error) {
         if (data?.error && !String(data.error).includes("not found")) {
           writeToTerm(`\r\n${data.error}\r\n`);
         }
       } else {
-        const chunk = `${data.stdout || ""}${data.stderr || ""}`;
-        if (chunk.length > termSeenRef.current) {
-          const fresh = chunk.slice(termSeenRef.current);
-          // If xterm isn't initialised yet, don't advance the offset so the
-          // next poll re-sends the backlog once it is.
-          if (xtermRef.current) {
-            xtermRef.current.term.write(fresh);
-            termSeenRef.current = chunk.length;
-            noteTerminalOutput(fresh);
-          }
+        // If xterm isn't ready yet, keep the position so the next poll asks for
+        // the same output again.
+        if (data.output && xtermRef.current && termSessionRef.current === sessionId) {
+          if (data.skipped) writeToTerm("\r\n[Some lines were printed too fast to show]\r\n");
+          xtermRef.current.term.write(data.output);
+          termSeenRef.current = data.next ?? 0;
+          noteTerminalOutput(data.output);
         }
         if (!data.running) {
           termSessionRef.current = null;
@@ -4436,7 +4627,7 @@ export default function ResearchStudioPage() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            files: projectEntries.filter((e) => e.kind === "file").map((e) => ({ path: e.path, content: e.content })),
+            files: rememberSentFiles(),
             folders: projectEntries.filter((e) => e.kind === "folder").map((e) => e.path),
           }),
         });
@@ -4604,7 +4795,7 @@ export default function ResearchStudioPage() {
       const res = await fetch("/api/export-document", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rootFile: rootPath, files: editableFiles.map((e) => ({ path: e.path, content: e.content })), format }),
+        body: JSON.stringify({ rootFile: rootPath, files: toSandboxFiles(projectEntries), format }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -4613,7 +4804,8 @@ export default function ResearchStudioPage() {
       const blob = await res.blob();
       const name = format === "docx" ? `${projectName || "document"}.docx` : `${projectName || "document"}.md`;
       downloadBlob(blob, name);
-      setCompileNotice(`Exported to ${name}.`);
+      const notes = decodeURIComponent(res.headers.get("X-Export-Notes") ?? "");
+      setCompileNotice(`Exported to ${name}.${notes ? ` ${notes}` : ""}`);
       trackStudioEvent("export", format);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Export failed.";
@@ -5134,7 +5326,7 @@ export default function ResearchStudioPage() {
 
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-1 rounded-lg p-1" style={{ background: "var(--surface-soft, #f1f5f9)" }}>
-              {([["fresh", "Start fresh"], ["zip", "Import a ZIP"]] as const).map(([value, label]) => (
+              {([["fresh", "Start fresh"], ["zip", "Import a project"]] as const).map(([value, label]) => (
                 <button
                   key={value}
                   type="button"
@@ -5160,7 +5352,7 @@ export default function ResearchStudioPage() {
                 <input type="file" accept=".zip,application/zip" className="sr-only" onChange={(e) => { chooseZip(e.target.files?.[0]); e.currentTarget.value = ""; }} />
                 <span className="block font-semibold">{newProjectZip ? newProjectZip.name : "Choose a ZIP file, or drop it here"}</span>
                 <span className="mt-1 block text-xs text-muted-foreground">
-                  {newProjectZip ? "Click to choose a different file" : "From Overleaf: open your project, then download its source as a ZIP."}
+                  {newProjectZip ? "Click to choose a different file" : "Moving from another editor? Download your project there as a ZIP, then add it here."}
                 </span>
               </label>
             ) : null}
@@ -5510,7 +5702,7 @@ export default function ResearchStudioPage() {
         headers: await terminalHeaders(),
         body: JSON.stringify({
           sessionId,
-          files: projectEntries.filter((e) => e.kind === "file").map((e) => ({ path: e.path, content: e.content })),
+          files: rememberSentFiles(),
           folders: projectEntries.filter((e) => e.kind === "folder").map((e) => e.path),
         }),
       }).catch(() => {});
@@ -5522,9 +5714,7 @@ export default function ResearchStudioPage() {
       }).catch(() => {});
       // A program from the last run may still be waiting for input. Stop it, or
       // it would read this command as its input.
-      // eslint-disable-next-line no-control-regex
-      const tail = termTailRef.current.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "");
-      if (sessionExisted && tail && !/[$#] $/.test(tail)) {
+      if (sessionExisted && terminalTail() && !atPrompt()) {
         await send("\u0003");
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
@@ -6906,12 +7096,12 @@ export default function ResearchStudioPage() {
     }
   }
 
+  const updateAssessData = useCallback((update: (now: MarkSheetData) => MarkSheetData) => setAssessData((now) => (now ? update(now) : now)), []);
+
   async function openAssess(groupId: string) {
     setAssessGroupOpen(groupId);
     setAssessData(null);
     setAssessNotice("");
-    setAssessType("all");
-    setAssessSearch("");
     try {
       const res = await fetch(`/api/groups/assess?group=${encodeURIComponent(groupId)}`);
       if (!res.ok) throw new Error();
@@ -6935,47 +7125,6 @@ export default function ResearchStudioPage() {
     } catch (error) {
       setScoresNotice(error instanceof Error ? error.message : "Couldn't load your scores.");
     }
-  }
-
-  async function saveSingleMark(itemId: number, studentId: string, score: number | null) {
-    if (!assessGroupOpen) return;
-    try {
-      const res = await fetch("/api/groups/assess", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ groupId: assessGroupOpen, marks: [{ itemId, studentId, score }] }),
-      });
-      if (res.ok) showToast("Mark saved", "success");
-      else showToast("Couldn't save the mark", "error");
-    } catch {
-      showToast("Couldn't save the mark", "error");
-    }
-  }
-
-  function setMark(itemId: number, studentId: string, value: string) {
-    const score = value.trim() === "" ? null : Number(value);
-    setAssessData((cur) =>
-      cur
-        ? {
-            ...cur,
-            marks: [
-              ...cur.marks.filter((m) => !(m.itemId === itemId && m.studentId === studentId)),
-              { itemId, studentId, score },
-            ],
-          }
-        : cur
-    );
-    // Save shortly after the user stops typing.
-    if (assessSaveTimerRef.current) clearTimeout(assessSaveTimerRef.current);
-    assessSaveTimerRef.current = setTimeout(() => {
-      void saveSingleMark(itemId, studentId, score);
-    }, 700);
-  }
-
-  function blurMark(itemId: number, studentId: string, value: string) {
-    if (assessSaveTimerRef.current) clearTimeout(assessSaveTimerRef.current);
-    const score = value.trim() === "" ? null : Number(value);
-    void saveSingleMark(itemId, studentId, score);
   }
 
   function openEditStudent(st: { userId: string; name: string; surname: string; studentId: string; programme: string; groupId?: string }) {
@@ -7912,194 +8061,22 @@ export default function ResearchStudioPage() {
         ) : null}
         {assessGroupOpen ? (
           <Dialog open onOpenChange={(open) => { if (!open) setAssessGroupOpen(null); }}>
-            <DialogContent className="sm:max-w-screen-2xl sm:h-[88vh] flex flex-col overflow-hidden">
-              <DialogHeader>
-                <DialogTitle>{assessGroupOpen === CLASS_ASSESS_GROUP ? "Assess whole class" : `Assess ${groups.find((g) => g.id === assessGroupOpen)?.name || "group"}`}</DialogTitle>
-                <DialogDescription>Enter marks per practical, test, and examination.</DialogDescription>
+            <DialogContent className="flex h-[calc(100dvh-1rem)] max-w-[calc(100%-1rem)] flex-col gap-0 overflow-hidden p-0 sm:h-[88vh] sm:max-w-6xl">
+              <DialogHeader className="px-4 pt-5 pr-12 pb-3 sm:px-6">
+                <DialogTitle className="text-xl font-bold">{assessGroupOpen === CLASS_ASSESS_GROUP ? "Marks for the whole class" : `Marks for ${groups.find((g) => g.id === assessGroupOpen)?.name || "the group"}`}</DialogTitle>
+                <DialogDescription>
+                  {assessGroupOpen !== CLASS_ASSESS_GROUP ? <a href={`/api/groups/assess/export?group=${assessGroupOpen}`} download>Download as Excel</a> : "Every group together."}
+                </DialogDescription>
               </DialogHeader>
-              {!assessData ? (
-                <p style={{ fontSize: 12, color: "var(--text-muted, #64748b)" }}>{assessNotice || "Loading…"}</p>
-              ) : (() => {
-                const practicalCols = assessData.practicals;
-                const testCols = assessData.tests;
-                const examCols = assessData.exams;
-                const columns =
-                  assessType === "practicals"
-                    ? practicalCols
-                    : assessType === "tests"
-                      ? testCols
-                      : assessType === "exams"
-                        ? examCols
-                        : [...practicalCols, ...testCols, ...examCols];
-                // Derived (read-only) columns — Test 3 capped + CA — appear only
-                // in the full "All" sheet, between tests and the exam.
-                const showDerived = assessType === "all";
-                const markMap = new Map(assessData.marks.map((m) => [`${m.itemId}:${m.studentId}`, m.score]));
-                const lockedSet = new Set(assessData.lockedItemIds);
-                const thAttrs = (s: { id: number; title: string; maxMarks: number }) =>
-                  lockedSet.has(s.id)
-                    ? { title: `${s.title} — editing window closed`, glyph: " (locked)" }
-                    : { title: `Max ${s.maxMarks} marks`, glyph: "" };
-                const filtered = filterAssessStudents(assessData.students, assessSearch);
-                const searching = assessSearch.trim().length > 0;
-                const caFor = (st: (typeof filtered)[number]) =>
-                  computeContinuousAssessment(
-                    testCols.map((t) => markMap.get(`${t.id}:${st.studentId}`) ?? null),
-                    practicalCols.map((p) => markMap.get(`${p.id}:${st.studentId}`) ?? null)
-                  );
-                const totalCols = showDerived
-                  ? 1 + practicalCols.length + testCols.length + (testCols.length >= 3 ? 1 : 0) + 1 + examCols.length
-                  : columns.length + 1;
-                return (
-                  <>
-                    <div className="studio-assess-toolbar">
-                      <input
-                        value={assessSearch}
-                        onChange={(e) => setAssessSearch(e.target.value)}
-                        placeholder="Search students..."
-                        className="studio-assess-search"
-                      />
-                      <div className="studio-assess-types">
-                        <Button type="button" variant={assessType === "all" ? "default" : "outline"} size="sm" onClick={() => setAssessType("all")}>All</Button>
-                        <Button type="button" variant={assessType === "practicals" ? "default" : "outline"} size="sm" onClick={() => setAssessType("practicals")}>Practicals</Button>
-                        <Button type="button" variant={assessType === "tests" ? "default" : "outline"} size="sm" onClick={() => setAssessType("tests")}>Tests</Button>
-                        <Button type="button" variant={assessType === "exams" ? "default" : "outline"} size="sm" onClick={() => setAssessType("exams")}>Examinations</Button>
-                      </div>
-                    </div>
-                    <div className="studio-assess-scroll">
-                      <table className="studio-assess-table" style={columns.length < 4 ? { minWidth: 0, width: "auto" } : undefined}>
-                        <thead>
-                          <tr>
-                            <th>Student</th>
-                            {showDerived ? (
-                              <>
-                                {practicalCols.map((s) => {
-                                  const a = thAttrs(s);
-                                  return <th key={s.id} title={a.title}>{s.title}{a.glyph}</th>;
-                                })}
-                                {testCols.flatMap((s, i) => {
-                                  const a = thAttrs(s);
-                                  const cells = [
-                                    <th key={s.id} title={a.title}>{s.title}{a.glyph}</th>,
-                                  ];
-                                  if (i === 2) {
-                                    cells.push(
-                                      <th key={`${s.id}-capped`} title={`Capped at ${TEST3_CAP} marks`}>
-                                        Test 3 capped
-                                      </th>
-                                    );
-                                  }
-                                  return cells;
-                                })}
-                                <th title="Continuous assessment: 0.6 × best 2 of 3 tests (Test 3 capped at 50) + 0.4 × average of practicals">CA</th>
-                                {examCols.map((s) => {
-                                  const a = thAttrs(s);
-                                  return <th key={s.id} title={a.title}>{s.title}{a.glyph}</th>;
-                                })}
-                              </>
-                            ) : (
-                              columns.map((s) => {
-                                const a = thAttrs(s);
-                                return <th key={s.id} title={a.title}>{s.title}{a.glyph}</th>;
-                              })
-                            )}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {filtered.map((st) => (
-                            <tr key={st.userId} className={searching ? "studio-assess-match" : undefined}>
-                              <td className="studio-assess-student">
-                                <span>{st.name} {st.surname}</span>
-                                <span className="studio-assess-sid">{st.group ? `${st.group} · ` : ""}{st.studentId}{st.programme ? ` · ${st.programme}` : ""}</span>
-                                {groupsIsAdmin ? (
-                                  <span style={{ display: "inline-flex", gap: 4, marginTop: 4 }}>
-                                    {(!buttonVisibility || buttonVisibility.editStudent) ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => openEditStudent(st)}
-                                        className="studio-btn studio-btn-ghost"
-                                        style={{ height: 22, fontSize: 10, padding: "0 8px" }}
-                                        title="Edit student details"
-                                      >
-                                        Edit
-                                      </button>
-                                    ) : null}
-                                    {(!buttonVisibility || buttonVisibility.deleteStudent) ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => openDeleteStudent(st)}
-                                        className="studio-btn studio-btn-danger"
-                                        style={{ height: 22, fontSize: 10, padding: "0 8px" }}
-                                        title="Delete student"
-                                      >
-                                        Delete
-                                      </button>
-                                    ) : null}
-                                  </span>
-                                ) : null}
-                              </td>
-                              {(() => {
-                                const renderInput = (s: { id: number; maxMarks: number }) => {
-                                  const val = markMap.get(`${s.id}:${st.studentId}`);
-                                  const locked = lockedSet.has(s.id);
-                                  return (
-                                    <td key={s.id}>
-                                      <input
-                                        type="number"
-                                        min={0}
-                                        max={s.maxMarks}
-                                        value={val == null ? "" : String(val)}
-                                        disabled={locked}
-                                        title={locked ? "Editing window closed" : undefined}
-                                        onChange={(e) => setMark(s.id, st.studentId, e.target.value)}
-                                        onBlur={(e) => blurMark(s.id, st.studentId, e.target.value)}
-                                        className="studio-assess-input"
-                                      />
-                                    </td>
-                                  );
-                                };
-                                if (!showDerived) return columns.map(renderInput);
-                                return (
-                                  <>
-                                    {practicalCols.map(renderInput)}
-                                    {testCols.flatMap((s, i) => {
-                                      const cells = [renderInput(s)];
-                                      if (i === 2) {
-                                        cells.push(
-                                          <td key={`${s.id}-capped`} className="studio-assess-derived">
-                                            {formatCa(capTest3(markMap.get(`${s.id}:${st.studentId}`) ?? null))}
-                                          </td>
-                                        );
-                                      }
-                                      return cells;
-                                    })}
-                                    <td className="studio-assess-derived">{formatCa(caFor(st))}</td>
-                                    {examCols.map(renderInput)}
-                                  </>
-                                );
-                              })()}
-                            </tr>
-                          ))}
-                          {filtered.length === 0 ? (
-                            <tr>
-                              <td colSpan={totalCols} className="studio-assess-empty">No students match your search.</td>
-                            </tr>
-                          ) : null}
-                        </tbody>
-                      </table>
-                    </div>
-                    <DialogFooter>
-                      {assessNotice ? <span style={{ fontSize: 11, color: "var(--text-muted, #64748b)" }}>{assessNotice}</span> : null}
-                      {assessGroupOpen !== CLASS_ASSESS_GROUP ? (
-                        <a href={`/api/groups/assess/export?group=${assessGroupOpen}`} download className="studio-btn studio-btn-secondary" style={{ height: 30, fontSize: 11, padding: "0 10px", textDecoration: "none" }}>
-                          Export Excel
-                        </a>
-                      ) : null}
-                      <Button variant="outline" onClick={() => setAssessGroupOpen(null)}>Close</Button>
-                    </DialogFooter>
-                  </>
-                );
-              })()}
+              {assessData ? (
+                <MarkEntry
+                  groupId={assessGroupOpen}
+                  data={assessData}
+                  onData={updateAssessData}
+                  onEditStudent={groupsIsAdmin && (!buttonVisibility || buttonVisibility.editStudent) ? openEditStudent : undefined}
+                  onDeleteStudent={groupsIsAdmin && (!buttonVisibility || buttonVisibility.deleteStudent) ? openDeleteStudent : undefined}
+                />
+              ) : <p className="px-6 pb-6">{assessNotice || "Loading…"}</p>}
             </DialogContent>
           </Dialog>
         ) : null}
@@ -8764,7 +8741,7 @@ export default function ResearchStudioPage() {
                 { label: <>Export to Markdown</>, action: () => { setOpenMenu(""); void exportDocument("md"); } },
               ] as any[] : []),
               "-",
-              { label: <>Import from Overleaf or ZIP</>, action: () => { setOpenMenu(""); createNewProject("zip"); } },
+              { label: <>Import a project</>, action: () => { setOpenMenu(""); createNewProject("zip"); } },
               "-",
               { label: <>Push to GitHub <kbd className="studio-menu-kbd">Ctrl+S</kbd></>, action: () => { setOpenMenu(""); void handlePushButton(); } },
               { label: <>Open from GitHub</>, action: () => { setOpenMenu(""); void openFromGithub(); } },
@@ -8799,6 +8776,7 @@ export default function ResearchStudioPage() {
               { label: "Symbols", action: () => { setOpenMenu(""); setLatexTool("symbols"); } },
               { label: "Table from cells or Excel", action: () => { setOpenMenu(""); setLatexTool("table"); } },
               { label: "Citation", action: () => { setOpenMenu(""); insertEditorSnippet({ before: "\\cite{", after: "}" }); } },
+              { label: "Find papers for this sentence", action: () => { setOpenMenu(""); void findPapers(true); } },
               { label: "Citation from DOI", action: () => { setOpenMenu(""); void importCitationFromDoi(); } },
               { label: "CSV to LaTeX table", action: () => { setOpenMenu(""); void generateLatexTableFromCsv(); } },
               { label: "Reference", action: () => { setOpenMenu(""); insertEditorSnippet({ before: "\\ref{", after: "}", placeholder: "key" }); } },
@@ -8848,6 +8826,12 @@ export default function ResearchStudioPage() {
               "-",
               { label: "Version History", action: () => { setOpenMenu(""); setHistoryOpen(true); } },
               ...(!isCodeMode ? [{ label: spellcheckEnabled ? "Disable Spell Check" : "Enable Spell Check", action: () => { setOpenMenu(""); setSpellcheckEnabled((v) => !v); } }] as any[] : []),
+              ...(!isCodeMode ? [{ label: suggestReferences ? "Stop Suggesting References" : "Suggest References", action: () => {
+                setOpenMenu("");
+                localStorage.setItem("studio-suggest-references", suggestReferences ? "off" : "on");
+                setSuggestReferences(!suggestReferences);
+                setSuggested(null);
+              } }] as any[] : []),
               { label: "Keyboard Shortcuts", action: () => { setOpenMenu(""); setShowShortcuts(!showShortcuts); } },
               "-",
               ...(isPhone ? [
@@ -9379,11 +9363,12 @@ export default function ResearchStudioPage() {
                 onFontSizeChange={setEditorFontSize}
                 completionContext={completionContext}
                 spellcheckEnabled={spellcheckEnabled}
+                extensions={starExtension}
                 className="studio-editor-codemirror"
               />
               {collabCursors.length > 0 ? (
                 <div className="studio-collab-cursors">
-                  {collabCursors.map((c) => {
+                  {collabCursors.filter((c) => c.filePath === activePath).map((c) => {
                     const clampedPos = Math.min(Math.max(0, c.cursorPos), editorViewRef.current?.state.doc.length ?? 0);
                     const coords = editorViewRef.current?.coordsAtPos(clampedPos);
                     const rect = editorViewRef.current?.dom.getBoundingClientRect();
@@ -9411,6 +9396,19 @@ export default function ResearchStudioPage() {
 
           {!problemsHidden && !(isPhone && (isCodeMode || typing)) ? (
             <ProblemsPanel problems={problems} currentPath={activePath} onOpen={openProblem} onClose={() => setProblemsHidden(true)} />
+          ) : null}
+
+          {isPaper && currentAccessLevel !== "read" ? (
+            <ReferencePanel
+              papers={suggested?.documentKey === `${activeProjectId}:${activePath}` ? suggested.papers : []}
+              toReview={toReview}
+              view={referenceView}
+              citing={citingDoi}
+              onView={setReferenceView}
+              onCite={(paper) => void citePaper(paper)}
+              onDismiss={() => { setSuggested(null); setReferenceView(null); }}
+              onReviewed={reviewReference}
+            />
           ) : null}
 
           {/* Status bar */}

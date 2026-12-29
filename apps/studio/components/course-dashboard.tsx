@@ -22,6 +22,7 @@ import CourseCycle, { CycleState } from "@/components/course-cycle";
 import type { CourseTiming } from "@/lib/course-period";
 import type { Cycle } from "@/lib/course-period-store";
 import CourseInvite from "@/components/course-invite";
+import CourseEarlySigns from "@/components/course-early-signs";
 import CoursePath, { type PathStop } from "@/components/course-path";
 import GroupWire from "@/components/group-wire";
 import { CourseArt } from "@/components/drawings";
@@ -125,6 +126,8 @@ export default function CourseDashboard({
           </CardContent>
         </Card>
       ) : null}
+
+      {isTeacher && groupCount && !closed ? <CourseEarlySigns courseId={course.id} /> : null}
 
       {isTeacher && !closed ? (
         <Card id="invite" className="scroll-mt-6 overflow-hidden">
