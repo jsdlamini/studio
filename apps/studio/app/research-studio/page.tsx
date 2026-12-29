@@ -1444,6 +1444,7 @@ export default function ResearchStudioPage() {
   // The last things the terminal printed, and what the current run printed.
   const termTailRef = useRef("");
   const termInputRef = useRef("");
+  const [checkMemory, setCheckMemory] = useState(() => typeof window === "undefined" || localStorage.getItem("studio-check-memory") !== "off");
   const [suggestReferences, setSuggestReferences] = useState(() => typeof window === "undefined" || localStorage.getItem("studio-suggest-references") !== "off");
   const [suggested, setSuggested] = useState<{ documentKey: string; spot: CiteSpot; papers: Paper[] } | null>(null);
   const [referenceView, setReferenceView] = useState<"suggest" | "review" | null>(null);
@@ -1452,7 +1453,7 @@ export default function ResearchStudioPage() {
   const paperSearchRef = useRef(0);
   const sentFilesRef = useRef<ReadonlyMap<string, string>>(new Map());
   const termSendingRef = useRef(false);
-  const runOutputRef = useRef<{ language: "python" | "cpp"; text: string } | null>(null);
+  const runOutputRef = useRef<{ language: "python" | "cpp"; text: string; report?: string } | null>(null);
   const runCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [problems, setProblems] = useState<Problem[]>([]);
   const [problemsHidden, setProblemsHidden] = useState(false);
@@ -4519,7 +4520,7 @@ export default function ResearchStudioPage() {
     if (run) run.text = (run.text + fresh).slice(-60_000);
     if (runCheckTimerRef.current) clearTimeout(runCheckTimerRef.current);
     runCheckTimerRef.current = setTimeout(() => {
-      if (run && runOutputRef.current === run) setProblems(runProblems(run.text, run.language));
+      if (run && runOutputRef.current === run) setProblems(runProblems(run.text, run.language, run.report));
       if (atPrompt()) void collectSavedFiles();
     }, 250);
   }
@@ -4540,18 +4541,35 @@ export default function ResearchStudioPage() {
   const collectSavedFiles = useEffectEvent(async () => {
     const sessionId = termSessionRef.current;
     const projectId = activeProjectId;
-    if (!sessionId || currentAccessLevel === "read") return;
+    if (!sessionId) return;
     try {
       const res = await fetch("/api/terminal/changes", {
         method: "POST",
         headers: await terminalHeaders(),
         body: JSON.stringify({ sessionId }),
       });
-      const data = (await res.json()) as { files?: ChangedFile[]; tooBig?: string[] };
-      if (termSessionRef.current !== sessionId || (!data.files?.length && !data.tooBig?.length)) return;
+      const data = (await res.json()) as { files?: ChangedFile[]; tooBig?: string[]; report?: string };
+      if (termSessionRef.current !== sessionId) return;
+      if (data.report) explainMemoryReport(data.report);
+      if (currentAccessLevel === "read" || (!data.files?.length && !data.tooBig?.length)) return;
       placeSavedFiles(projectId, data.files ?? [], data.tooBig ?? []);
     } catch { /* the files stay in the terminal */ }
   });
+
+  // The memory checker stops a C++ program without a word in the terminal.
+  function explainMemoryReport(report: string) {
+    const run = runOutputRef.current;
+    if (run?.language !== "cpp") return;
+    run.report = report;
+    const found = runProblems(run.text, "cpp", report);
+    setProblems(found);
+    // The last mistake is the one that stopped it.
+    const stopped = /ERROR: AddressSanitizer/.test(report);
+    const first = stopped ? found.filter((p) => p.severity === "error").at(-1) : found.find((p) => /never deleted/.test(p.message));
+    if (!first) return;
+    const where = first.line ? `${first.path}, line ${first.line}: ` : "";
+    writeToTerm(`\r\n\u001b[1m${stopped ? "Stopped. " : ""}${where}${first.tip || first.message}\u001b[0m\r\n$ `);
+  }
 
   const placeSavedFiles = useEffectEvent((projectId: string, files: ChangedFile[], tooBig: string[]) => {
     if (projectId !== activeProjectId) return;
@@ -5686,7 +5704,7 @@ export default function ResearchStudioPage() {
     const lang: "python" | "cpp" = activeEntry.path.endsWith(".py") ? "python"
       : /\.(cpp|cc|cxx|c|h|hpp)$/i.test(activeEntry.path) || editorMode === "cpp" ? "cpp"
       : "python";
-    const command = runCommandFor(activeEntry, projectEntries, lang);
+    const command = runCommandFor(activeEntry, projectEntries, lang, checkMemory);
     const wantsInput = readsInput(code, lang);
     termWantsFocusRef.current = wantsInput;
     setTermAsks(wantsInput);
@@ -8909,6 +8927,11 @@ export default function ResearchStudioPage() {
                 localStorage.setItem("studio-suggest-references", suggestReferences ? "off" : "on");
                 setSuggestReferences(!suggestReferences);
                 setSuggested(null);
+              } }] as any[] : []),
+              ...(editorMode === "cpp" ? [{ label: checkMemory ? "Run Faster, Without Memory Checks" : "Check Memory When Running", action: () => {
+                setOpenMenu("");
+                localStorage.setItem("studio-check-memory", checkMemory ? "off" : "on");
+                setCheckMemory(!checkMemory);
               } }] as any[] : []),
               { label: "Keyboard Shortcuts", action: () => { setOpenMenu(""); setShowShortcuts(!showShortcuts); } },
               "-",

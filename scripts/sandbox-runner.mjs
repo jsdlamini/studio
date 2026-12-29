@@ -343,7 +343,15 @@ const CHANGES_HELPER = `
 const fs = require("fs"), path = require("path"), crypto = require("crypto");
 const { known, maxFile, maxTotal, maxFiles } = JSON.parse(fs.readFileSync(0, "utf8"));
 const files = [], tooBig = [];
-let total = 0, seen = 0;
+let total = 0, seen = 0, report = "";
+// What the C++ memory checker found since the last call.
+for (const name of fs.readdirSync(".").filter((n) => /^\\.studio-check\\.\\d+$/.test(n)).slice(0, 20)) try {
+  const fd = fs.openSync(name, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  const part = Buffer.alloc(32768);
+  if (report.length < 65536) report += part.toString("utf8", 0, fs.readSync(fd, part));
+  fs.closeSync(fd);
+  fs.unlinkSync(name);
+} catch {}
 const walk = (dir, depth) => {
   let list = [];
   try { list = fs.readdirSync(dir || ".", { withFileTypes: true }); } catch {}
@@ -371,7 +379,7 @@ const walk = (dir, depth) => {
   }
 };
 walk("", 0);
-process.stdout.write(JSON.stringify({ files, tooBig: tooBig.slice(0, 20) }));
+process.stdout.write(JSON.stringify({ files, tooBig: tooBig.slice(0, 20), report }));
 `;
 
 /** Files made or changed since the last sync or the last call. */
@@ -388,7 +396,7 @@ async function collectChanges(session) {
   for (const f of found.files) session.known.set(f.path, f.hash);
   // Say it once for each file, not after every run.
   for (const path of found.tooBig) session.known.set(path, "too big");
-  return { files: found.files.map(({ path, b64 }) => ({ path, b64 })), tooBig: found.tooBig };
+  return { files: found.files.map(({ path, b64 }) => ({ path, b64 })), tooBig: found.tooBig, report: found.report };
 }
 
 async function isPlainPath(root, rel) {
@@ -431,6 +439,13 @@ function sandboxedEnv(tempDir, extra = {}) {
     LESS: "-FRX",
     ...extra,
   };
+}
+
+// The C++ memory checker writes its long report to a file, which the editor
+// explains, instead of filling the terminal. A leak never changes the result.
+function memoryCheckEnv(dir) {
+  const log = `log_path=${join(dir, ".studio-check")}`;
+  return { ASAN_OPTIONS: `${log}:handle_abort=1:print_legend=0:detect_stack_use_after_return=1:quarantine_size_mb=16`, LSAN_OPTIONS: "exitcode=0", UBSAN_OPTIONS: log };
 }
 
 async function runPython(mainPath, { dir: tempDir, uid }, stdin = "") {
@@ -1029,7 +1044,7 @@ async function handle(req, res) {
     const child = spawn(bin, argv, {
       ...identity(job.uid),
       cwd: tempDir,
-      env: sandboxedEnv(tempDir, { PS1: "$ ", HOME: tempDir, TERM: "xterm-256color" }),
+      env: sandboxedEnv(tempDir, { PS1: "$ ", HOME: tempDir, TERM: "xterm-256color", ...memoryCheckEnv(tempDir) }),
       stdio: ["pipe", "pipe", "pipe"],
       detached: true,
     });

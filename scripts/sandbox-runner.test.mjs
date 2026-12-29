@@ -268,3 +268,21 @@ test("draws the figures and data tables a paper asks for", { skip: spawnSync("py
   assert.match(r.failed[0].error, /did not draw the figure figures\/plot-3.png/);
   assert.equal(r.values[0].text, "\\begin{tabular}{lr}\\hline site & rain \\\\ \\hline A & 2 \\\\ B & -- \\\\ \\hline\\end{tabular}");
 });
+
+test("the memory checker's report reaches the editor, not the terminal", { skip: !has("g++") }, async () => {
+  const content = "#include <iostream>\nint main() {\n  int* p = new int(5);\n  delete p;\n  std::cout << *p;\n}\n";
+  const term = await call("/term", { files: [{ path: "main.cpp", content }] });
+  await sleep(400);
+  await call("/term/stdin", { sessionId: term.sessionId, data: "g++ -g -fsanitize=address,undefined -o program main.cpp && ./program; echo ended\r" });
+  let output = "";
+  for (let i = 0; i < 60 && !/\rended/.test(output); i++) {
+    await sleep(250);
+    output = (await call("/term/poll", { sessionId: term.sessionId, since: 0 })).output;
+  }
+  assert.doesNotMatch(output, /AddressSanitizer/);
+  const changed = await call("/term/changes", { sessionId: term.sessionId });
+  assert.match(changed.report, /heap-use-after-free[\s\S]*main\.cpp:5/);
+  assert.deepEqual(changed.files, []);
+  assert.equal((await call("/term/changes", { sessionId: term.sessionId })).report, "");
+  await call("/term/kill", { sessionId: term.sessionId });
+});
