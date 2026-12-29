@@ -70,13 +70,28 @@ describe("GET /api/project-assets (rehydration)", () => {
     expect(response.status).toBe(400);
   });
 
-  it("clears the project directory on DELETE so a full re-upload starts clean", async () => {
-    await DELETE(jsonRequest("DELETE", "http://localhost:3000/api/project-assets", { projectId }));
-    const response = await GET(
-      new Request(`http://localhost:3000/api/project-assets?projectId=${projectId}`)
-    );
-    const payload = (await response.json()) as { files?: unknown[] };
-    expect(payload.files).toEqual([]);
+  const stored = async () => {
+    const response = await GET(new Request(`http://localhost:3000/api/project-assets?projectId=${projectId}`));
+    return ((await response.json()) as { files: Array<{ path: string }> }).files.map((f) => f.path).sort();
+  };
+  const remove = async (body: unknown) => (await DELETE(jsonRequest("DELETE", "http://localhost:3000/api/project-assets", body))).status;
+
+  it("keeps the other pictures when one is added", async () => {
+    await POST(jsonRequest("POST", "http://localhost:3000/api/project-assets", { projectId, files: [{ path: "new.png", content: RED_PNG_B64 }] }));
+    expect(await stored()).toEqual(["images/ch1/fig.png", "logo.png", "new.png"]);
+  });
+
+  it("never clears a whole project", async () => {
+    for (const body of [{ projectId }, { projectId, paths: "logo.png" }, { projectId: "", paths: ["logo.png"] }]) expect(await remove(body)).toBe(400);
+    expect(await remove({ projectId, paths: ["", ".", "images", "images/ch1", null, "missing.png"] })).toBe(200);
+    expect(await stored()).toEqual(["images/ch1/fig.png", "logo.png", "new.png"]);
+  });
+
+  it("removes only the named pictures, and only inside the project", async () => {
+    expect(await remove({ projectId: "other", paths: [`../${projectId}/logo.png`] })).toBe(200);
+    expect(await stored()).toContain("logo.png");
+    expect(await remove({ projectId, paths: ["logo.png"] })).toBe(200);
+    expect(await stored()).toEqual(["images/ch1/fig.png", "new.png"]);
   });
 
   afterAll(async () => {
