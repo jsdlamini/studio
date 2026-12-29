@@ -787,6 +787,9 @@ export const MIGRATIONS: string[] = [
   `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS previous_closes_at TIMESTAMPTZ`,
   `CREATE UNIQUE INDEX IF NOT EXISTS wiserfiles_courses_code_period_key ON wiserfiles_courses (code, institution, period)`,
   `ALTER TABLE wiserfiles_courses DROP CONSTRAINT IF EXISTS wiserfiles_courses_code_institution_key`,
+
+  // Which file a partner is in, so their cursor only shows in that file.
+  `ALTER TABLE wiserfiles_collab_presence ADD COLUMN IF NOT EXISTS file_path TEXT NOT NULL DEFAULT ''`,
 ];
 
 let migrationPromise: Promise<void> | null = null;

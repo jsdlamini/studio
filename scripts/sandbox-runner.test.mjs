@@ -102,9 +102,9 @@ test("terminal file sync cannot be tricked into writing elsewhere", { skip: !isR
   await call("/term/files", { sessionId, files: [{ path: "link.txt", content: "x" }, { path: "ok.txt", content: "synced" }] });
   await call("/term/stdin", { sessionId, data: "cat ok.txt; ls /etc/sandbox-escape\n" });
   await sleep(500);
-  const { stdout } = await call("/term/poll", { sessionId });
-  assert.match(stdout, /synced/);
-  assert.match(stdout, /No such file/);
+  const { output } = await call("/term/poll", { sessionId });
+  assert.match(output, /synced/);
+  assert.match(output, /No such file/);
   await call("/term/kill", { sessionId });
 });
 
@@ -125,8 +125,14 @@ test("unit-test grading passes good code and fails bad code", { skip: spawnSync(
 });
 
 test("draws figures", { skip: spawnSync("python3", ["-c", "import matplotlib"]).status !== 0 }, async () => {
-  const { png } = await call("/figure", { code: "import matplotlib.pyplot as plt\nplt.plot([1,2])\nplt.savefig('figure_0.png')" });
+  const { png } = await call("/figure", { code: "import matplotlib.pyplot as plt\nplt.plot([1,2])" });
   assert.equal(Buffer.from(png, "base64").subarray(1, 4).toString(), "PNG");
+  // The project's own data and modules are there, and errors name the real line.
+  const files = [{ path: "data.csv", content: "1\n2\n" }, { path: "src/helper.py", content: "def load():\n    return [int(x) for x in open('data.csv')]\n" }];
+  const drawn = await call("/figure", { files, mainPath: "src/plot.py", code: "from helper import load\nplt.plot(load())" });
+  assert.equal(drawn.error, undefined);
+  assert.match((await call("/figure", { files, mainPath: "src/plot.py", code: "x = 1\nprint(nope)" })).error, /src\/plot\.py", line 2/);
+  assert.match((await call("/figure", { code: "print(1)" })).error, /did not draw a figure/);
 });
 
 test("compiles LaTeX, reuses builds and keeps projects apart", { skip: !has("latexmk") }, async () => {
@@ -144,4 +150,71 @@ test("compiles LaTeX, reuses builds and keeps projects apart", { skip: !has("lat
     const snoop = await compile("c", `\\input{/tmp/sandbox-latex/${"a".repeat(64)}/main.tex}`, { fresh: true });
     assert.equal(snoop.failed, true);
   }
+});
+
+const terminal = async (files = []) => {
+  const { sessionId } = await call("/term", { files });
+  let since = 0;
+  const read = async () => {
+    const r = await call("/term/poll", { sessionId, since });
+    since = r.next;
+    return r;
+  };
+  // Types a command and reads until it prints the marker.
+  const run = async (command) => {
+    await call("/term/stdin", { sessionId, data: `${command}; echo do''ne\n` });
+    let output = "", skipped = 0;
+    for (let i = 0; i < 100 && !/^done\r?$/m.test(output); i++) {
+      await sleep(50);
+      const r = await read();
+      output += r.output;
+      skipped += r.skipped;
+    }
+    return { output, skipped };
+  };
+  return { sessionId, run, changes: () => call("/term/changes", { sessionId }), kill: () => call("/term/kill", { sessionId }) };
+};
+
+test("the terminal still answers after a program prints a lot", async () => {
+  const t = await terminal([{ path: "big.py", content: "for i in range(60000): print('line', i)\n" }]);
+  const big = await t.run("python3 big.py");
+  assert.match(big.output, /line 59999/);
+  assert.match((await t.run("echo HELLO")).output, /^HELLO/m);
+  await t.kill();
+});
+
+test("files a program saves come back once", async () => {
+  const t = await terminal([
+    { path: "main.py", content: "open('out.csv','w').write('a,b')\nopen('notes.txt','a').write('!')\nimport os\nos.makedirs('plots',exist_ok=True)\nopen('plots/p.png','wb').write(b'\\x89PNG\\x00')\n" },
+    { path: "notes.txt", content: "hi" },
+    { path: "dot.png", content: b64("\x00\x01pic"), encoding: "base64" },
+  ]);
+  assert.deepEqual((await t.changes()).files, []);
+  await t.run("python3 main.py; ln -s /etc/passwd link.txt; wc -c dot.png");
+  const { files } = await t.changes();
+  assert.deepEqual(files.map((f) => f.path).sort(), ["notes.txt", "out.csv", "plots/p.png"]);
+  assert.equal(Buffer.from(files.find((f) => f.path === "notes.txt").b64, "base64").toString(), "hi!");
+  assert.deepEqual((await t.changes()).files, []);
+  await t.kill();
+});
+
+test("exports a paper to Word and Markdown", { skip: !has("pandoc") }, async () => {
+  const paper = String.raw`\documentclass{article}\begin{document}\section{Rain}\input{body}\bibliography{refs}\end{document}`;
+  const files = [
+    { path: "main.tex", content: paper },
+    { path: "body.tex", content: String.raw`Rain fell \cite{dube}, so $x^2$. \includegraphics{gone.png}` },
+    { path: "refs.bib", content: "@article{dube, author={Dube, T.}, title={Rainfall}, journal={J}, year={2020}}" },
+  ];
+  const md = await call("/export", { files, rootFile: "main.tex", format: "md" });
+  const text = Buffer.from(md.file, "base64").toString();
+  assert.match(text, /# Rain/);
+  assert.match(text, /\$x\^2\$/);
+  assert.match(text, /Dube/);
+  const docx = await call("/export", { files, rootFile: "main.tex", format: "docx" });
+  assert.equal(Buffer.from(docx.file, "base64").subarray(0, 2).toString(), "PK");
+  assert.deepEqual(docx.missing, ["gone.png"]);
+  const badBib = await call("/export", { files: [...files.slice(0, 2), { path: "refs.bib", content: "@article{dube, author={" }], rootFile: "main.tex", format: "md" });
+  assert.match(Buffer.from(badBib.file, "base64").toString(), /# Rain/);
+  assert.equal(badBib.references, false);
+  assert.equal((await call("/export", { files, rootFile: "main.tex", format: "constructor" })).status, 400);
 });
