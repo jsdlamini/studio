@@ -13,7 +13,8 @@ import { explainError, type ErrorHelp } from "@/lib/error-help";
 import { challengeTests } from "@/lib/learn-check";
 import { currentLesson, LEARN_SECTIONS, solvedIn, type LearnLanguage, type LearnLesson } from "@/lib/learn-curriculum";
 import FlyingBird from "@/components/flying-bird";
-import { BirdCredit, lessonWord, WellDone, WordCard } from "@/components/drawings";
+import { StudioFooter } from "@/components/site-footer";
+import { lessonWord, WellDone, WordCard } from "@/components/drawings";
 import { formatDue } from "@/lib/due";
 import { GOALS, levelFor } from "@/lib/learn-game";
 import type { Award, LearnProgress } from "@/lib/learn-store";
@@ -207,7 +208,6 @@ export function LearnStudio({ onBack, isSignedIn, userId, resume = false }: { on
                 </div>
               </div>
               <Path lessons={lessons} solved={solved} onOpen={openLesson} />
-              <BirdCredit className={styles.credit} />
             </div>
             <aside className={styles.side}>
               {isSignedIn ? (
@@ -248,6 +248,7 @@ export function LearnStudio({ onBack, isSignedIn, userId, resume = false }: { on
               ) : null}
             </aside>
           </div>
+          <StudioFooter inside />
         </main>
       )}
       {askToSignIn ? <SignInDialog onClose={() => setAskToSignIn(false)} /> : null}
