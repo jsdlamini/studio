@@ -22,9 +22,9 @@ export function isPdfName(name: string): boolean {
   return /\.pdf$/i.test(name);
 }
 
-// Raster images and PDFs must travel as base64; everything else is read as text.
-export function classifyUpload(name: string): "image" | "pdf" | "text" {
+// Raster images, PDFs and fonts must travel as base64; everything else is read as text.
+export function classifyUpload(name: string): "image" | "binary" | "text" {
   if (isRasterImageName(name)) return "image";
-  if (isPdfName(name)) return "pdf";
+  if (isPdfName(name) || /\.(ttf|otf)$/i.test(name)) return "binary";
   return "text";
 }

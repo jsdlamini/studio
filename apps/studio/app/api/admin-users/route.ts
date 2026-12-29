@@ -38,24 +38,19 @@ export async function GET() {
     const localByUserId = new Map(localUsers.map((u) => [u.user_id, u]));
 
     const users = clerkUsers
-      .map((u) => {
-        const localUser = localByUserId.get(u.id);
-        const created = localUser?.created_at ?? new Date(u.createdAt);
-        return {
-          user_id: u.id,
-          email: u.emailAddresses[0]?.emailAddress || "",
-          role: localUser?.role || "user",
-          // `created_at` comes back as a Date from Postgres but as a string from
-          // Clerk, so normalise both to ISO strings before sorting.
-          created_at: created instanceof Date ? created.toISOString() : String(created),
-        };
-      })
-      .sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
+      .map((u) => ({
+        user_id: u.id,
+        name: [u.firstName, u.lastName].filter(Boolean).join(" ") || u.username || "",
+        email: (u.primaryEmailAddress ?? u.emailAddresses[0])?.emailAddress || "",
+        role: localByUserId.get(u.id)?.role || "user",
+        created_at: new Date(u.createdAt).toISOString(),
+        isSelf: u.id === access.userId,
+      }));
 
     return Response.json({ users });
   } catch (error) {
     console.error("[admin-users] failed to list users:", error);
-    return jsonError(error instanceof Error ? error.message : "Could not load users.", 500);
+    return jsonError("The accounts could not be loaded.", 500);
   }
 }
 
@@ -71,9 +66,16 @@ export async function POST(request: Request) {
   if (!targetId || !role) return jsonError("userId and role required", 400);
   if (!["admin", "assistant", "user"].includes(role)) return jsonError("Invalid role", 400);
 
-  const client = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY || "" });
-  const targetUser = await client.users.getUser(targetId);
-  const email = targetUser.emailAddresses[0]?.emailAddress || "";
-  await setUserRole(targetId, role as "admin" | "assistant" | "user", email);
+  // Otherwise the last admin could lock everyone out of the dashboard.
+  if (targetId === access.userId) return jsonError("You can't change your own role. Ask another admin.", 400);
+
+  try {
+    const client = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY || "" });
+    const target = await client.users.getUser(targetId);
+    await setUserRole(targetId, role as "admin" | "assistant" | "user", (target.primaryEmailAddress ?? target.emailAddresses[0])?.emailAddress || "");
+  } catch (error) {
+    console.error("[admin-users] failed to change a role:", error);
+    return jsonError("The role was not changed. Try again.", 500);
+  }
   return Response.json({ ok: true, userId: targetId, role });
 }
