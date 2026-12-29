@@ -151,6 +151,9 @@ describe.runIf(process.env.DATABASE_URL)("MIGRATIONS idempotency (integration)",
     );
 
     await db.query(
+      `INSERT INTO wiserfiles_groups (id, name, course_id) SELECT 'g1', 'Group 1', course_id FROM wiserfiles_cohorts WHERE slug = 'csc111'`,
+    );
+    await db.query(
       `INSERT INTO wiserfiles_group_members (user_id, group_id, student_id)
        VALUES ('gm-user-1', 'g1', 'S123'), ('gm-user-2', 'g1', 'S123')`,
     );

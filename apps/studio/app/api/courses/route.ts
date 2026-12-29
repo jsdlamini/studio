@@ -1,7 +1,9 @@
 import { auth } from "@clerk/nextjs/server";
 import { randomBytes } from "node:crypto";
 import { removeCourseFiles } from "@/lib/course-teaching";
-import { db, ensureMigrated } from "@/lib/db";
+import { db, ensureMigrated, VISIBLE_TO_MEMBER } from "@/lib/db";
+import { readPeriod } from "@/lib/course-period";
+import { closeNow, handBack, openNow, periodTaken, startCycle, setPeriod, toTiming } from "@/lib/course-period-store";
 import { newJoinCode } from "@/lib/join-code";
 import { claimClassListPlaces } from "@/lib/course-enrolment";
 import { readJoinPolicy } from "@/lib/class-list";
@@ -51,8 +53,8 @@ export async function GET(request: Request) {
     const member = await db.query(
       `SELECT e.role, e.status, e.student_id
        FROM wiserfiles_enrollments e
-       JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
-       WHERE c.course_id = $1 AND e.user_id = $2 AND e.status = 'active'
+       JOIN wiserfiles_cohorts c ON c.id = e.cohort_id JOIN wiserfiles_courses co ON co.id = c.course_id
+       WHERE c.course_id = $1 AND e.user_id = $2 AND e.status = 'active' AND ${VISIBLE_TO_MEMBER}
        ORDER BY e.joined_at DESC LIMIT 1`,
       [courseId, userId]
     );
@@ -93,7 +95,7 @@ export async function GET(request: Request) {
   const isAdmin = (await getUserRole(userId)) === "admin";
   const canCreate = isAdmin || (await isLecturerOrAdmin(userId));
   const courses = await db.query(
-    `SELECT c.id, c.code, c.title, c.institution, c.owner_id,
+    `SELECT c.id, c.code, c.title, c.institution, c.owner_id, c.period, c.opens_at, c.closes_at,
             (SELECT id FROM wiserfiles_cohorts WHERE course_id = c.id ORDER BY id LIMIT 1) AS cohort_id,
             (SELECT join_code FROM wiserfiles_cohorts WHERE course_id = c.id ORDER BY id LIMIT 1) AS join_code,
             (SELECT role FROM wiserfiles_enrollments e
@@ -112,8 +114,9 @@ export async function GET(request: Request) {
         OR c.owner_id = $2
         OR EXISTS (SELECT 1 FROM wiserfiles_enrollments e3
                    JOIN wiserfiles_cohorts ch3 ON ch3.id = e3.cohort_id
-                   WHERE ch3.course_id = c.id AND e3.user_id = $2 AND e3.status = 'active')
-     ORDER BY c.id DESC`,
+                   WHERE ch3.course_id = c.id AND e3.user_id = $2 AND e3.status = 'active'
+                     AND (e3.role <> 'student' OR c.opens_at IS NULL OR c.opens_at <= NOW()))
+     ORDER BY (c.closes_at IS NOT NULL AND c.closes_at <= NOW()), c.id DESC`,
     [isAdmin, userId]
   );
 
@@ -136,6 +139,7 @@ export async function GET(request: Request) {
         code: r.code,
         title: r.title,
         institution: r.institution,
+        timing: toTiming(r),
         owner_id: r.owner_id,
         cohort_id: r.cohort_id,
         member_count: r.member_count,
@@ -150,15 +154,16 @@ export async function GET(request: Request) {
   });
 }
 
-/** Each code can be used once per institution, so say how to get past that. */
-async function codeInUse(code: string, institution: string, exceptId = 0): Promise<Response | null> {
-  const same = await db.query(
-    `SELECT 1 FROM wiserfiles_courses WHERE code = $1 AND institution = $2 AND id <> $3`,
-    [code, institution, exceptId]
-  );
-  if (!same.rows.length) return null;
+/** Each code can be used once per institution and period, so say how to get past that. */
+async function codeInUse(code: string, institution: string, period: string, exceptId = 0): Promise<Response | null> {
+  if (!(await periodTaken(code, institution, period, exceptId))) return null;
   const where = institution ? ` at ${institution}` : "";
-  return jsonError(`There is already a course with the code ${code}${where}. Add the year or class, like ${code} ${new Date().getFullYear() + 1}.`, 409);
+  return jsonError(
+    period
+      ? `There is already a ${code}${where} for ${period}. Give this one another name.`
+      : `There is already a course with the code ${code}${where}. To teach it again, open that course and choose Start a new cycle. For a separate class, add its name, like ${code} Evening.`,
+    409
+  );
 }
 
 // POST { action: "create" | "regenerate-join-code" | "revoke-join", ... }
@@ -180,13 +185,15 @@ export async function POST(request: Request) {
     if (!code || !title) return jsonError("Course code and title are required.", 400);
 
     const institution = String(body.institution || "").trim();
-    const taken = await codeInUse(code, institution);
+    const period = readPeriod(body.period);
+    if (typeof period === "string") return jsonError(period, 400);
+    const taken = await codeInUse(code, institution, period.name);
     if (taken) return taken;
     const course = await db.query(
-      `INSERT INTO wiserfiles_courses (code, title, institution, owner_id)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO wiserfiles_courses (code, title, institution, owner_id, period, opens_at, closes_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id, code, title, institution, owner_id, created_at`,
-      [code, title, institution, userId]
+      [code, title, institution, userId, period.name, period.opensAt, period.closesAt]
     );
 
     const courseId = Number(course.rows[0].id);
@@ -264,7 +271,7 @@ export async function POST(request: Request) {
     const title = String(body.title || "").trim();
     if (!code || !title) return jsonError("Course code and title are required.", 400);
 
-    const existing = await db.query(`SELECT id FROM wiserfiles_courses WHERE id = $1`, [courseId]);
+    const existing = await db.query(`SELECT id, period FROM wiserfiles_courses WHERE id = $1`, [courseId]);
     if (!existing.rows.length) return jsonError("Course not found.", 404);
 
     if (!(await isCourseTeacher(userId, courseId))) {
@@ -272,7 +279,7 @@ export async function POST(request: Request) {
     }
 
     const institution = String(body.institution || "").trim();
-    const taken = await codeInUse(code, institution, courseId);
+    const taken = await codeInUse(code, institution, String(existing.rows[0].period ?? ""), courseId);
     if (taken) return taken;
     const updated = await db.query(
       `UPDATE wiserfiles_courses SET code = $2, title = $3, institution = $4 WHERE id = $1
@@ -280,6 +287,33 @@ export async function POST(request: Request) {
       [courseId, code, title, institution]
     );
     return Response.json({ course: updated.rows[0] });
+  }
+
+  // ── When a course runs, and starting a new cycle ─────────────────────
+  if (body.action === "open-now" || body.action === "close-now" || body.action === "set-period" || body.action === "new-cycle") {
+    const courseId = Number(body.courseId);
+    if (!courseId) return jsonError("courseId is required.", 400);
+    const course = (await db.query(`SELECT code, institution, opens_at, closes_at FROM wiserfiles_courses WHERE id = $1`, [courseId])).rows[0];
+    if (!course) return jsonError("Course not found.", 404);
+    if (!(await isCourseTeacher(userId, courseId))) return jsonError("Teacher access required.", 403);
+    if (body.action === "open-now" || body.action === "close-now") {
+      await (body.action === "open-now" ? openNow : closeNow)(courseId);
+      return Response.json({ ok: true });
+    }
+    const period = readPeriod(body.period);
+    if (typeof period === "string") return jsonError(period, 400);
+    const again = body.action === "new-cycle";
+    if (again && toTiming(course).state === "upcoming") return jsonError("This course has not opened yet, so there is nothing to repeat yet.", 400);
+    if (again && period.closesAt && Date.parse(period.closesAt) <= Date.now()) return jsonError("The last day has already passed. Choose a later one.", 400);
+    const taken = await codeInUse(course.code, course.institution, period.name, again ? 0 : courseId);
+    if (taken) return again && !period.name ? jsonError("Give this cycle a name, like 2027 class, so students can tell it from the last one.", 409) : taken;
+    if (!again) {
+      await setPeriod(courseId, period);
+      return Response.json({ ok: true });
+    }
+    const days = Math.round(Number(body.days) || 0);
+    if (Math.abs(days) > 3660) return jsonError("That moves the due dates too far.", 400);
+    return Response.json({ courseId: await startCycle(courseId, userId, period, { days, keepStaff: body.keepStaff !== false }) });
   }
 
   // ── Delete a course + its cohort/enrollments/group-staff (cascade) ──
@@ -300,6 +334,7 @@ export async function POST(request: Request) {
     // NULL (not CASCADE), so an explicit delete is what removes enrollments
     // (and roster/leaderboard/submission rows that cascade from the cohort).
     // The course delete then cascades to groups → group_staff and problem sets.
+    await handBack(courseId);
     await db.query(`DELETE FROM wiserfiles_cohorts WHERE course_id = $1`, [courseId]);
     await db.query(`DELETE FROM wiserfiles_courses WHERE id = $1`, [courseId]);
     await removeCourseFiles(courseId).catch((error) => console.error("[courses] files:", error));

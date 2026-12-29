@@ -45,12 +45,12 @@ export async function GET(request: Request) {
   if (all) {
     const data = await getRosterWithMarks(null, courseId);
     const course = courseId != null
-      ? (await db.query(`SELECT code, title FROM wiserfiles_courses WHERE id = $1`, [courseId])).rows[0] as { code: string; title: string } | undefined
+      ? (await db.query(`SELECT code, title, period FROM wiserfiles_courses WHERE id = $1`, [courseId])).rows[0] as { code: string; title: string; period: string } | undefined
       : undefined;
     const title = course
-      ? `${course.code} — ${course.title} — Assessment Marks Sheet`
+      ? `${course.code} — ${course.title}${course.period ? ` — ${course.period}` : ""} — Assessment Marks Sheet`
       : "Assessment Marks Sheet";
-    filename = course ? `${course.code}-assessment-marks-sheet.xlsx` : "assessment-marks-sheet.xlsx";
+    filename = course ? `${[course.code, course.period.replace(/[^\w]+/g, "-")].filter(Boolean).join("-")}-assessment-marks-sheet.xlsx` : "assessment-marks-sheet.xlsx";
     payload = buildMarksSheet(title, data);
   } else {
     const group = await getGroupRecord(groupId);

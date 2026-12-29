@@ -1,6 +1,7 @@
 // Joining a course. One rule set, used by the join link, the join code box and
 // the class list, so there is a single place that decides who gets in.
 import { db, ensureMigrated } from "@/lib/db";
+import { closedToNewStudents, courseTiming } from "@/lib/course-period-store";
 import { findUsersByEmails, getVerifiedEmail } from "@/lib/user-roles";
 import type { ClassListEntry } from "@/lib/class-list";
 
@@ -29,6 +30,9 @@ export async function enrolInCourse(
   if (existing.rows[0]?.status === "removed") {
     return { ok: false, status: 403, error: "Your lecturer removed you from this course. Ask them to add you back." };
   }
+
+  const closed = closedToNewStudents(await courseTiming(courseId));
+  if (closed) return { ok: false, status: 403, error: closed };
 
   const email = (await getVerifiedEmail(userId)).toLowerCase();
   // A place on the class list, matched by verified email first, then number.
@@ -89,7 +93,8 @@ export async function claimClassListPlaces(userId: string): Promise<number> {
   const claimed = await db.query(
     `UPDATE wiserfiles_roster r SET claimed_by = $1, claimed_at = NOW()
      WHERE r.email = $2 AND r.claimed_by IS NULL
-       AND EXISTS (SELECT 1 FROM wiserfiles_cohorts c WHERE c.id = r.cohort_id AND c.course_id IS NOT NULL)
+       AND EXISTS (SELECT 1 FROM wiserfiles_cohorts c JOIN wiserfiles_courses co ON co.id = c.course_id
+                   WHERE c.id = r.cohort_id AND (co.closes_at IS NULL OR co.closes_at > NOW()))
      RETURNING cohort_id, student_id, email`,
     [userId, email]
   );

@@ -51,7 +51,7 @@ export default function CourseMaterialsPanel({ courseId, isTeacher, staff = isTe
   const [draft, setDraft] = useState<Draft | null>(null);
   const [open, setOpen] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
-  const [courses, setCourses] = useState<{ id: number; code: string; title: string }[] | null>(null);
+  const [courses, setCourses] = useState<{ id: number; code: string; title: string; timing?: { name: string } }[] | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -102,7 +102,7 @@ export default function CourseMaterialsPanel({ courseId, isTeacher, staff = isTe
 
   async function openCopy() {
     const json = await fetch("/api/courses", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    setCourses(((json?.courses ?? []) as { id: number; code: string; title: string; is_teacher: boolean }[]).filter((c) => c.is_teacher && c.id !== courseId));
+    setCourses(((json?.courses ?? []) as { id: number; code: string; title: string; timing?: { name: string }; is_teacher: boolean }[]).filter((c) => c.is_teacher && c.id !== courseId));
   }
 
   const topics = [...new Set((materials ?? []).map((m) => m.topic).filter(Boolean))];
@@ -231,7 +231,7 @@ export default function CourseMaterialsPanel({ courseId, isTeacher, staff = isTe
               })}
             >
               <option value="">Choose a course</option>
-              {courses.map((c) => <option key={c.id} value={c.id}>{c.code} {c.title}</option>)}
+              {courses.map((c) => <option key={c.id} value={c.id}>{c.code} {c.title}{c.timing?.name ? `, ${c.timing.name}` : ""}</option>)}
             </select>
           </label>
         ) : <p className="text-sm text-muted-foreground">You don&apos;t teach another course to copy from.</p>

@@ -11,7 +11,7 @@ import { normalizeJoinCode } from "@/lib/class-list";
 const INTENT_KEY = "wiserfiles-join-intent";
 
 type JoinData = {
-  course: { id: number; code: string; title: string; institution: string };
+  course: { id: number; code: string; title: string; institution: string; period: string };
   cohort: { id: number; name: string; member_count: number };
   classListOnly: boolean;
   needsApproval: boolean;
@@ -23,7 +23,7 @@ type JoinData = {
 
 type JoinState =
   | { kind: "loading" }
-  | { kind: "error"; message: string }
+  | { kind: "error"; message: string; wrongTime?: boolean }
   | { kind: "ready"; data: JoinData };
 
 export default function JoinPage() {
@@ -50,7 +50,7 @@ export default function JoinPage() {
         const json = await res.json().catch(() => null);
         if (cancelled) return;
         if (!res.ok) {
-          setState({ kind: "error", message: json?.error || "This join link is not valid." });
+          setState({ kind: "error", message: json?.error || "This join link is not valid.", wrongTime: Boolean(json?.wrongTime) });
         } else {
           setState({ kind: "ready", data: json as JoinData });
           setWaiting(Boolean(json?.pending));
@@ -178,9 +178,9 @@ export default function JoinPage() {
     return (
       <main className="mx-auto flex min-h-[70vh] max-w-lg items-center justify-center px-4 py-12">
         <div className="w-full rounded-xl border border-rose-200 bg-rose-50 p-8 text-center">
-          <h1 className="font-display text-xl font-bold text-rose-700">Link not available</h1>
+          <h1 className="font-display text-xl font-bold text-rose-700">{state.wrongTime ? "Not open for joining" : "Link not available"}</h1>
           <p className="mt-2 text-sm text-rose-600">{state.message}</p>
-          <p className="mt-4 text-xs text-rose-500">Ask your teacher to share a fresh link.</p>
+          {state.wrongTime ? null : <p className="mt-4 text-xs text-rose-500">Ask your teacher to share a fresh link.</p>}
         </div>
       </main>
     );
@@ -215,6 +215,7 @@ export default function JoinPage() {
         <h1 className="font-display text-2xl font-bold">{course.title}</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           {course.code}
+          {course.period ? ` · ${course.period}` : ""}
           {course.institution ? ` · ${course.institution}` : ""}
         </p>
         <p className="mt-2 text-xs text-muted-foreground">

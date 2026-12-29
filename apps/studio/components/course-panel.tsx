@@ -20,6 +20,8 @@ import type { JoinPolicy } from "@/lib/class-list";
 import { JOIN_POLICIES } from "@/components/course-invite";
 import type { DueWork } from "@/components/studio-home";
 import { formatDue } from "@/lib/due";
+import { draftProblem, periodPayload, type CourseTiming, type PeriodDraft } from "@/lib/course-period";
+import { CycleState, PeriodFields } from "@/components/course-cycle";
 import { courseLook } from "@/lib/course-look";
 import styles from "./studio-home.module.css";
 
@@ -28,6 +30,7 @@ export type Course = {
   code: string;
   title: string;
   institution: string;
+  timing: CourseTiming;
   owner_id: string;
   cohort_id: number | null;
   member_count: number;
@@ -92,6 +95,7 @@ export function courseColours(course: { id: number }): CSSProperties {
 }
 
 const FIRST_SHOWN = 8;
+const ALWAYS_OPEN: PeriodDraft = { always: true, first: "", last: "", name: "" };
 
 export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; onCourses?: (courses: Course[]) => void }) {
   const { isLoaded, isSignedIn } = useAuth();
@@ -111,6 +115,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
   const [formTitle, setFormTitle] = useState("");
   const [formInstitution, setFormInstitution] = useState("");
   const [formPolicy, setFormPolicy] = useState<JoinPolicy>("open");
+  const [formPeriod, setFormPeriod] = useState(ALWAYS_OPEN);
   const [formGroups, setFormGroups] = useState("");
   const [formGroupSize, setFormGroupSize] = useState("50");
   const [formError, setFormError] = useState("");
@@ -161,6 +166,11 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
       setFormError("Course code and title are required.");
       return;
     }
+    const problem = draftProblem(formPeriod);
+    if (problem) {
+      setFormError(problem);
+      return;
+    }
     setFormBusy(true);
     setFormError("");
     try {
@@ -173,6 +183,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
           title,
           institution: formInstitution.trim(),
           policy: formPolicy,
+          period: periodPayload(formPeriod),
           groupCount: Number(formGroups) || 0,
           groupSize: Number(formGroupSize) || 50,
         }),
@@ -371,6 +382,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
                   <div className={styles.about}>
                     <h3><Link href={`/course/${course.id}`}>{course.title}</Link></h3>
                     <p>{course.code}, {course.member_count} member{course.member_count === 1 ? "" : "s"}{course.is_teacher ? ". You teach this course." : ""}</p>
+                    {course.timing.name || course.timing.closesAt || course.timing.state !== "open" ? <p>{course.timing.name ? `${course.timing.name}. ` : ""}<CycleState timing={course.timing} /></p> : null}
                     {course.waiting_count ? <p className={styles.next}>{course.waiting_count} waiting to join</p> : null}
                     {course.group_waiting ? <p className={styles.next}>{course.group_waiting} waiting for a group</p> : null}
                     {next ? <p className={styles.next}>{next.title}{next.dueAt ? `, ${next.state === "late" ? "was due" : "due"} ${formatDue(next.dueAt)}` : ""}{next.total ? `, ${next.solved} of ${next.total} done` : ""}</p> : null}
@@ -384,6 +396,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
                       {menuFor === course.id ? (
                         <div className={styles.menu}>
                           <button type="button" onClick={() => { setMenuFor(null); openEdit(course); }}>Edit details</button>
+                          <Link href={`/course/${course.id}#cycle`}>Dates and new cycle</Link>
                           <button type="button" onClick={() => { setMenuFor(null); void deleteCourse(course); }}>Delete course</button>
                         </div>
                       ) : null}
@@ -402,7 +415,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
 
       {/* Create course dialog */}
       <Dialog open={createOpen} onOpenChange={(open) => { setCreateOpen(open); if (!open) setFormError(""); }}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Create a course</DialogTitle>
             <DialogDescription>Next you get a QR code and a link for your students.</DialogDescription>
@@ -429,6 +442,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
                 </label>
               ))}
             </fieldset>
+            <PeriodFields id="new-course" draft={formPeriod} onChange={(d) => { setFormPeriod(d); setFormError(""); }} />
             <div className="flex gap-3">
               <div className="flex-1 space-y-1.5">
                 <Label htmlFor="course-groups">Practical groups (optional)</Label>

@@ -74,7 +74,7 @@ describe("join lookup route", () => {
     const data = await res.json();
 
     expect(res.status).toBe(200);
-    expect(data.course).toEqual({ id: 1, code: "CSC101", title: "Intro", institution: "UNESWA" });
+    expect(data.course).toEqual({ id: 1, code: "CSC101", title: "Intro", institution: "UNESWA", period: "" });
     expect(data.cohort.member_count).toBe(3);
     expect(data.alreadyMember).toBe(false);
   });

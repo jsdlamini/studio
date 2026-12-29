@@ -18,6 +18,9 @@ import CourseLive from "@/components/course-live";
 import CourseNotices from "@/components/course-notices";
 import CourseQuestions, { type AskAbout } from "@/components/course-questions";
 import { useTeaching } from "@/components/use-teaching";
+import CourseCycle, { CycleState } from "@/components/course-cycle";
+import type { CourseTiming } from "@/lib/course-period";
+import type { Cycle } from "@/lib/course-period-store";
 import CourseInvite from "@/components/course-invite";
 import CoursePath, { type PathStop } from "@/components/course-path";
 import GroupWire from "@/components/group-wire";
@@ -34,6 +37,9 @@ type CourseDashboardProps = {
     title: string;
     institution: string;
   };
+  timing: CourseTiming;
+  /** For lecturers. */
+  cycles: { earlier: Cycle | null; later: Cycle[] } | null;
   memberCount: number;
   joinCode: string | null;
   joinPolicy: JoinPolicy;
@@ -46,6 +52,8 @@ type CourseDashboardProps = {
 
 export default function CourseDashboard({
   course,
+  timing,
+  cycles,
   memberCount,
   joinCode: initialJoinCode,
   joinPolicy,
@@ -62,6 +70,7 @@ export default function CourseDashboard({
   const teaching = useTeaching(course.id);
   const [askAbout, setAskAbout] = useState<AskAbout>(null);
   const staff = isTeacher || role === "assistant";
+  const closed = timing.state === "closed";
   const waiting = myRequest?.status === "pending";
   const router = useRouter();
   // The answer appears by itself while the student is on the page.
@@ -91,7 +100,7 @@ export default function CourseDashboard({
     <div className={styles.page} style={courseColours(course)}>
       <header className={styles.head}>
         <div>
-          <p>{course.code}{course.institution ? `, ${course.institution}` : ""}</p>
+          <p>{course.code}{timing.name ? `, ${timing.name}` : ""}{course.institution ? `, ${course.institution}` : ""}</p>
           <h1>{course.title}</h1>
           <p>{memberCount} member{memberCount === 1 ? "" : "s"}. {roleLabel}</p>
         </div>
@@ -101,7 +110,23 @@ export default function CourseDashboard({
       <CoursePath stops={stops} look={look} />
       <main className="flex min-w-0 flex-col gap-5">
 
-      {isTeacher ? (
+      {closed && !isTeacher ? (
+        <Card className="overflow-hidden">
+          <CardContent className="p-4 md:p-5">
+            <p role="status" className="text-base font-semibold"><CycleState timing={timing} /></p>
+            <p className="mt-0.5 text-sm">{staff ? "Students can still read the notes and see their marks, but they can't hand in work." : "You can still read the notes and see your marks, but you can't hand in work or ask questions."}</p>
+          </CardContent>
+        </Card>
+      ) : null}
+      {cycles ? (
+        <Card id="cycle" className="scroll-mt-6 overflow-hidden">
+          <CardContent className="p-4 md:p-5">
+            <CourseCycle course={course} timing={timing} earlier={cycles.earlier} later={cycles.later} />
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {isTeacher && !closed ? (
         <Card id="invite" className="scroll-mt-6 overflow-hidden">
           <CardContent className="p-4 md:p-5">
             <button
@@ -126,14 +151,14 @@ export default function CourseDashboard({
         <Card id="my-group" className="overflow-hidden">
           <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4 md:p-5">
             <div className="min-w-0 flex-1 basis-60">
-              <p className="text-base font-semibold">{myGroup ? `You are in ${myGroup}` : waiting ? `You asked for ${myRequest?.groupName}` : "Choose your practical group"}</p>
+              <p className="text-base font-semibold">{myGroup ? `You are in ${myGroup}` : waiting ? `You asked for ${myRequest?.groupName}` : closed ? "You were not in a practical group" : "Choose your practical group"}</p>
               {waiting ? (
                 <p className="mt-0.5 text-sm text-muted-foreground">{myGroup ? `You asked to move to ${myRequest?.groupName}. ` : ""}Your lecturer has not answered yet.</p>
               ) : myRequest ? (
                 <p role="status" className="mt-0.5 text-sm">Your lecturer did not accept you in {myRequest.groupName}. <strong className="font-semibold">{myRequest.reason}</strong></p>
               ) : null}
             </div>
-            <CourseGroupsPanel courseId={course.id} courseCode={course.code} institution={course.institution} label={myGroup || waiting ? "See groups" : "Choose a group"} />
+            <CourseGroupsPanel courseId={course.id} courseCode={course.code} institution={course.institution} label={myGroup || waiting || closed ? "See groups" : "Choose a group"} />
             {myGroup ? <GroupWire courseId={course.id} /> : null}
           </CardContent>
         </Card>
@@ -175,7 +200,7 @@ export default function CourseDashboard({
           <section id="questions" className="scroll-mt-6">
             <Card className="overflow-hidden">
               <CardContent className="p-4 md:p-5">
-                <CourseQuestions teaching={teaching} staff={staff} about={askAbout} onAskedAbout={() => setAskAbout(null)} />
+                <CourseQuestions readOnly={closed && !staff} teaching={teaching} staff={staff} about={askAbout} onAskedAbout={() => setAskAbout(null)} />
               </CardContent>
             </Card>
           </section>

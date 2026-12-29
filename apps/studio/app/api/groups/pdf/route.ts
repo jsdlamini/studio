@@ -30,13 +30,13 @@ export async function GET(request: Request) {
   if (all) {
     const data = await getRosterWithMarks(null, courseId);
     const course = courseId != null
-      ? (await db.query(`SELECT code, title FROM wiserfiles_courses WHERE id = $1`, [courseId])).rows[0] as { code: string; title: string } | undefined
+      ? (await db.query(`SELECT code, title, period FROM wiserfiles_courses WHERE id = $1`, [courseId])).rows[0] as { code: string; title: string; period: string } | undefined
       : undefined;
     const title = course
-      ? `${course.code} — ${course.title} — Assessment Marks Sheet`
+      ? `${course.code} — ${course.title}${course.period ? ` — ${course.period}` : ""} — Assessment Marks Sheet`
       : "Assessment Marks Sheet";
     const subtitle = `${data.rows.length} student${data.rows.length !== 1 ? "s" : ""} · Signature is completed manually`;
-    const filename = course ? `${course.code}-assessment-marks-sheet.pdf` : "assessment-marks-sheet.pdf";
+    const filename = course ? `${[course.code, course.period.replace(/[^\w]+/g, "-")].filter(Boolean).join("-")}-assessment-marks-sheet.pdf` : "assessment-marks-sheet.pdf";
     return buildMarksSheetPdf(title, subtitle, filename, data);
   }
 
