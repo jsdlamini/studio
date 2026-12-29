@@ -3274,7 +3274,10 @@ export default function ResearchStudioPage() {
   // from a link to one project.
   const reopenProject = useEffectEvent(async () => {
     if (shareId || activeChallenge || savedProjectSnapshots.some((p) => p.id === activeProjectId)) return;
-    if (!(await loadSavedProject(activeProjectId))) leaveEmptyEditor();
+    const opening = loadSavedProject(activeProjectId);
+    const epoch = loadProjectEpochRef.current;
+    // Null with a newer epoch means something else was opened, not a failure.
+    if (!(await opening) && loadProjectEpochRef.current === epoch) leaveEmptyEditor();
   });
   const leaveEmptyEditor = useEffectEvent(() => {
     if (workspaceScreen === "editor" && !projectName && !activeChallenge && !openingRef.current) navigateScreen("projects");
