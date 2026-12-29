@@ -1,7 +1,7 @@
-// Client-side helpers for recovering project image bytes from the asset store.
+// Client-side helpers for recovering project image and font bytes from the asset store.
 
 export function isBinaryAssetPath(path: string): boolean {
-  return /\.(png|jpe?g|gif|bmp|webp|ico|pdf)$/i.test(path);
+  return /\.(png|jpe?g|gif|bmp|webp|ico|pdf|ttf|otf)$/i.test(path);
 }
 
 export type StoredAsset = { path: string; size?: number; content: string };

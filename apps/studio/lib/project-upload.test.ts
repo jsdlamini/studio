@@ -26,7 +26,8 @@ describe("classifyUpload", () => {
   it("classifies raster images, PDFs, and text", () => {
     expect(classifyUpload("a.png")).toBe("image");
     expect(classifyUpload("a.JPG")).toBe("image");
-    expect(classifyUpload("a.pdf")).toBe("pdf");
+    expect(classifyUpload("a.pdf")).toBe("binary");
+    expect(classifyUpload("fonts/A.TTF")).toBe("binary");
     expect(classifyUpload("main.tex")).toBe("text");
     expect(classifyUpload("refs.bib")).toBe("text");
   });

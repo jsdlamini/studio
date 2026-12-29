@@ -66,6 +66,12 @@ pnpm build       # production Next.js build
 > people writing, set `CROSSREF_MAILTO` in `.env` to a contact address. It is
 > sent to Crossref and gives Studio their faster queue.
 
+> **Live results, C++ memory checks and imported fonts: rebuild the image and
+> restart both `studio` and `sandbox`.** The image now also installs XeLaTeX and
+> LuaLaTeX, so the build takes longer and needs more disk space. There is no
+> database change. Afterwards, compile a paper that uses
+> `\usepackage{fontspec}`, and run a C++ program.
+
 Single-image build:
 
 ```bash
