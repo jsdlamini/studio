@@ -55,12 +55,13 @@ describe.skipIf(!process.env.DATABASE_URL)("admin dashboard", () => {
     await add({ user: "u1" });
     await add({ user: "u2", path: "/research-studio", tool: "research-studio" });
     await db.query(`INSERT INTO wiserfiles_analytics (event, user_id, ip_hash, path, country) VALUES ('pageview', 'u3', '1.1.1.1', '/join', 'Eswatini')`);
+    await add({ user: "u3", path: "/contests" });
     for (const event of ["pageview", "merge"]) await add({ user: "old", ip: "9.9.9.9", event, path: "/merge-pdf", tool: "merge-pdf", referrer: "https://tools.example" });
     await add({ user: "u1", path: "/sign-pdf", tool: "sign-pdf" });
 
     const r = await report();
-    expect([r.totalPageviews, r.uniqueVisitors, r.events, r.referrers]).toEqual([3, 3, [], []]);
-    expect(r.pages.map((p: { page: string }) => p.page).sort()).toEqual(["Home, projects and editor", "Joining a course"]);
+    expect([r.totalPageviews, r.uniqueVisitors, r.events, r.referrers]).toEqual([4, 3, [], []]);
+    expect(r.pages.map((p: { page: string }) => p.page).sort()).toEqual(["Contests", "Home, projects and editor", "Joining a course"]);
     expect(JSON.stringify(r)).not.toMatch(/-pdf/);
     expect(JSON.stringify(await (await activeUsers(new Request("http://x/api/admin-active-users"))).json())).not.toContain('"old"');
     expect((await getOverview()).numbers.activePeople).toBe(3);

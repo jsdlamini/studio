@@ -24,7 +24,7 @@ const PAGE = `CASE
   WHEN path = '/' OR path LIKE '/research-studio%' THEN 'Home, projects and editor'
   WHEN path LIKE '/course/%/assignment/%' THEN 'Assignments'
   WHEN path LIKE '/course/%' THEN 'Course pages'
-  WHEN path LIKE '/contest/%' THEN 'Contests'
+  WHEN path LIKE '/contest%' THEN 'Contests'
   WHEN path LIKE '/join%' THEN 'Joining a course'
   WHEN path = '/stamps' THEN 'Stamps'
   ELSE path END`;
