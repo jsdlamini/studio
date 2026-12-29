@@ -20,11 +20,10 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const { event, path, referrer, tool, detail, durationMs } = body as {
+    const { event, path, referrer, detail, durationMs } = body as {
       event: string;
       path?: string;
       referrer?: string;
-      tool?: string;
       detail?: string;
       durationMs?: number | string;
     };
@@ -33,7 +32,6 @@ export async function POST(request: NextRequest) {
     if (!boundedEvent) return NextResponse.json({ ok: false }, { status: 400 });
     const boundedPath = bounded(path, 500);
     const boundedReferrer = bounded(referrer, 500);
-    const boundedTool = bounded(tool, 100);
     // From the session, never from the request: anyone can write a request.
     const userId = (await auth()).userId ?? "guest";
     const boundedDetail = bounded(detail, 2000);
@@ -76,13 +74,12 @@ export async function POST(request: NextRequest) {
     }
 
     await pool.query(
-      `INSERT INTO wiserfiles_analytics (event, path, referrer, tool, user_agent, ip_hash, country, city, user_id, detail, duration_ms)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      `INSERT INTO wiserfiles_analytics (event, path, referrer, user_agent, ip_hash, country, city, user_id, detail, duration_ms)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
       [
         boundedEvent,
         boundedPath,
         boundedReferrer,
-        boundedTool,
         request.headers.get("user-agent") || null,
         ipHash,
         country,

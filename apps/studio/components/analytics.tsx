@@ -45,7 +45,6 @@ export function useAnalytics() {
     track("pageview", {
       path: pathname,
       referrer: document.referrer || "direct",
-      tool: pathname.startsWith("/research-studio") ? "research-studio" : "home",
       userId: userId || "guest",
     });
   }, [pathname, searchParams, isLoaded, userId]);
