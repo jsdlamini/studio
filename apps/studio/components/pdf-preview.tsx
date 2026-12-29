@@ -1,9 +1,23 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getDocument, GlobalWorkerOptions, Util, type PDFDocumentProxy } from "pdfjs-dist";
+import { getDocument, GlobalWorkerOptions, PDFWorker, Util, type PDFDocumentProxy } from "pdfjs-dist";
 
 GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
+
+// One worker for every version of the PDF. Starting a new one for each update
+// costs more than reading the file.
+let sharedWorker: PDFWorker | null = null;
+const pdfWorker = () => (sharedWorker && !sharedWorker.destroyed ? sharedWorker : (sharedWorker = new PDFWorker()));
+
+type PageMeta = {
+  wrapper: HTMLDivElement;
+  canvas: HTMLCanvasElement | null;
+  spans: { el: HTMLSpanElement; text: string }[];
+  /** The render() call whose picture and text this page shows. */
+  drawn: number;
+  texted: number;
+};
 
 export type PdfHighlight = { page: number; x: number; y: number } | null;
 
@@ -23,9 +37,8 @@ export default function PdfPreview({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pdfRef = useRef<PDFDocumentProxy | null>(null);
   const taskRef = useRef<{ destroy: () => Promise<void> } | null>(null);
-  const pageMetasRef = useRef<
-    { canvas: HTMLCanvasElement; width: number; height: number; wrapper: HTMLDivElement; spans: { el: HTMLSpanElement; text: string }[] }[]
-  >([]);
+  const pageMetasRef = useRef<PageMeta[]>([]);
+  const drawingRef = useRef(-1);
   const tokenRef = useRef(0);
   const lastScaleRef = useRef(0);
   const findQueryRef = useRef("");
@@ -58,7 +71,7 @@ export default function PdfPreview({
   }, []);
 
   // Find-in-PDF: highlight matching text-layer spans and jump between hits.
-  const applyFind = useCallback((q: string) => {
+  const applyFind = useCallback((q: string, jump = true) => {
     for (const el of findHitsRef.current) {
       el.classList.remove("studio-pdf-find-hit", "studio-pdf-find-active");
     }
@@ -82,7 +95,7 @@ export default function PdfPreview({
     setFindTotal(hits.length);
     if (hits.length) {
       hits[0].classList.add("studio-pdf-find-active");
-      hits[0].scrollIntoView({ behavior: "smooth", block: "center" });
+      if (jump) hits[0].scrollIntoView({ behavior: "smooth", block: "center" });
       setFindIndex(0);
     } else {
       setFindIndex(0);
@@ -108,6 +121,103 @@ export default function PdfPreview({
     setPageInput(String(n));
   }, []);
 
+  // The selectable, searchable text of one page, placed over its picture.
+  const loadText = useCallback(async (index: number, token: number) => {
+    const pdf = pdfRef.current;
+    const meta = pageMetasRef.current[index];
+    if (!pdf || !meta || meta.texted === token) return;
+    const page = await pdf.getPage(index + 1);
+    const textContent = await page.getTextContent();
+    if (token !== tokenRef.current || meta.texted === token) return;
+    const textLayer = document.createElement("div");
+    textLayer.className = "textLayer";
+    const spans: PageMeta["spans"] = [];
+    const viewport = page.getViewport({ scale: lastScaleRef.current });
+    for (const item of textContent.items as Array<{ str?: string; transform?: number[]; hasEOL?: boolean }>) {
+      if (!item || !item.str || !item.transform) continue;
+      const tx = Util.transform(viewport.transform, item.transform);
+      const angle = Math.atan2(tx[1], tx[0]);
+      const fontHeight = Math.hypot(tx[2], tx[3]);
+      if (fontHeight <= 0) continue;
+      const span = document.createElement("span");
+      span.textContent = item.str + (item.hasEOL ? "\n" : "");
+      span.style.left = `${tx[4]}px`;
+      span.style.top = `${tx[5] - fontHeight}px`;
+      span.style.fontSize = `${fontHeight}px`;
+      if (angle !== 0) {
+        span.style.transformOrigin = "0% 0%";
+        span.style.transform = `rotate(${angle}rad)`;
+      }
+      textLayer.appendChild(span);
+      spans.push({ el: span, text: item.str.toLowerCase() });
+    }
+    meta.wrapper.querySelector(".textLayer")?.remove();
+    meta.wrapper.appendChild(textLayer);
+    meta.spans = spans;
+    meta.texted = token;
+  }, []);
+
+  // Searching needs the text of every page, also of those not drawn yet.
+  const runFind = useCallback(async (q: string, jump = true) => {
+    const token = tokenRef.current;
+    if (q.trim()) {
+      for (let i = 0; i < pageMetasRef.current.length; i++) {
+        await loadText(i, token).catch(() => { /* text is best-effort */ });
+        if (token !== tokenRef.current || findQueryRef.current !== q) return;
+      }
+    }
+    applyFind(q, jump);
+  }, [applyFind, loadText]);
+
+  // Draws the pages in and near view, the closest first. The others are drawn
+  // when they are scrolled to, so a long paper shows as fast as a short one.
+  const drawVisible = useCallback(async () => {
+    const token = tokenRef.current;
+    if (drawingRef.current === token) return;
+    drawingRef.current = token;
+    try {
+      while (token === tokenRef.current) {
+        const pdf = pdfRef.current;
+        const container = containerRef.current;
+        if (!pdf || !container) return;
+        const view = container.getBoundingClientRect();
+        let next = -1;
+        let nearest = Math.max(600, view.height);
+        pageMetasRef.current.forEach((meta, i) => {
+          if (meta.drawn === token) return;
+          const box = meta.wrapper.getBoundingClientRect();
+          const distance = Math.max(0, view.top - box.bottom, box.top - view.bottom);
+          if (distance < nearest) {
+            nearest = distance;
+            next = i;
+          }
+        });
+        if (next < 0) return;
+        const meta = pageMetasRef.current[next];
+        try {
+          const page = await pdf.getPage(next + 1);
+          const viewport = page.getViewport({ scale: lastScaleRef.current * (window.devicePixelRatio || 1) });
+          const canvas = document.createElement("canvas");
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          canvas.style.cssText = "width:100%;height:100%;display:block";
+          await page.render({ canvas, viewport }).promise;
+          if (token !== tokenRef.current) return;
+          // The earlier picture stays until the new one is ready: no blink.
+          if (meta.canvas) meta.canvas.replaceWith(canvas);
+          else meta.wrapper.prepend(canvas);
+          meta.canvas = canvas;
+        } catch {
+          if (token !== tokenRef.current) return;
+        }
+        meta.drawn = token;
+        await loadText(next, token).catch(() => { /* text is best-effort */ });
+      }
+    } finally {
+      if (drawingRef.current === token) drawingRef.current = -1;
+    }
+  }, [loadText]);
+
   const render = useCallback(
     async (mode: Zoom) => {
       const pdf = pdfRef.current;
@@ -115,71 +225,30 @@ export default function PdfPreview({
       if (!pdf || !container) return;
       const token = ++tokenRef.current;
       const s = await computeScale(pdf, mode);
+      const pages = await Promise.all(Array.from({ length: pdf.numPages }, (_, i) => pdf.getPage(i + 1)));
+      if (token !== tokenRef.current) return;
       lastScaleRef.current = s;
       setScale(s);
-      const dpr = window.devicePixelRatio || 1;
-      container.innerHTML = "";
-      pageMetasRef.current = [];
-      findHitsRef.current = [];
-      for (let p = 1; p <= pdf.numPages; p++) {
-        if (token !== tokenRef.current) return;
-        const page = await pdf.getPage(p);
-        const viewport = page.getViewport({ scale: s * dpr });
-        const cssW = viewport.width / dpr;
-        const cssH = viewport.height / dpr;
-
-        const wrapper = document.createElement("div");
-        wrapper.className = "studio-pdf-page";
-        wrapper.style.position = "relative";
-        wrapper.style.width = `${cssW}px`;
-        wrapper.style.height = `${cssH}px`;
-        wrapper.dataset.page = String(p);
-
-        const canvas = document.createElement("canvas");
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        canvas.style.width = "100%";
-        canvas.style.height = "100%";
-        canvas.style.display = "block";
-        const ctx = canvas.getContext("2d");
-        if (ctx) await page.render({ canvas, viewport }).promise;
-        wrapper.appendChild(canvas);
-
-        // Selectable + copyable text layer (transparent, positioned over the canvas).
-        const textLayer = document.createElement("div");
-        textLayer.className = "textLayer";
-        wrapper.appendChild(textLayer);
-        const spans: { el: HTMLSpanElement; text: string }[] = [];
-        try {
-          const textContent = await page.getTextContent();
-          const cssViewport = page.getViewport({ scale: s });
-          for (const item of textContent.items as Array<{ str?: string; transform?: number[]; hasEOL?: boolean }>) {
-            if (!item || !item.str || !item.transform) continue;
-            const tx = Util.transform(cssViewport.transform, item.transform);
-            const angle = Math.atan2(tx[1], tx[0]);
-            const fontHeight = Math.hypot(tx[2], tx[3]);
-            if (fontHeight <= 0) continue;
-            const span = document.createElement("span");
-            span.textContent = item.str + (item.hasEOL ? "\n" : "");
-            span.style.left = `${tx[4]}px`;
-            span.style.top = `${tx[5] - fontHeight}px`;
-            span.style.fontSize = `${fontHeight}px`;
-            if (angle !== 0) {
-              span.style.transformOrigin = "0% 0%";
-              span.style.transform = `rotate(${angle}rad)`;
-            }
-            textLayer.appendChild(span);
-            spans.push({ el: span, text: item.str.toLowerCase() });
-          }
-        } catch { /* text layer is best-effort */ }
-
-        container.appendChild(wrapper);
-        pageMetasRef.current.push({ canvas, width: cssW, height: cssH, wrapper, spans });
-      }
-      // Re-apply an active search after a re-render (zoom or recompile).
-      if (findQueryRef.current.trim()) applyFind(findQueryRef.current);
+      const metas = pageMetasRef.current;
+      pages.forEach((page, i) => {
+        const { width, height } = page.getViewport({ scale: s });
+        if (!metas[i]) {
+          const wrapper = document.createElement("div");
+          wrapper.className = "studio-pdf-page";
+          wrapper.style.position = "relative";
+          wrapper.dataset.page = String(i + 1);
+          container.appendChild(wrapper);
+          metas[i] = { wrapper, canvas: null, spans: [], drawn: 0, texted: 0 };
+        }
+        metas[i].wrapper.style.width = `${width}px`;
+        metas[i].wrapper.style.height = `${height}px`;
+      });
+      for (const extra of metas.splice(pages.length)) extra.wrapper.remove();
+      await drawVisible();
+      // Search again after a zoom or a new version, without moving the page.
+      if (token === tokenRef.current && findQueryRef.current.trim()) void runFind(findQueryRef.current, false);
     },
-    [computeScale, applyFind]
+    [computeScale, drawVisible, runFind]
   );
 
   useEffect(() => {
@@ -187,7 +256,7 @@ export default function PdfPreview({
     let cancelled = false;
     (async () => {
       try {
-        const task = getDocument({ url });
+        const task = getDocument({ url, worker: pdfWorker() });
         taskRef.current = task;
         const pdf = await task.promise;
         if (cancelled) {
@@ -197,14 +266,10 @@ export default function PdfPreview({
         pdfRef.current = pdf;
         setPageCount(pdf.numPages);
         setError("");
-        // Preserve the scroll position across a re-compile so the user isn't
-        // yanked back to page 1 when the PDF URL changes.
-        const container = containerRef.current;
-        const prevScroll = container?.scrollTop ?? 0;
+        // Pages are replaced where they stand, so the reader keeps their place.
         await render(zoom);
-        if (container) container.scrollTop = prevScroll;
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Could not load PDF.");
+        if (!cancelled) setError(e instanceof Error ? e.message : "Could not load PDF.");
       }
     })();
     return () => {
@@ -290,19 +355,15 @@ export default function PdfPreview({
     const meta = pageMetasRef.current[highlight.page - 1];
     const container = containerRef.current;
     if (!meta || !container) return;
-    meta.canvas.scrollIntoView({ behavior: "smooth", block: "start" });
+    meta.wrapper.scrollIntoView({ behavior: "smooth", block: "start" });
     const x = highlight.x * scale;
     const y = highlight.y * scale;
     const marker = document.createElement("div");
     marker.className = "studio-pdf-marker";
     marker.style.left = `${x}px`;
     marker.style.top = `${y}px`;
-    // Position relative to the canvas's offset parent (the container).
-    const canvasStyle = getComputedStyle(meta.canvas);
-    meta.canvas.style.position = "relative";
-    meta.canvas.appendChild(marker);
+    meta.wrapper.appendChild(marker);
     window.setTimeout(() => marker.remove(), 1800);
-    void canvasStyle;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlight]);
 
@@ -322,10 +383,11 @@ export default function PdfPreview({
       }
       setCurrentPage(page);
       setPageInput(String(page));
+      void drawVisible();
     };
     container.addEventListener("scroll", onScroll, { passive: true });
     return () => container.removeEventListener("scroll", onScroll);
-  }, []);
+  }, [drawVisible]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, background: "#3b3f46" }}>
@@ -390,7 +452,7 @@ export default function PdfPreview({
             onChange={(e) => {
               setFindQuery(e.target.value);
               findQueryRef.current = e.target.value;
-              applyFind(e.target.value);
+              void runFind(e.target.value);
             }}
             placeholder="Find in document…"
             className="studio-pdf-find-input"
@@ -402,9 +464,8 @@ export default function PdfPreview({
           <button type="button" className="studio-pdf-tool-btn" onClick={() => { setFindOpen(false); setFindQuery(""); findQueryRef.current = ""; applyFind(""); }} aria-label="Close search">×</button>
         </div>
       ) : null}
-      <div ref={containerRef} className={viewMode === "single" ? "studio-pdf-scroll studio-pdf-scroll-single" : "studio-pdf-scroll"}>
-        {error ? <p className="studio-pdf-error">{error}</p> : null}
-      </div>
+      {error ? <p className="studio-pdf-error">{error}</p> : null}
+      <div ref={containerRef} className={viewMode === "single" ? "studio-pdf-scroll studio-pdf-scroll-single" : "studio-pdf-scroll"} />
     </div>
   );
 }

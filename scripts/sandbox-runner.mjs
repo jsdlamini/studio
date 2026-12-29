@@ -8,6 +8,7 @@
 //   POST /figure  { code, files, mainPath }       matplotlib -> PNG (base64)
 //   POST /export  { files, rootFile, format }     LaTeX -> Word or Markdown (base64)
 //   POST /latex   { files, engine, rootFile }     LaTeX -> PDF (base64)
+//                 { quick: true }                 one fast pass over an earlier build
 //   POST /latex-install { pkg }                   add a TeX package
 //   POST /term... interactive terminal sessions
 //
@@ -148,10 +149,13 @@ function authorized(req) {
 }
 
 // Run one process as the job's user, feeding stdin and capping output.
-function execWithStdin(command, args, { stdin = "", timeout = CODE_TIMEOUT_MS, maxBuffer = MAX_OUTPUT, env, cwd, uid = null, cpu, nproc } = {}) {
+function execWithStdin(command, args, { stdin = "", timeout = CODE_TIMEOUT_MS, maxBuffer = MAX_OUTPUT, env, cwd, uid = null, cpu, nproc, signal } = {}) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error("Stopped"));
     const [bin, argv] = limited(uid, command, args, { cpu, nproc });
     const child = spawn(bin, argv, { env, cwd, stdio: ["pipe", "pipe", "pipe"], ...identity(uid) });
+    const stop = () => { killUid(uid); child.kill("SIGKILL"); };
+    signal?.addEventListener("abort", stop, { once: true });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -165,6 +169,7 @@ function execWithStdin(command, args, { stdin = "", timeout = CODE_TIMEOUT_MS, m
     child.on("error", (err) => { clearTimeout(timer); reject(err); });
     child.on("close", (code) => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
       const info = { stdout, stderr, code: code ?? 1, killed: timedOut };
       if (timedOut) reject(Object.assign(new Error("Execution timed out"), info));
       else if (code !== 0) reject(Object.assign(new Error(`exit ${code}`), info));
@@ -831,6 +836,146 @@ async function withLock(key, fn) {
   }
 }
 
+// ── Quick updates while typing ───────────────────────────────────────────
+// A full build runs the whole paper several times and loads every package each
+// time. While someone types, one pass is enough: the numbers and references
+// come from the last build, and the packages come from a saved copy of the
+// loaded preamble (a TeX "format").
+//
+// buildStates: what is known about each persistent build dir.
+//   force      a quick update replaced the PDF, so latexmk must not trust it
+//   unsettled  references, contents or bibliography may be out of date
+//   preamble   the saved preamble (see preparePreamble)
+const buildStates = new Map();
+function buildState(key) {
+  // After a restart nothing is known, so assume the worst.
+  if (!buildStates.has(key)) buildStates.set(key, { force: true, unsettled: true, preamble: null });
+  return buildStates.get(key);
+}
+
+const TEX_ARGS = ["-synctex=1", "-interaction=nonstopmode", "-file-line-error"];
+const PREAMBLE_DIR = "studio-fmt";
+const HELPER_EXT = /\.(aux|toc|lof|lot|loa|lol|out|nav|snm|bcf)$/i;
+
+// The files LaTeX writes for its own next pass.
+async function helperFiles(dir, prefix = "") {
+  const found = new Map();
+  for (const entry of await readdir(join(dir, prefix), { withFileTypes: true }).catch(() => [])) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      if (entry.name === PREAMBLE_DIR || entry.name.startsWith(".")) continue;
+      for (const [name, bytes] of await helperFiles(dir, rel)) found.set(name, bytes);
+    } else if (entry.isFile() && HELPER_EXT.test(entry.name)) {
+      const bytes = await readJobFile(dir, rel).catch(() => null);
+      if (bytes) found.set(rel, bytes);
+    }
+  }
+  return found;
+}
+
+// A pass that failed or was stopped leaves half-written helper files, which
+// would break the next pass. Put the last good ones back.
+async function restoreHelpers(job, before) {
+  for (const [rel, bytes] of before) {
+    if (!(await isPlainPath(job.dir, rel))) continue;
+    await writeFile(join(job.dir, rel), bytes);
+    if (job.uid != null) await lchown(join(job.dir, rel), job.uid, job.uid);
+  }
+}
+
+// A saved preamble leaves out some \providecommand lines; they carry no numbers.
+const helperText = (bytes) => bytes?.toString("latin1").replace(/^\\providecommand.*\n/gm, "") ?? "";
+function helpersChanged(before, after) {
+  return [...after].some(([rel, bytes]) => helperText(bytes) !== helperText(before.get(rel)));
+}
+
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+
+// Everything before \begin{document}, when that starts a line of its own.
+function preambleOf(source) {
+  const at = /^[^%\n]*\\begin\s*\{document\}/m.exec(source);
+  return at && /^[ \t]*\\begin\{document\}/.test(at[0]) ? source.slice(0, at.index) : null;
+}
+
+async function preambleKey(dir, text, deps) {
+  const parts = [text];
+  for (const rel of deps) parts.push(rel, sha256(await readJobFile(dir, rel).catch(() => "")));
+  return sha256(JSON.stringify(parts));
+}
+
+// Returns the arguments that load the saved preamble, or [] to load packages
+// the usual way. Only pdfLaTeX can save one: the others cannot store fonts.
+async function preparePreamble(job, state, rootFile, base, program, options) {
+  if (program !== "pdflatex" || !/^[\w][\w./-]*$/.test(rootFile)) return [];
+  const text = preambleOf(await readJobFile(job.dir, rootFile).then((b) => b.toString("latin1")).catch(() => ""));
+  if (text == null) return [];
+  const load = [`-fmt=${PREAMBLE_DIR}/${base}`];
+  const saved = state.preamble;
+  const key = await preambleKey(job.dir, text, saved?.deps ?? []);
+  if (saved?.key === key) {
+    if (saved.bad) return [];
+    if (saved.built) return load;
+  } else if (saved) {
+    // The preamble is being edited: save it once it stops changing.
+    state.preamble = { key, deps: saved.deps, built: false };
+    return [];
+  }
+  const out = join(job.dir, PREAMBLE_DIR);
+  await rm(out, { recursive: true, force: true });
+  await mkdir(out);
+  if (job.uid != null) await chown(out, job.uid, job.uid);
+  try {
+    await execWithStdin("pdflatex", ["-ini", "-recorder", "-interaction=nonstopmode", "-halt-on-error", `-jobname=${base}`, `-output-directory=${PREAMBLE_DIR}`, "&pdflatex", "mylatexformat.ltx", rootFile], options);
+    await stat(join(out, `${base}.fmt`));
+  } catch {
+    if (!options.signal?.aborted) state.preamble = { key, deps: saved?.deps ?? [], bad: true };
+    return [];
+  }
+  // The project's own files that the preamble read: a change in one of them
+  // means saving it again.
+  const record = await readJobFile(job.dir, `${PREAMBLE_DIR}/${base}.fls`).then((b) => b.toString()).catch(() => "");
+  const read = [...record.matchAll(/^INPUT (.+)$/gm)].map((m) => m[1].replace(/^\.\//, ""));
+  const deps = [...new Set(read)].filter((rel) => !rel.startsWith("/") && !rel.split("/").includes("..") && rel !== rootFile && !rel.startsWith(`${PREAMBLE_DIR}/`)).sort();
+  state.preamble = { key: await preambleKey(job.dir, text, deps), deps, built: true, proven: false };
+  return load;
+}
+
+const errorLines = (log) => (log.match(/^(?:!|\S+:\d+:) .*$/gm) ?? []).join("\n");
+
+// One pass over the paper. Answers { failure, settled }.
+async function quickPass(job, state, rootFile, base, program, options) {
+  const before = await helperFiles(job.dir);
+  const pass = (extra) => execWithStdin(program, [...extra, ...TEX_ARGS, rootFile], options).then(() => null, (err) => err);
+  const log = () => readJobFile(job.dir, `${base}.log`).then((b) => b.toString("latin1")).catch(() => "");
+  state.force = true;
+  const preamble = await preparePreamble(job, state, rootFile, base, program, options);
+  let failure = await pass(preamble);
+  if (preamble.length && !state.preamble.proven && !options.signal?.aborted) {
+    if (failure) {
+      // Is the mistake in the paper, or does this preamble not survive saving?
+      const withSaved = errorLines(await log());
+      await restoreHelpers(job, before);
+      failure = await pass([]);
+      if (!failure || errorLines(await log()) !== withSaved) state.preamble.bad = true;
+    }
+    if (!options.signal?.aborted) state.preamble.proven = true;
+  }
+  if (failure) {
+    await restoreHelpers(job, before);
+    state.unsettled = true;
+  } else if (helpersChanged(before, await helperFiles(job.dir))) {
+    state.unsettled = true;
+  }
+  return { failure, settled: !state.unsettled };
+}
+
+// Aborts when the caller goes away: it pressed Stop, or typed something new.
+function goneSignal(res) {
+  const controller = new AbortController();
+  res.on("close", () => { if (!res.writableFinished) controller.abort(); });
+  return controller.signal;
+}
+
 async function handleLatex(req, res) {
   const body = await readBody(req);
   const engine = LATEX_ENGINES[body?.engine];
@@ -839,8 +984,18 @@ async function handleLatex(req, res) {
     return json(res, 400, { error: "engine, rootFile and files are required." });
   }
   const key = /^[a-f0-9]{64}$/.test(body.buildKey || "") ? body.buildKey : null;
+  const signal = goneSignal(res);
   const work = () => latexQueue(async () => {
+    if (signal.aborted) return;
     let job;
+    const base = rootFile.split("/").pop().replace(/\.tex$/i, "");
+    const quick = Boolean(body.quick && key && body.engine === "latexmk");
+    // A quick update builds on an earlier full build.
+    if (quick && (body.fresh || !(await stat(join(LATEX_ROOT, key, `${base}.aux`)).catch(() => null)))) {
+      return json(res, 200, { needsFull: true });
+    }
+    if (key && body.fresh) buildStates.delete(key);
+    const state = key ? buildState(key) : null;
     if (key) {
       const dir = join(LATEX_ROOT, key);
       await mkdir(LATEX_ROOT, { recursive: true, mode: 0o711 });
@@ -852,6 +1007,13 @@ async function handleLatex(req, res) {
     }
     try {
       killUid(job.uid);
+      // Large files that are already here come as a checksum only.
+      for (const file of body.files) {
+        if (typeof file?.sha256 !== "string") continue;
+        const rel = typeof file.path === "string" ? sanitizePath(file.path) : null;
+        const here = rel && (await isPlainPath(job.dir, rel)) ? await readJobFile(job.dir, rel).catch(() => null) : null;
+        if (!here || sha256(here) !== file.sha256) return json(res, 200, { needsFiles: true });
+      }
       for (const file of body.files) {
         const rel = typeof file?.path === "string" ? sanitizePath(file.path) : null;
         if (!rel || typeof file.b64 !== "string" || !(await isPlainPath(job.dir, rel))) continue;
@@ -863,12 +1025,13 @@ async function handleLatex(req, res) {
         if (existing && (existing.equals(bytes) || (!bytes.length && STUB_EXT.test(rel)))) continue;
         await mkdir(dirname(full), { recursive: true });
         await writeFile(full, bytes);
+        // Only latexmk runs the tools that read a bibliography or an index.
+        if (state && /\.(bib|bst|bbx|cbx|ist|latexmkrc)$/i.test(rel)) state.unsettled = true;
       }
       const fonts = await fontSettings(job.dir, body.files);
       await chownTree(job.dir, job.uid);
 
       const program = ["xelatex", "lualatex"].includes(body.program) ? body.program : "pdflatex";
-      const base = rootFile.split("/").pop().replace(/\.tex$/i, "");
       const env = sandboxedEnv(job.dir, {
         TEXMFHOME: TEXMF_SHARED,
         TEXMFVAR: join(job.dir, ".texmf-var"),
@@ -876,28 +1039,43 @@ async function handleLatex(req, res) {
         openout_any: "p",
         max_print_line: "1000",
       });
-      const options = { uid: job.uid, cwd: job.dir, env, timeout: 300_000, maxBuffer: 4 * 1024 * 1024, cpu: 300, nproc: 128 };
+      const options = { uid: job.uid, cwd: job.dir, env, timeout: 300_000, maxBuffer: 4 * 1024 * 1024, cpu: 300, nproc: 128, signal };
       let failure = null;
+      let settled = true;
+      const before = state && !quick ? await helperFiles(job.dir) : null;
       try {
-        await execWithStdin(...engine(rootFile, program), options);
+        if (quick) {
+          ({ failure, settled } = await quickPass(job, state, rootFile, base, program, options));
+        } else {
+          const [command, args] = engine(rootFile, program);
+          await execWithStdin(command, state?.force && command === "latexmk" ? ["-g", ...args] : args, options);
+        }
       } catch (err) {
         if (err.code === "ENOENT" || err.code === 127 || /failed to execute|No such file or directory/.test(err.stderr || "") && !err.stdout) {
           return json(res, 200, { missingEngine: true });
         }
         failure = err;
       }
-      // latexmk stops after one pass when an input is missing. One more pass
-      // picks up the table of contents and references just written.
-      if (body.engine === "latexmk") {
-        await execWithStdin(program, ["-synctex=1", "-interaction=nonstopmode", "-file-line-error", rootFile], options).catch(() => {});
+      // latexmk stops after one pass when something is wrong. One more pass then
+      // picks up the table of contents and references just written. After a
+      // clean run latexmk has already done every pass the paper needs.
+      if (failure && !quick && body.engine === "latexmk") {
+        await execWithStdin(program, [...TEX_ARGS, rootFile], options).catch(() => {});
       }
       killUid(job.uid);
+      if (signal.aborted) {
+        if (before) await restoreHelpers(job, before);
+        if (state) state.force = state.unsettled = true;
+        return;
+      }
+      if (state && !quick) state.force = state.unsettled = false;
       const read = (name) => readJobFile(job.dir, name).then((b) => b.toString("base64")).catch(() => null);
       json(res, 200, {
         pdf: await read(`${base}.pdf`),
         log: await read(`${base}.log`),
         synctex: await read(`${base}.synctex.gz`),
         failed: Boolean(failure),
+        settled,
         stdout: (failure?.stdout || "").slice(-20_000),
         stderr: (failure?.killed ? "The compile ran out of time.\n" : "") + (failure?.stderr || "").slice(-20_000),
       });
@@ -915,7 +1093,9 @@ async function pruneBuilds() {
   for (const name of await readdir(LATEX_ROOT).catch(() => [])) {
     if (buildLocks.has(name)) continue;
     const info = await stat(join(LATEX_ROOT, name)).catch(() => null);
-    if (info && info.mtimeMs < cutoff) await rm(join(LATEX_ROOT, name), { recursive: true, force: true }).catch(() => {});
+    if (!info || info.mtimeMs >= cutoff) continue;
+    buildStates.delete(name);
+    await rm(join(LATEX_ROOT, name), { recursive: true, force: true }).catch(() => {});
   }
 }
 setInterval(() => void pruneBuilds(), 6 * 3_600_000).unref();
