@@ -5376,15 +5376,27 @@ export default function ResearchStudioPage() {
     );
   }
 
+  /** Back from the editor, to the card of the project that was open. */
   function openProjectsBoard() {
-    navigateScreen("projects");
+    const from = savedProjects.find((p) => p.id === activeProjectId);
+    if (from) {
+      // A search or a closed folder would hide the card.
+      if (!filteredProjects.includes(from)) setSearchQuery("");
+      setOpenFolders((prev) => new Set(prev).add(from.type || editorMode));
+    }
+    navigateScreen("projects", "projects");
+    setReturnedFrom(from?.id ?? "");
   }
 
-  function navigateScreen(screen: "projects" | "editor" | "learn") {
+  function navigateScreen(screen: "projects" | "editor" | "learn", section = "") {
+    setReturnedFrom("");
     setWorkspaceScreen(screen);
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
       url.searchParams.set("view", screen);
+      // Otherwise a refresh would open that project again, or jump to an old section.
+      url.searchParams.delete("project");
+      url.hash = section;
       window.history.replaceState({}, "", url);
     }
   }
@@ -6826,6 +6838,8 @@ export default function ResearchStudioPage() {
   // A dozen projects fit on the page. More than that are kept in folders by type.
   const fewProjects = savedProjects.length <= 12;
   const [openFolders, setOpenFolders] = useState<Set<string>>(new Set());
+  // The project the reader just came back from, marked in the list.
+  const [returnedFrom, setReturnedFrom] = useState("");
   function toggleProjectFolder(key: string) {
     setOpenFolders((prev) => {
       const next = new Set(prev);
@@ -7434,6 +7448,7 @@ export default function ResearchStudioPage() {
           }}
           onNewProject={() => createNewProject()}
           onLearn={(resume) => { setLearnResume(resume); navigateScreen("learn"); }}
+          landOn={returnedFrom ? `project-${returnedFrom}` : undefined}
         >
         <section id="projects" className={homeStyles.section}>
         {/* Shared project banner */}
@@ -7616,7 +7631,9 @@ export default function ResearchStudioPage() {
                     return (
                       <article
                         key={item.id}
+                        id={`project-${item.id}`}
                         className="studio-project-card"
+                        data-returned={item.id === returnedFrom || undefined}
                         data-mode={mode}
                         style={{
                           animationDelay: `${Math.min(index, 15) * 55}ms`,
@@ -7632,6 +7649,7 @@ export default function ResearchStudioPage() {
                             <pre>{codeSnippet || (mode === "python" ? "Py" : mode === "cpp" ? "C++" : "TeX")}</pre>
                           </div>
                         )}
+                        {item.id === returnedFrom ? <p className="studio-project-card-here">You were just here</p> : null}
                         <p className="studio-project-card-name">{item.name}</p>
                         <p className="studio-project-card-meta">
                           Edited {new Date(item.updatedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
@@ -8275,8 +8293,9 @@ export default function ResearchStudioPage() {
       {/* Top bar */}
       {isPhone ? (
         <header className="studio-phonebar">
-          <button type="button" className="studio-phonebar-icon" onClick={openProjectsBoard} aria-label="Back to projects">
+          <button type="button" className="studio-phonebar-back" onClick={openProjectsBoard} aria-label="Back to projects">
             <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 4l-6 6 6 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            Projects
           </button>
           <button type="button" className="studio-phonebar-name" onClick={() => showOnPhone("files")} aria-label={`${activeEntry?.path || "No file"}, open files`}>
             <strong>{activeEntry?.path.split("/").pop() || "No file"}</strong>
