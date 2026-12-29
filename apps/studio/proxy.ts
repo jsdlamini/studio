@@ -3,7 +3,6 @@ import { NextResponse } from "next/server";
 
 const PUBLIC_PATHS = [
   "/research-studio",
-  "/history",
   "/join",
 ];
 

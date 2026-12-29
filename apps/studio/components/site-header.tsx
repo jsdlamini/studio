@@ -44,7 +44,6 @@ export default function SiteHeader({ userId }: { userId: string | null }) {
             <Link href="/?view=projects#courses" className="nav-link">Courses</Link>
             <Link href="/?view=projects#projects" className="nav-link">Projects</Link>
             {userId ? <Link href="/stamps" className="nav-link">Stamps</Link> : null}
-            <Link href="/history" className="nav-link">History</Link>
           </nav>
         </div>
 
