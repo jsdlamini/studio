@@ -50,7 +50,7 @@ export default function CoursePath({ stops, look }: { stops: PathStop[]; look: C
           </li>
         ))}
       </ol>
-      <svg aria-hidden="true" viewBox="-40 -54 80 56" className={styles.bird} style={{ left: x(here) - 32, top: 34 + here * 72 + 36 - 21 - 43 }}><Bird /></svg>
+      <svg aria-hidden="true" key={here} viewBox="-40 -54 80 56" className={styles.bird} style={{ left: x(here) - 32, top: 34 + here * 72 + 36 - 21 - 43 }}><Bird awake /></svg>
     </nav>
   );
 }

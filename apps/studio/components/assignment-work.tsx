@@ -7,7 +7,7 @@ import { TouchKeys } from "./touch-keys";
 import type { EditorView } from "@codemirror/view";
 import ThemeToggle from "@wiserfiles/ui/theme-toggle";
 import styles from "./learn-studio.module.css";
-import { Fireworks } from "./drawings";
+import { WellDone } from "./drawings";
 import { exerciseMark, isSolved, type Exercise } from "@/lib/assignments";
 import type { Assignment } from "@/lib/assignment-store";
 import { formatDue } from "@/lib/due";
@@ -189,7 +189,7 @@ function ExerciseScreen({ assignmentId, item, partMarks, work, closed, onWork, o
           )}
         </div>
         <div className={styles.result} aria-live="polite">
-          {outcome?.kind === "solved" ? <Fireworks className={styles.burst} colors={["#f0a391", "#e9edf7", "#86b0e4", "#7fcdb5", "#d996bb"]} /> : null}
+          {outcome?.kind === "solved" ? <WellDone className={styles.burst} /> : null}
           <Result outcome={outcome} work={work} title={item.title} />
           {outcome?.kind === "solved" && onNext ? <button type="button" className={`${styles.primary} ${styles.next}`} onClick={onNext}>Next exercise</button> : null}
         </div>

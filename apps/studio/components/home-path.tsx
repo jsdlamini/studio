@@ -1,26 +1,32 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { showToast } from "@wiserfiles/ui/toast";
-import { Bird, Fireworks, LESSON_PICTURE, Pin, useCalm, type Picture } from "@/components/drawings";
+import { Bird, BirdCredit, lessonWord, useCalm, WordCard } from "@/components/drawings";
 import { PAPER_STOPS, PAPER_XP, paperDone, paperKey } from "@/lib/first-paper";
 import { currentLesson, solvedIn, type LearnLesson } from "@/lib/learn-curriculum";
 import type { LearnProgress } from "@/lib/learn-store";
 import styles from "./home-path.module.css";
 
-const HUES = [["#2c8078", "#1f625c"], ["#3f6fb0", "#2f568d"], ["#6d5aa6", "#544484"], ["#a94f79", "#863a5e"], ["#cb5450", "#a53d3b"], ["#d0664a", "#ab4e36"]] as const;
-const STOP_PICTURES: Picture[] = ["say", "jar", "sign", "loop", "make", "rows"];
+const HUES = ["#2c8078", "#3f6fb0", "#6d5aa6", "#a94f79", "#c04a5c", "#b9523a"];
+const STOP_WORDS = ["print", "x = 4", "if", "for", "def", "[4, 12]"];
 const RAIN = [4, 16, 19, 34, 42];
 const GUEST_KEY = "wiserfiles-first-paper";
 
-type Point = [number, number];
-const STOPS_AT: Point[] = [[66, 270], [206, 158], [346, 284], [494, 172], [640, 290], [776, 184]];
-const PLOT = RAIN.map((mm, i): Point => [932 + i * 52, 336 - mm * 2.6]);
-const SMALL_AT: Point[] = [[60, 122], [179, 104], [298, 122]];
-const W = 1216, TOP = 20, H = 410;
+const W = 1216, H = 344;
+// The wire hangs from the left edge to the paper, a little lower in the middle.
+const WIRE = 904;
+const stopX = (i: number) => 76 + i * 148;
+const wireY = (x: number) => 170 + 56 * (x / WIRE) * (1 - x / WIRE);
+const PLOT = RAIN.map((mm, i) => [974 + i * 49, 292 - mm * 2.4]);
+/** What each stop writes in the paper. Loops and lists draw in the graph instead. */
+const SENTENCES: [stop: number, text: string][] = [
+  [0, "We measured the rain for one week."],
+  [1, "Monday and Tuesday brought 16 mm."],
+  [2, "The rain on Tuesday was heavy."],
+  [4, "The whole week brought 42 mm."],
+];
 
-const curve = (a: Point, b: Point) => { const m = (a[0] + b[0]) / 2; return `C${m} ${a[1]} ${m} ${b[1]} ${b[0]} ${b[1]}`; };
-const line = (points: Point[]) => `M${points[0].join(" ")}${points.slice(1).map((p, i) => curve(points[i], p)).join("")}`;
 const pc = (n: number, of: number) => `${(n / of) * 100}%`;
 
 const readGuest = (): string[] => {
@@ -48,8 +54,8 @@ type Props = {
   signUp: ReactNode;
 };
 
-/** The path across the front page: six quick challenges that draw the graph in
- *  a first paper, then the lessons that follow. */
+/** The front page practice: six quick challenges, hung on a wire, that write a
+ *  first paper line by line, then the lessons that follow. */
 export default function HomePath({ children, isSignedIn, name, progress, onProgress, lessons, scenery, onLearn, signUp }: Props) {
   const calm = useCalm();
   const [guest, setGuest] = useState<string[]>([]);
@@ -88,8 +94,8 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
   const now = onLessons ? (lesson ? at - from : 6) : done;
   const sel = scenery ? -1 : won ? won.stop : Math.min(chosen ?? now, 5);
   const stops = onLessons
-    ? shownLessons.map((l) => ({ name: l.title.replace(/^Challenge: /, ""), picture: LESSON_PICTURE[l.id.replace(/^\w+-/, "")] ?? ("flag" as Picture) }))
-    : PAPER_STOPS.map((s, i) => ({ name: s.name, picture: STOP_PICTURES[i] }));
+    ? shownLessons.map((l) => ({ name: l.title.replace(/^Challenge: /, ""), word: lessonWord(l.id) }))
+    : PAPER_STOPS.map((s, i) => ({ name: s.name, word: STOP_WORDS[i] }));
 
   function look(i: number) {
     clearTimeout(timer.current);
@@ -127,59 +133,20 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
     if (!calm) timer.current = setTimeout(() => { setWon(null); setPick(null); setChosen(null); }, 4500);
   }
 
-  // The bird hops from stop to stop. Its place is set directly, not by React.
-  const bird = useRef<SVGGElement | null>(null);
-  const perch = useRef(-1);
-  const big = now;
-  useEffect(() => {
-    const top = (i: number): Point => (i < 0 || i > 5 ? [912, 6] : [STOPS_AT[i][0], STOPS_AT[i][1] - (i === big ? 46 : 33)]);
-    const put = ([x, y]: Point, turn = 1) => bird.current?.setAttribute("transform", `translate(${x} ${y}) scale(${turn} 1)`);
-    const goal = sel < 0 ? 6 : sel;
-    if (perch.current < 0 || calm) { perch.current = goal; put(top(goal)); return; }
-    let frame = 0;
-    let start = 0;
-    let a = perch.current;
-    const turn = Math.sign(goal - a) || 1;
-    const step = (t: number) => {
-      if (a === goal) { put(top(goal)); return; }
-      start ||= t;
-      const u = Math.min(1, (t - start) / 460);
-      const p = top(a), q = top(a + turn);
-      put([p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u - 224 * u * (1 - u)], turn);
-      if (u === 1) { a += turn; perch.current = a; start = 0; }
-      frame = requestAnimationFrame(step);
-    };
-    frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
-  }, [sel, big, calm]);
-
-  const end: Point = [932, PLOT[0][1]];
-  const route = [...STOPS_AT, end];
   const points = done >= 4 ? 5 : done >= 2 ? 2 : 0;
   const finished = done === PAPER_STOPS.length;
+  const perch = Math.max(0, sel < 0 ? 5 : sel);
 
-  const button = (i: number, left: string, top: string, size: number, className = "") => (
-    <button key={i} type="button" className={`${styles.stop} ${className}`} style={{ left, top, marginTop: -size / 2 } as CSSProperties} aria-pressed={i === sel} onClick={() => look(i)} disabled={scenery}>
-      <Pin picture={stops[i].picture} size={size} color={HUES[i][0]} deep={HUES[i][1]} open={i <= now} chosen={i === sel} />
+  const button = (i: number, left: string, top?: string) => (
+    <button key={i} type="button" className={styles.stop} style={{ left, top }} aria-pressed={i === sel} onClick={() => look(i)} disabled={scenery}>
+      <span className={styles.card}><WordCard word={stops[i].word} color={HUES[i]} state={i < now ? "done" : i === now ? "now" : "ahead"} /></span>
       <span>{stops[i].name}<span className="sr-only">{i < now ? ", finished" : i === now ? ", next" : ""}</span></span>
     </button>
   );
+  const bird = (left: string, top?: string) => (
+    <svg key={perch} viewBox="-31 -51 58 52" aria-hidden="true" className={styles.bird} style={{ left, top }}><Bird awake /></svg>
+  );
   const first = Math.max(0, Math.min(3, sel - 1));
-
-  const paper = (
-    <g>
-      <rect x="878" y="18" width="330" height="378" fill="var(--ink)" opacity=".16" />
-      <path d="M868 6H1166L1198 38V384H868Z" fill="var(--sheet)" /><path d="M1166 6L1198 38H1166Z" fill="#c4d0dc" />
-      <path d="M914 94H1150M914 112H1160M914 130H1140M914 148H1080" stroke="#c4d0dc" strokeWidth="4" />
-      <text x="1026" y="62" textAnchor="middle" fontSize="27" fontFamily="Times New Roman, Liberation Serif, serif" fill="#1c2b4a">Rain in One Week</text>
-    </g>
-  );
-  const road = (
-    <g fill="none" strokeWidth="15" strokeLinecap="round">
-      <path d={line(route)} stroke="var(--ahead)" />
-      {route.slice(1).map((p, i) => <path key={i} className={styles.fill} pathLength={1} d={line([route[i], p])} stroke={HUES[i][0]} strokeDasharray="1 1" style={{ strokeDashoffset: i < now ? 0 : 1, opacity: i < now ? 1 : 0 }} />).reverse()}
-    </g>
-  );
 
   const task = scenery || onLessons ? null : PAPER_STOPS[sel];
   const viewed = onLessons ? shownLessons[sel] : null;
@@ -190,30 +157,36 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
       <div className={styles.wrap}>
         {children}
         <div className={styles.long}>
-          <svg viewBox={`0 ${-TOP} ${W} ${H}`} aria-hidden="true" className={styles.scene}>
-            <circle cx="806" cy="62" r="72" fill="var(--disc)" />
-            <path d="M664 98h150a19 19 0 0 0 0-38h-14a34 34 0 0 0-64-10a27 27 0 0 0-46 10h-26a19 19 0 0 0 0 38zM56 70h112a14 14 0 0 0 0-28h-12a25 25 0 0 0-47-8a20 20 0 0 0-34 8h-19a14 14 0 0 0 0 28z" fill="var(--cloud)" />
-            <path className={styles.stars} d="M250 62h.1M318 30h.1M372 92h.1M560 24h.1M610 96h.1M284 104h.1M410 40h.1M448 74h.1M22 150h.1M668 150h.1" fill="none" stroke="var(--star)" strokeWidth="6" strokeLinecap="round" />
-            {/* Once the paper is done, the road runs on behind it. */}
-            {onLessons ? <>{road}{paper}</> : <>{paper}{road}</>}
-            <path d="M914 206V336H1162" fill="none" stroke="#1c2b4a" strokeWidth="2" />
-            <path className={styles.fill} pathLength={1} d={`M${PLOT.map((p) => p.join(" ")).join("L")}`} fill="none" stroke="#3f6fb0" strokeWidth="5" strokeLinejoin="round" strokeDasharray="1 1" style={{ strokeDashoffset: finished ? 0 : 1, opacity: finished ? 1 : 0 }} />
-            {PLOT.map(([x, y], i) => <circle key={x} className={styles.point} cx={x} cy={y} r="8" fill="#c04a5c" style={{ opacity: i < points ? 1 : 0, transform: i < points ? "none" : "translateY(-60px)", transitionDelay: `${i * 0.13}s` }} />)}
-            <text x="1038" y="364" textAnchor="middle" fontSize="17" fontFamily="Times New Roman, Liberation Serif, serif" fill="#1c2b4a">{finished ? "Figure 1. Total rain, in millimetres" : "Figure 1"}</text>
+          <svg viewBox={`0 0 ${W} ${H}`} aria-hidden="true" className={styles.scene}>
+            <g fill="none" strokeWidth="4">
+              <path d={`M0 170Q${WIRE / 2} 198 ${WIRE} 170`} stroke="var(--ahead)" />
+              <path className={styles.fill} pathLength={1} d={`M0 170Q${WIRE / 2} 198 ${WIRE} 170`} stroke="var(--ink)" strokeDasharray="1 1" style={{ strokeDashoffset: finished ? 0 : 1 - stopX(now) / WIRE }} />
+            </g>
+            <g className={styles.paper}>
+              <rect x="898" y="4" width="310" height="336" fill="var(--sheet)" />
+              <text x="1053" y="42" textAnchor="middle" fontSize="23">Rain in One Week</text>
+              <text x="1053" y="62" textAnchor="middle" fontSize="14">{name || "Your name"}</text>
+              {SENTENCES.map(([stop, text], i) => (
+                <g key={stop} className={stop < done ? styles.written : undefined}>
+                  <path d={`M926 ${88 + i * 20}h${[226, 238, 204, 214][i]}`} stroke="#d5dde5" strokeWidth="5" />
+                  <text x="926" y={93 + i * 20} fontSize="15.5">{text}</text>
+                </g>
+              ))}
+              <path d="M950 184V292H1186M944 244h6M944 196h6" fill="none" stroke="#1c2b4a" strokeWidth="1.5" />
+              <g fontSize="12" textAnchor="end"><text x="940" y="296">0</text><text x="940" y="248">20</text><text x="940" y="200">40</text></g>
+              <g fontSize="12" textAnchor="middle">{["Mon", "Tue", "Wed", "Thu", "Fri"].map((d, i) => <text key={d} x={PLOT[i][0]} y="307">{d}</text>)}</g>
+              <path className={styles.fill} pathLength={1} d={`M${PLOT.map((p) => p.join(" ")).join("L")}`} fill="none" stroke="#3f6fb0" strokeWidth="2.5" strokeLinejoin="round" strokeDasharray="1 1" style={{ strokeDashoffset: finished ? 0 : 1, opacity: finished ? 1 : 0 }} />
+              {PLOT.map(([x, y], i) => <circle key={x} className={styles.point} cx={x} cy={y} r="4.5" fill="#c04a5c" style={{ opacity: i < points ? 1 : 0, transform: i < points ? "none" : "scale(0)", transitionDelay: `${i * 0.13}s` }} />)}
+              <text x="1053" y="328" textAnchor="middle" fontSize="14">Figure 1. Total rain in millimetres</text>
+            </g>
           </svg>
-          {stops.map((_, i) => button(i, pc(STOPS_AT[i][0], W), pc(STOPS_AT[i][1] + TOP, H), i === now ? 92 : 66))}
-          <svg viewBox={`0 ${-TOP} ${W} ${H}`} aria-hidden="true" className={styles.over}><g ref={bird} transform="translate(-200 0)"><Bird /></g></svg>
-          {won ? <Fireworks key={won.stop} className={styles.burst} style={{ left: pc(STOPS_AT[won.stop][0], W), top: pc(STOPS_AT[won.stop][1] - 66, H) }} /> : null}
+          {stops.map((_, i) => button(i, pc(stopX(i), W), pc(wireY(stopX(i)), H)))}
+          {bird(pc(stopX(perch), W), pc(wireY(stopX(perch)), H))}
         </div>
         {sel >= 0 ? (
           <div className={styles.short}>
-            <svg viewBox="0 0 358 196" preserveAspectRatio="none" aria-hidden="true">
-              <path d="M0 122H60C120 122 120 104 179 104S240 122 298 122H358" fill="none" stroke="var(--ahead)" strokeWidth="13" />
-              {[0, 1].map((k) => (first + k < now ? <path key={k} d={line([SMALL_AT[k], SMALL_AT[k + 1]])} fill="none" stroke={HUES[first + k][0]} strokeWidth="13" /> : null))}
-            </svg>
-            {[0, 1, 2].map((k) => button(first + k, pc(SMALL_AT[k][0], 358), `${SMALL_AT[k][1]}px`, first + k === sel ? 78 : 60))}
-            <svg viewBox="-40 -54 80 56" aria-hidden="true" className={styles.smallBird} style={{ left: pc(SMALL_AT[sel - first][0], 358), top: SMALL_AT[sel - first][1] - 94 }}><Bird /></svg>
-            {won ? <Fireworks key={won.stop} className={styles.burst} style={{ left: pc(SMALL_AT[sel - first][0], 358), top: 60 }} /> : null}
+            {[0, 1, 2].map((k) => button(first + k, pc(k * 2 + 1, 6)))}
+            {bird(pc((perch - first) * 2 + 1, 6))}
           </div>
         ) : null}
 
@@ -261,6 +234,7 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
             </div>
           </div>
         ) : null}
+        <BirdCredit className={styles.credit} />
       </div>
     </section>
   );
