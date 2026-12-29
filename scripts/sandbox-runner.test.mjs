@@ -218,3 +218,53 @@ test("exports a paper to Word and Markdown", { skip: !has("pandoc") }, async () 
   assert.equal(badBib.references, false);
   assert.equal((await call("/export", { files, rootFile: "main.tex", format: "constructor" })).status, 400);
 });
+
+test("reads a paper's results from Python", { skip: !has("python3") }, async () => {
+  const main = [
+    "import os, sys",
+    "from dataclasses import dataclass",
+    "rows = [line.split(',') for line in open('data/marks.csv').read().split()]",
+    "count = len(rows)",
+    "mean = sum(float(r[1]) for r in rows) / count",
+    "p_value = 0.0000123",
+    "place = 'Maun & R_1'",
+    "table = {'Name': [r[0] for r in rows], 'Mark': [float(r[1]) for r in rows]}",
+    "open('tables/out.csv', 'w').write('done')",
+    "if __name__ == '__main__': sys.exit(0)",
+  ].join("\n");
+  const want = (variable, digits = "", table = false) => ({ key: variable, variable, digits, table });
+  const r = await call("/results", {
+    files: [{ path: "code/main.py", content: main }, { path: "data/marks.csv", content: "Neo,61\nThabo,70.5\n" }],
+    folders: ["tables"],
+    scripts: [{ path: "code/main.py", figures: [], values: [want("count"), want("mean"), want("mean", "1"), want("p_value"), want("place"), want("table", "1", true), want("rows"), want("gone")] }],
+  });
+  assert.deepEqual(r.values.map((v) => v.text), [
+    "2", "65.75", "65.8", "\\ensuremath{1.23\\times 10^{-5}}", "Maun \\& R\\_1",
+    "\\begin{tabular}{lr}\\hline Name & Mark \\\\ \\hline Neo & 61.0 \\\\ Thabo & 70.5 \\\\ \\hline\\end{tabular}",
+  ]);
+  assert.deepEqual(r.failed.map((f) => f.error), [
+    "rows holds many values, and the paper needs one.",
+    "gone was not set when the program finished. Set it outside any function.",
+  ]);
+  assert.deepEqual(r.files.map((f) => f.path), ["tables/out.csv"]);
+});
+
+test("a failing result file names the line, and the next file still runs", async () => {
+  const value = [{ key: "x", variable: "x", digits: "", table: false }];
+  const r = await call("/results", {
+    files: [{ path: "a.py", content: "y = 1\nx = 1 / 0\n" }, { path: "b.py", content: "x = 5\n" }],
+    scripts: [{ path: "a.py", values: value }, { path: "b.py", values: value }],
+  });
+  assert.match(r.failed[0].error, /File "a.py", line 2/);
+  assert.equal(r.values[0].text, "5");
+});
+
+test("draws the figures and data tables a paper asks for", { skip: spawnSync("python3", ["-c", "import matplotlib, pandas"]).status !== 0 }, async () => {
+  const r = await call("/results", {
+    files: [{ path: "plot.py", content: "import matplotlib.pyplot as plt, pandas as pd\nplt.plot([1, 2])\nplt.figure(); plt.bar([1], [2])\nplt.show()\ndf = pd.DataFrame({'site': ['A', 'A', 'B'], 'rain': [1.5, 2.5, None]}).groupby('site').mean()\n" }],
+    scripts: [{ path: "plot.py", figures: [{ path: "figures/plot-2.png", index: 1 }, { path: "figures/plot-3.png", index: 2 }], values: [{ key: "df", variable: "df", digits: "", table: true }] }],
+  });
+  assert.deepEqual(r.files.map((f) => f.path), ["figures/plot-2.png"]);
+  assert.match(r.failed[0].error, /did not draw the figure figures\/plot-3.png/);
+  assert.equal(r.values[0].text, "\\begin{tabular}{lr}\\hline site & rain \\\\ \\hline A & 2 \\\\ B & -- \\\\ \\hline\\end{tabular}");
+});

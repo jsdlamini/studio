@@ -23,9 +23,11 @@ import { citeCommand, citeEdit, citeSpot, hasReferenceList, removeCitation, with
 import type { Paper } from "@/lib/scholar";
 import { ReferencePanel } from "@/components/reference-panel";
 import { citeStars, refreshStars } from "@/components/cite-stars";
+import { applyResults, figurePathFor, planLiveResults, resultNames, RESULTS_FILE, writeResultsInto, type LiveAnswer } from "@/lib/live-results";
 import { readsInput, runCommandFor } from "@/lib/run-command";
 import { buildLatexTable, ensurePackages, inLatexMath, type LatexSymbol } from "@/lib/latex-commands";
 import { TouchKeys } from "@/components/touch-keys";
+import { startCompletion } from "@codemirror/autocomplete";
 import { Transaction } from "@codemirror/state";
 import { ProblemsPanel, SymbolPalette, TableMaker } from "@/components/editor-tools";
 import { copyLineDown, indentLess, indentMore, redo as editorRedo, toggleComment, undo as editorUndo } from "@codemirror/commands";
@@ -1412,6 +1414,9 @@ export default function ResearchStudioPage() {
   const [compileBusy, setCompileBusy] = useState(false);
   const compileAbortRef = useRef<AbortController | null>(null);
   const cleanBuildNextRef = useRef(false);
+  // The code and data as they were at the last run, and at the last run that
+  // failed, for this visit.
+  const liveInputsRef = useRef({ projectId: "", done: "", failed: "" });
   const lastCompiledEntriesRef = useRef<ProjectEntry[] | null>(null);
   const [autoPreview, setAutoPreview] = useState(() => {
     if (typeof window === "undefined") return false;
@@ -1897,8 +1902,9 @@ export default function ResearchStudioPage() {
       bibDetails: Object.fromEntries(citationKeys.map((c) => [c.key, [c.author, c.year, c.title].filter(Boolean).join(", ")])),
       labels: labelItems.map((l) => l.name),
       figures: figurePaths,
+      results: resultNames(projectEntries),
     }),
-    [citationKeys, labelItems, figurePaths]
+    [citationKeys, labelItems, figurePaths, projectEntries]
   );
   const autoExpandedFolders = useMemo(
     () => buildActiveAncestorExpansion(activeEntry?.path ?? "", projectEntries),
@@ -3723,7 +3729,8 @@ export default function ResearchStudioPage() {
       const blob = await res.blob();
       if (figureUrl) URL.revokeObjectURL(figureUrl);
       const url = URL.createObjectURL(blob);
-      const name = `figure-${Date.now().toString(36)}.png`;
+      // Named after its code, so the paper can draw it again when that changes.
+      const name = figurePathFor(activeEntry?.path ?? "figure.py").split("/").pop()!;
       // Convert blob to base64 for storing in the project (binary files are base64-encoded)
       const arrayBuffer = await blob.arrayBuffer();
       const bytes = new Uint8Array(arrayBuffer);
@@ -3758,12 +3765,15 @@ export default function ResearchStudioPage() {
     });
 
     // Insert \includegraphics into the main LaTeX file at the cursor (or append)
-    const texEntry = projectEntries.find((e) => e.path.endsWith(".tex"));
-    if (texEntry) {
+    const texEntry = projectEntries.find((e) => e.path === "main.tex") ?? projectEntries.find((e) => e.path.endsWith(".tex") && e.path !== RESULTS_FILE);
+    const inPaper = projectEntries.some((e) => e.path.endsWith(".tex") && (e.content.includes(`{${figPath}}`) || e.content.includes(`{${figPath.replace(/\.png$/, "")}}`)));
+    if (texEntry && !inPaper) {
       const snippet = `\n\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=0.8\\linewidth]{${figPath}}\n  \\caption{Figure caption}\n  \\label{fig:${figureName.replace(/\.[^.]+$/, "")}}\n\\end{figure}\n`;
       const texarea = editorRef.current;
-      const pos = (selectedPath.endsWith(".tex") && texarea) ? texarea.selectionStart : texEntry.content.length;
-      const nextTex = texEntry.content.slice(0, pos) + snippet + texEntry.content.slice(pos);
+      // At the cursor when the paper is open, otherwise at the end of its text.
+      const end = texEntry.content.lastIndexOf("\\end{document}");
+      const pos = selectedPath === texEntry.path && texarea ? texarea.selectionStart : end === -1 ? texEntry.content.length : end;
+      const nextTex = ensurePackages(texEntry.content.slice(0, pos) + snippet + texEntry.content.slice(pos), ["graphicx"]);
       setProjectEntries((current) =>
         current.map((e) => (e.path === texEntry.path ? { ...e, content: nextTex } : e))
       );
@@ -3772,8 +3782,8 @@ export default function ResearchStudioPage() {
       }
     }
 
-    showToast(`Figure inserted into ${figPath}`, "success");
-    setCompileNotice(`Figure ${figPath} embedded and \\includegraphics added.`);
+    showToast(!texEntry ? "Figure saved" : inPaper ? "Figure updated in your paper" : "Figure added to your paper", "success");
+    setCompileNotice(texEntry ? "The figure is in your paper. It is drawn again when you compile after changing its code." : `The figure is saved as ${figPath}.`);
     URL.revokeObjectURL(figureUrl);
     setFigureUrl("");
     setFigureBase64("");
@@ -4795,7 +4805,7 @@ export default function ResearchStudioPage() {
       const res = await fetch("/api/export-document", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rootFile: rootPath, files: toSandboxFiles(projectEntries), format }),
+        body: JSON.stringify({ rootFile: rootPath, files: toSandboxFiles(writeResultsInto(projectEntries)), format }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -5734,6 +5744,61 @@ export default function ResearchStudioPage() {
     }
   }
 
+  // Runs the Python files the paper takes results from, if they or their data
+  // have changed. Returns the project to compile, and null if it was stopped.
+  async function refreshResults(rootPath: string, signal: AbortSignal, options: { force: boolean; quiet: boolean }) {
+    const same = { entries: projectEntries, problems: [] as Problem[], note: "" };
+    const plan = planLiveResults(projectEntries);
+    if (!plan) return same;
+    const problems = plan.problems;
+    if (!plan.scripts.length || currentAccessLevel === "read") return { ...same, problems };
+    if (liveInputsRef.current.projectId !== activeProjectId) liveInputsRef.current = { projectId: activeProjectId, done: "", failed: "" };
+    const seen = liveInputsRef.current;
+    // Figures made before Studio kept track are taken as up to date.
+    const last = plan.recorded ?? (seen.done || plan.inputs);
+    const fresh = !plan.incomplete && last === plan.inputs;
+    if (fresh && !seen.done) seen.done = plan.inputs;
+    if (!options.force && (fresh || (options.quiet && seen.failed === plan.inputs))) return { ...same, problems };
+
+    const names = plan.scripts.map((script) => script.path).join(", ");
+    setCompileNotice(`Running ${names} for the latest results…`);
+    const sent = new Map(projectEntries.filter((e) => e.kind === "file").map((e) => [e.path, e.content]));
+    let answer: LiveAnswer & { files?: ChangedFile[]; error?: string };
+    try {
+      const res = await fetch("/api/live-results", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scripts: plan.scripts, folders: plan.folders, files: toSandboxFiles(projectEntries) }),
+        signal,
+      });
+      answer = (await res.json().catch(() => null)) ?? { error: "The code could not be run." };
+    } catch {
+      if (signal.aborted) return null;
+      answer = { error: "The code could not be run." };
+    }
+    const failed = answer.failed ?? [];
+    if (answer.error || failed.length) seen.failed = plan.inputs;
+    if (answer.error) return { ...same, problems, note: `${answer.error} The paper shows the earlier results.` };
+    const merge = (current: ProjectEntry[]) => {
+      const { entries: withFiles, saved } = mergeProgramFiles(current, sent, answer.files ?? []);
+      return applyResults(withFiles, rootPath, plan, answer, saved) as ProjectEntry[];
+    };
+    const entries = merge(projectEntries);
+    // Typing done while the code ran is kept: the results are added to it.
+    setProjectEntries((current) => (current === projectEntries ? entries : merge(current)));
+    lastCompiledEntriesRef.current = entries;
+    seen.done = planLiveResults(entries)?.inputs ?? plan.inputs;
+    for (const { path, key, error } of failed) {
+      const at = key ? null : runProblems(error, "python")[0];
+      problems.push(at ? { ...at, path: at.path ?? path } : { path, line: null, severity: "warning", message: error.trim().split("\n").at(-1) ?? error, tip: "" });
+    }
+    return {
+      entries,
+      problems,
+      note: failed.length ? `Some results could not be updated from ${[...new Set(failed.map((f) => f.path))].join(", ")}, so the paper shows the earlier ones.` : `Results updated from ${names}.`,
+    };
+  }
+
   async function compileProject(options: { quiet?: boolean } = {}) {
     const started = Date.now();
     lastCompiledEntriesRef.current = projectEntries;
@@ -5779,8 +5844,21 @@ export default function ResearchStudioPage() {
       return;
     }
 
-    const unrecoverableImages = unrecoverableAssetPaths(editableFiles);
-    const allFiles = editableFiles
+    compileAbortRef.current?.abort();
+    const controller = new AbortController();
+    compileAbortRef.current = controller;
+    setCompileBusy(true);
+    const live = await refreshResults(rootPath, controller.signal, { force: cleanBuildNextRef.current, quiet: Boolean(options.quiet) });
+    if (!live) {
+      compileAbortRef.current = null;
+      setCompileBusy(false);
+      setCompileNotice("Ready.");
+      return;
+    }
+    const compiledFiles = live.entries.filter((entry) => entry.kind === "file");
+
+    const unrecoverableImages = unrecoverableAssetPaths(compiledFiles);
+    const allFiles = compiledFiles
       // Never send an image with no data inline: it would be written as an
       // empty file and surface as a raw pdfTeX "reading image file failed".
       // The server reports it as a missing figure instead, and we name it here.
@@ -5803,7 +5881,7 @@ export default function ResearchStudioPage() {
       );
     }
 
-    const imageFiles = editableFiles
+    const imageFiles = compiledFiles
       .filter((e) => isBinaryAssetPath(e.path) && e.content)
       .map((e) => ({ path: e.path, content: e.content }));
 
@@ -5815,11 +5893,7 @@ export default function ResearchStudioPage() {
     setAiFixError("");
     setAiFixSummary("");
     setAiFixSuggestions([]);
-    setCompileBusy(true);
     setCompileNotice("Preparing project…");
-    compileAbortRef.current?.abort();
-    const controller = new AbortController();
-    compileAbortRef.current = controller;
     const timeoutId = setTimeout(() => controller.abort(), 300_000);
 
     try {
@@ -5868,7 +5942,7 @@ export default function ResearchStudioPage() {
         if (payload?.mainLog) {
           setCompileMainLog(payload.mainLog);
           setCompileMainLogFileName(payload.mainLogFileName || "main.log");
-          setProblems(latexProblems(payload.mainLog, rootPath));
+          setProblems([...latexProblems(payload.mainLog, rootPath), ...live.problems]);
           setProblemsHidden(false);
         }
 
@@ -5913,12 +5987,15 @@ export default function ResearchStudioPage() {
       try {
         found = JSON.parse(decodeURIComponent(response.headers.get("X-Latex-Problems") || "%5B%5D")) as Problem[];
       } catch { /* an older server without this header */ }
+      found = [...found, ...live.problems];
       setProblems(found);
       setProblemsHidden(false);
       const warningsHeader = response.headers.get("X-Latex-Warnings");
       const compileSeconds = ((Date.now() - started) / 1000).toFixed(1);
       setCompileNotice(
-        warningsHeader
+        live.note
+          ? `${live.note} Compiled in ${compileSeconds}s.`
+          : warningsHeader
           ? found.length
             ? `Compiled ${rootPath} in ${compileSeconds}s. See what to fix below the text.`
             : `Compiled ${rootPath} in ${compileSeconds}s with warnings: ${warningsHeader}`
@@ -5962,7 +6039,7 @@ export default function ResearchStudioPage() {
       const compiledAt = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       setLastCompileAt(compiledAt);
 
-      const snapshot = buildCurrentProjectSnapshot({ lastCompileAt: compiledAt });
+      const snapshot = buildCurrentProjectSnapshot({ lastCompileAt: compiledAt, entries: live.entries });
       persistProjectSnapshot(snapshot);
       queueServerProjectSync(snapshot);
       setSavedProjects((current) => {
@@ -8774,6 +8851,7 @@ export default function ResearchStudioPage() {
               { label: "Table", action: () => { setOpenMenu(""); insertEditorSnippet({ block: "\\begin{table}[htbp]\n  \\centering\n  \\caption{}\n  \\begin{tabular}{lcc}\n    \\toprule\n     &  & \\\\\n    \\midrule\n     &  & \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}\n", cursorOffset: 41 }); } },
               "-",
               { label: "Symbols", action: () => { setOpenMenu(""); setLatexTool("symbols"); } },
+              { label: "Result from your Python code", action: () => { setOpenMenu(""); insertEditorSnippet({ before: "\\fromcode{", after: "}" }); setTimeout(() => { if (editorViewRef.current) startCompletion(editorViewRef.current); }, 60); } },
               { label: "Table from cells or Excel", action: () => { setOpenMenu(""); setLatexTool("table"); } },
               { label: "Citation", action: () => { setOpenMenu(""); insertEditorSnippet({ before: "\\cite{", after: "}" }); } },
               { label: "Find papers for this sentence", action: () => { setOpenMenu(""); void findPapers(true); } },
