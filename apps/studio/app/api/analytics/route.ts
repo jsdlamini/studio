@@ -1,3 +1,4 @@
+import { auth } from "@clerk/nextjs/server";
 import { NextRequest, NextResponse } from "next/server";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 import { db, ensureMigrated } from "@/lib/db";
@@ -19,12 +20,11 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const { event, path, referrer, tool, userId, detail, durationMs } = body as {
+    const { event, path, referrer, tool, detail, durationMs } = body as {
       event: string;
       path?: string;
       referrer?: string;
       tool?: string;
-      userId?: string;
       detail?: string;
       durationMs?: number | string;
     };
@@ -34,7 +34,8 @@ export async function POST(request: NextRequest) {
     const boundedPath = bounded(path, 500);
     const boundedReferrer = bounded(referrer, 500);
     const boundedTool = bounded(tool, 100);
-    const boundedUserId = bounded(userId, 200);
+    // From the session, never from the request: anyone can write a request.
+    const userId = (await auth()).userId ?? "guest";
     const boundedDetail = bounded(detail, 2000);
     const durationMsNum = typeof durationMs === "number" ? durationMs : typeof durationMs === "string" ? Number(durationMs) : NaN;
     const boundedDuration = Number.isFinite(durationMsNum) && durationMsNum >= 0 ? Math.round(durationMsNum) : null;
@@ -45,14 +46,15 @@ export async function POST(request: NextRequest) {
 
     const ipHash = ip;
 
-    // Dedup: count each IP+path once per day
+    // Count each person once per page and day. A whole class can share one
+    // address, so the address alone is not a person.
     if (boundedEvent === "pageview" && ip !== "unknown") {
       const existing = await pool.query(
         `SELECT id FROM wiserfiles_analytics 
-         WHERE event = 'pageview' AND ip_hash = $1 AND path = $2 
+         WHERE event = 'pageview' AND ip_hash = $1 AND path = $2 AND user_id = $3
          AND created_at > CURRENT_DATE 
          LIMIT 1`,
-        [ipHash, boundedPath]
+        [ipHash, boundedPath, userId]
       );
       if (existing.rows.length > 0) {
         return NextResponse.json({ ok: true, deduped: true });
@@ -64,7 +66,7 @@ export async function POST(request: NextRequest) {
     let city = null;
     if (ip !== "unknown" && !ip.startsWith("127.") && !ip.startsWith("192.168.") && !ip.startsWith("10.")) {
       try {
-        const geo = await fetch(`http://ip-api.com/json/${ip}?fields=country,city`);
+        const geo = await fetch(`http://ip-api.com/json/${ip}?fields=country,city`, { signal: AbortSignal.timeout(3000) });
         if (geo.ok) {
           const geoData = await geo.json();
           country = geoData.country || null;
@@ -85,7 +87,7 @@ export async function POST(request: NextRequest) {
         ipHash,
         country,
         city,
-        boundedUserId,
+        userId,
         boundedDetail,
         boundedDuration,
       ]

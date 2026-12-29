@@ -102,6 +102,7 @@ export async function GET(request: Request) {
 
     return Response.json({ metrics });
   } catch (error) {
-    return jsonError(error instanceof Error ? error.message : "Could not load user metrics.", 500);
+    console.error("[admin-user-metrics]", error);
+    return jsonError("This person's activity could not be loaded.", 500);
   }
 }
