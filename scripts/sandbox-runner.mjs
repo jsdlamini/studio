@@ -343,7 +343,15 @@ const CHANGES_HELPER = `
 const fs = require("fs"), path = require("path"), crypto = require("crypto");
 const { known, maxFile, maxTotal, maxFiles } = JSON.parse(fs.readFileSync(0, "utf8"));
 const files = [], tooBig = [];
-let total = 0, seen = 0;
+let total = 0, seen = 0, report = "";
+// What the C++ memory checker found since the last call.
+for (const name of fs.readdirSync(".").filter((n) => /^\\.studio-check\\.\\d+$/.test(n)).slice(0, 20)) try {
+  const fd = fs.openSync(name, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  const part = Buffer.alloc(32768);
+  if (report.length < 65536) report += part.toString("utf8", 0, fs.readSync(fd, part));
+  fs.closeSync(fd);
+  fs.unlinkSync(name);
+} catch {}
 const walk = (dir, depth) => {
   let list = [];
   try { list = fs.readdirSync(dir || ".", { withFileTypes: true }); } catch {}
@@ -371,7 +379,7 @@ const walk = (dir, depth) => {
   }
 };
 walk("", 0);
-process.stdout.write(JSON.stringify({ files, tooBig: tooBig.slice(0, 20) }));
+process.stdout.write(JSON.stringify({ files, tooBig: tooBig.slice(0, 20), report }));
 `;
 
 /** Files made or changed since the last sync or the last call. */
@@ -388,7 +396,7 @@ async function collectChanges(session) {
   for (const f of found.files) session.known.set(f.path, f.hash);
   // Say it once for each file, not after every run.
   for (const path of found.tooBig) session.known.set(path, "too big");
-  return { files: found.files.map(({ path, b64 }) => ({ path, b64 })), tooBig: found.tooBig };
+  return { files: found.files.map(({ path, b64 }) => ({ path, b64 })), tooBig: found.tooBig, report: found.report };
 }
 
 async function isPlainPath(root, rel) {
@@ -431,6 +439,13 @@ function sandboxedEnv(tempDir, extra = {}) {
     LESS: "-FRX",
     ...extra,
   };
+}
+
+// The C++ memory checker writes its long report to a file, which the editor
+// explains, instead of filling the terminal. A leak never changes the result.
+function memoryCheckEnv(dir) {
+  const log = `log_path=${join(dir, ".studio-check")}`;
+  return { ASAN_OPTIONS: `${log}:handle_abort=1:print_legend=0:detect_stack_use_after_return=1:quarantine_size_mb=16`, LSAN_OPTIONS: "exitcode=0", UBSAN_OPTIONS: log };
 }
 
 async function runPython(mainPath, { dir: tempDir, uid }, stdin = "") {
@@ -553,6 +568,172 @@ async function handleFigure(req, res) {
   });
 }
 
+// ── Live results ─────────────────────────────────────────────────────────
+// Runs a file as it is, then reads the variables the paper asked for and
+// writes them as LaTeX. Figures left open are saved where the paper wants them.
+const RESULTS_RUNNER = `import json, math, os, sys, types
+job = json.load(sys.stdin)
+sys.stdin = open(os.devnull)
+main = job["path"]
+sys.argv = [main]
+sys.path[0] = os.path.dirname(os.path.abspath(main))
+program = types.ModuleType("__main__")
+program.__file__ = main
+sys.modules["__main__"] = program
+with open(main, encoding="utf-8") as f:
+    code = compile(f.read(), main, "exec")
+try:
+    exec(code, program.__dict__)
+except SystemExit as stop:
+    if stop.code not in (None, 0):
+        raise
+
+SPECIAL = {"\\\\": r"\\textbackslash{}", "~": r"\\textasciitilde{}", "^": r"\\textasciicircum{}"}
+def text(s):
+    return "".join(SPECIAL.get(c, "\\\\" + c if c in "&%$#_{}" else c) for c in " ".join(str(s).split()))
+
+def show(v, digits):
+    if hasattr(v, "item") and getattr(v, "size", 1) == 1:
+        v = v.item()
+    if v is None or v != v:
+        return "--"
+    if isinstance(v, bool) or isinstance(v, str):
+        return text(v)
+    if isinstance(v, int) and not digits:
+        return str(v)
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        if hasattr(v, "__len__") or hasattr(v, "__iter__"):
+            raise ValueError("holds many values, and the paper needs one")
+        return text(v)
+    if math.isinf(n):
+        return r"\\ensuremath{%s\\infty}" % ("-" if n < 0 else "")
+    if digits:
+        out = "%.*f" % (int(digits), n)
+    elif n == 0 or abs(n) >= 1:
+        out = ("%.2f" % n).rstrip("0").rstrip(".")
+    elif abs(n) >= 0.001:
+        out = "%.3g" % n
+    else:
+        base, power = ("%.2e" % n).split("e")
+        return r"\\ensuremath{%s\\times 10^{%d}}" % (base, int(power))
+    return r"\\ensuremath{%s}" % out if out.startswith("-") else out
+
+def table(v, digits):
+    if hasattr(v, "to_frame") and not hasattr(v, "columns"):
+        v = v.to_frame()
+    if hasattr(v, "columns") and hasattr(v, "itertuples"):
+        # Row numbers mean nothing to a reader; named rows do.
+        plain = v.index.name is None and getattr(getattr(v.index, "dtype", None), "kind", "") in "iu"
+        if not plain:
+            v = v.reset_index()
+            v.columns = ["" if str(c) in ("index", "level_0") else c for c in v.columns]
+        head = [" ".join(map(str, c)).strip() if isinstance(c, tuple) else c for c in v.columns]
+        rows = [list(r) for r in v.itertuples(index=False, name=None)]
+    elif isinstance(v, dict):
+        lists = v and all(isinstance(x, (list, tuple)) or hasattr(x, "tolist") for x in v.values())
+        head = list(v) if lists else None
+        rows = [list(r) for r in zip(*v.values())] if lists else [[k, x] for k, x in v.items()]
+    else:
+        v = v.tolist() if hasattr(v, "tolist") else list(v)
+        if v and isinstance(v[0], dict):
+            head = list(v[0])
+            rows = [[r.get(k) for k in head] for r in v]
+        else:
+            head = None
+            rows = [list(r) if isinstance(r, (list, tuple)) else [r] for r in v]
+    if not rows:
+        raise ValueError("is an empty table")
+    if len(rows) > 100:
+        raise ValueError("has %d rows, and a table in the paper can have 100. Use head() to pick some" % len(rows))
+    wide = max(map(len, rows))
+    if wide > 20:
+        raise ValueError("has %d columns, and a table in the paper can have 20" % wide)
+    def number(x):
+        return not isinstance(x, (str, bool)) and x is not None and hasattr(x, "__float__")
+    align = "".join("r" if all(number(r[i]) or r[i] is None for r in rows if i < len(r)) else "l" for i in range(wide))
+    line = lambda cells: " & ".join(cells) + r" \\\\ "
+    body = "".join(line([show(c, digits) for c in r]) for r in rows)
+    top = line([text(h) for h in head]) + r"\\hline " if head else ""
+    return r"\\begin{tabular}{%s}\\hline %s%s\\hline\\end{tabular}" % (align, top, body)
+
+values, failed = [], []
+for want in job["values"]:
+    name = want["variable"]
+    try:
+        if name not in program.__dict__:
+            raise ValueError("was not set when the program finished. Set it outside any function")
+        made = (table if want["table"] else show)(program.__dict__[name], want["digits"])
+        values.append({"key": want["key"], "digits": want["digits"], "table": want["table"], "text": made})
+    except Exception as error:
+        failed.append({"path": main, "key": want["key"], "error": "%s %s." % (name, str(error).rstrip("."))})
+if job["figures"]:
+    import matplotlib.pyplot as plt
+    drawn = plt.get_fignums()
+    for fig in job["figures"]:
+        if fig["index"] < len(drawn):
+            os.makedirs(os.path.dirname(fig["path"]) or ".", exist_ok=True)
+            plt.figure(drawn[fig["index"]]).savefig(fig["path"], dpi=150, bbox_inches="tight")
+        else:
+            failed.append({"path": main, "error": "%s did not draw the figure %s." % (main, fig["path"])})
+with open(".studio-results.json", "w") as f:
+    json.dump({"values": values, "failed": failed}, f)
+`;
+const RESULTS_TIMEOUT_MS = 60_000;
+
+async function handleResults(req, res) {
+  const body = await readBody(req);
+  const files = Array.isArray(body?.files) ? body.files : [];
+  const text = (v, max = 200) => (typeof v === "string" ? v.slice(0, max) : "");
+  const scripts = (Array.isArray(body?.scripts) ? body.scripts : [])
+    .filter((s) => typeof s?.path === "string" && /\.py$/i.test(s.path))
+    .slice(0, 10)
+    .map((s) => ({
+      path: sanitizeRelPath(s.path),
+      values: (Array.isArray(s.values) ? s.values : []).slice(0, 300).map((v) => ({
+        key: text(v?.key), variable: text(v?.variable), digits: /^\d{1,2}$/.test(v?.digits) ? v.digits : "", table: Boolean(v?.table),
+      })),
+      figures: (Array.isArray(s.figures) ? s.figures : []).slice(0, 30).map((f) => ({ path: sanitizeRelPath(text(f?.path)), index: Math.max(0, Number(f?.index) || 0) })),
+    }));
+  if (!scripts.length) return json(res, 400, { error: "Provide the Python files to run." });
+  await codeQueue(async () => {
+    const job = await createJob("sandbox-results-");
+    try {
+      for (const folder of Array.isArray(body.folders) ? body.folders : []) {
+        const safe = typeof folder === "string" ? sanitizePath(folder) : null;
+        if (safe) await mkdir(join(job.dir, safe), { recursive: true });
+      }
+      await writeProjectFiles(files, job.dir, job.uid);
+      const values = [];
+      const failed = [];
+      for (const script of scripts) {
+        try {
+          await rm(join(job.dir, ".studio-results.json"), { force: true });
+          await execWithStdin("python3", ["-c", RESULTS_RUNNER], {
+            stdin: JSON.stringify(script),
+            uid: job.uid,
+            cwd: job.dir,
+            timeout: RESULTS_TIMEOUT_MS,
+            env: sandboxedEnv(job.dir, { MPLBACKEND: "Agg", MPLCONFIGDIR: join(job.dir, ".mpl"), PYTHONDONTWRITEBYTECODE: "1", PYTHONIOENCODING: "utf-8" }),
+          });
+          const found = JSON.parse((await readJobFile(job.dir, ".studio-results.json", 4 * 1024 * 1024)).toString("utf8"));
+          values.push(...found.values);
+          failed.push(...found.failed);
+        } catch (err) {
+          const error = err.killed ? `${script.path} took longer than ${RESULTS_TIMEOUT_MS / 1000} seconds.` : err.stderr || `${script.path} stopped before it finished.`;
+          failed.push({ path: script.path, error: error.slice(-4000) });
+        }
+      }
+      const changed = await collectChanges({ job, known: knownFiles(files) });
+      killUid(job.uid);
+      json(res, 200, { values, failed, ...changed });
+    } finally {
+      await destroyJob(job);
+    }
+  });
+}
+
 // ── Export ───────────────────────────────────────────────────────────────
 const EXPORT_ARGS = {
   docx: ["-t", "docx", "-o", ".studio-export.docx"],
@@ -611,9 +792,18 @@ async function readJobFile(dir, name, max = 100 * 1024 * 1024) {
 const LATEX_ROOT = process.env.SANDBOX_LATEX_DIR || join(tmpdir(), "sandbox-latex");
 const TEXMF_SHARED = process.env.SANDBOX_TEXMF_DIR || join(tmpdir(), "sandbox-texmf");
 const LATEX_ENGINES = {
-  latexmk: (root) => ["latexmk", ["-pdf", "-synctex=1", "-interaction=nonstopmode", "-file-line-error", root]],
+  latexmk: (root, program) => ["latexmk", [{ xelatex: "-pdfxe", lualatex: "-pdflua" }[program] ?? "-pdf", "-outdir=.", "-auxdir=.", "-synctex=1", "-interaction=nonstopmode", "-file-line-error", root]],
   tectonic: (root) => ["tectonic", ["--keep-logs", "--outdir", ".", root]],
 };
+// Lets a paper use the font files in its own project by name.
+async function fontSettings(dir, files) {
+  if (!files.some((f) => typeof f?.path === "string" && /\.(ttf|otf)$/i.test(f.path))) return {};
+  const conf = join(dir, ".studio-fonts.conf");
+  const system = process.env.FONTCONFIG_FILE || "/etc/fonts/fonts.conf";
+  await rm(conf, { force: true });
+  await writeFile(conf, `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><include ignore_missing="yes">${system}</include><dir>${dir}</dir></fontconfig>`, { mode: 0o644 });
+  return { FONTCONFIG_FILE: conf, OSFONTDIR: dir };
+}
 const STUB_EXT = /\.(nav|toc|snm|out|vrb)$/i;
 
 // Two different projects must never share a uid, so hash collisions probe on.
@@ -674,19 +864,22 @@ async function handleLatex(req, res) {
         await mkdir(dirname(full), { recursive: true });
         await writeFile(full, bytes);
       }
+      const fonts = await fontSettings(job.dir, body.files);
       await chownTree(job.dir, job.uid);
 
+      const program = ["xelatex", "lualatex"].includes(body.program) ? body.program : "pdflatex";
       const base = rootFile.split("/").pop().replace(/\.tex$/i, "");
       const env = sandboxedEnv(job.dir, {
         TEXMFHOME: TEXMF_SHARED,
         TEXMFVAR: join(job.dir, ".texmf-var"),
+        ...fonts,
         openout_any: "p",
         max_print_line: "1000",
       });
       const options = { uid: job.uid, cwd: job.dir, env, timeout: 300_000, maxBuffer: 4 * 1024 * 1024, cpu: 300, nproc: 128 };
       let failure = null;
       try {
-        await execWithStdin(...engine(rootFile), options);
+        await execWithStdin(...engine(rootFile, program), options);
       } catch (err) {
         if (err.code === "ENOENT" || err.code === 127 || /failed to execute|No such file or directory/.test(err.stderr || "") && !err.stdout) {
           return json(res, 200, { missingEngine: true });
@@ -696,7 +889,7 @@ async function handleLatex(req, res) {
       // latexmk stops after one pass when an input is missing. One more pass
       // picks up the table of contents and references just written.
       if (body.engine === "latexmk") {
-        await execWithStdin("pdflatex", ["-synctex=1", "-interaction=nonstopmode", "-file-line-error", rootFile], options).catch(() => {});
+        await execWithStdin(program, ["-synctex=1", "-interaction=nonstopmode", "-file-line-error", rootFile], options).catch(() => {});
       }
       killUid(job.uid);
       const read = (name) => readJobFile(job.dir, name).then((b) => b.toString("base64")).catch(() => null);
@@ -771,6 +964,7 @@ async function handle(req, res) {
 
   if (req.url === "/figure") return handleFigure(req, res);
   if (req.url === "/export") return handleExport(req, res);
+  if (req.url === "/results") return handleResults(req, res);
   if (req.url === "/latex") return handleLatex(req, res);
   if (req.url === "/latex-install") return handleLatexInstall(req, res);
 
@@ -862,7 +1056,7 @@ async function handle(req, res) {
     const child = spawn(bin, argv, {
       ...identity(job.uid),
       cwd: tempDir,
-      env: sandboxedEnv(tempDir, { PS1: "$ ", HOME: tempDir, TERM: "xterm-256color" }),
+      env: sandboxedEnv(tempDir, { PS1: "$ ", HOME: tempDir, TERM: "xterm-256color", ...memoryCheckEnv(tempDir) }),
       stdio: ["pipe", "pipe", "pipe"],
       detached: true,
     });

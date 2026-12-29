@@ -26,6 +26,8 @@ export const LATEX_COMMANDS: LatexCommand[] = [
   { label: "url", insert: "url{|}", detail: "Web address" },
   { label: "item", insert: "item |", detail: "List item" },
   { label: "includegraphics", insert: "includegraphics[width=0.8\\linewidth]{|}", detail: "Insert image", aliases: ["image"] },
+  { label: "fromcode", insert: "fromcode{|}", detail: "Number from your Python code", aliases: ["result"] },
+  { label: "tablefromcode", insert: "tablefromcode{|}", detail: "Table from your Python code" },
   { label: "input", insert: "input{|}", detail: "Insert another file" },
   { label: "usepackage", insert: "usepackage{|}", detail: "Load a package" },
   { label: "documentclass", insert: "documentclass{|}", detail: "Document type" },

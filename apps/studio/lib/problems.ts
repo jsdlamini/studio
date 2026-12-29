@@ -1,6 +1,7 @@
 // Reads what a compiler, interpreter or LaTeX log says went wrong, so the
 // editor can mark the line and explain it in plain words.
 import { explainError } from "./error-help";
+import { memoryProblems } from "./memory-check";
 
 export type Problem = {
   /** File the problem is in, or null when the tool didn't say. */
@@ -31,7 +32,8 @@ function unique(problems: Problem[]): Problem[] {
     .slice(0, MAX_PROBLEMS);
 }
 
-export function runProblems(output: string, language: "python" | "cpp"): Problem[] {
+/** `report` is what the C++ memory checker wrote, if it found something. */
+export function runProblems(output: string, language: "python" | "cpp", report = ""): Problem[] {
   const text = stripTerminalCodes(output);
   if (language === "cpp") {
     const found: Problem[] = [];
@@ -48,6 +50,7 @@ export function runProblems(output: string, language: "python" | "cpp"): Problem
     if (/undefined reference to [`'‘]main/.test(text)) {
       found.push({ path: null, line: null, severity: "error", message: "The program has no main function.", tip: "Every C++ program needs an int main() function." });
     }
+    found.push(...memoryProblems(text, report));
     if (/Segmentation fault/.test(text)) {
       found.push({ path: null, line: null, severity: "error", message: "Segmentation fault", tip: "The program touched memory it doesn't own. Check your array positions." });
     }
@@ -57,9 +60,9 @@ export function runProblems(output: string, language: "python" | "cpp"): Problem
   // Python stops at the first error, so only the last report matters.
   const last = [...text.matchAll(/^(\w*(?:Error|Exception|Exit|Interrupt|Iteration))(?::[ \t]*(.*))?$/gm)].at(-1);
   if (!last || last[1] === "KeyboardInterrupt") return [];
-  const report = text.slice(0, last.index + last[0].length);
-  const start = Math.max(report.lastIndexOf("Traceback (most recent call last)"), 0);
-  const frames = [...report.slice(start).matchAll(/File "([^"]+)", line (\d+)/g)];
+  const trace = text.slice(0, last.index + last[0].length);
+  const start = Math.max(trace.lastIndexOf("Traceback (most recent call last)"), 0);
+  const frames = [...trace.slice(start).matchAll(/File "([^"]+)", line (\d+)/g)];
   if (!frames.length) return [];
   // The deepest line the student wrote, not one inside Python's own library.
   const own = frames.filter((f) => !/^<|site-packages|\/lib\/python/.test(f[1])).at(-1) ?? frames.at(-1)!;
@@ -69,7 +72,7 @@ export function runProblems(output: string, language: "python" | "cpp"): Problem
       line: Number(own[2]),
       severity: "error",
       message: last[0].trim(),
-      tip: explainError(report.slice(start), "python").tip,
+      tip: explainError(trace.slice(start), "python").tip,
     },
   ];
 }
@@ -91,6 +94,7 @@ const LATEX_TIPS: [RegExp, string | ((m: RegExpExecArray, near: string) => strin
   [/Extra \}, or forgotten \$/, "There is one } too many, or a missing $."],
   [/Missing [{}] inserted|Runaway argument|File ended while scanning|Paragraph ended before/, "A curly bracket { was opened but never closed near here."],
   [/Misplaced alignment tab character &|Extra alignment tab/, "This row has too many & signs for the table, or an & in ordinary text, which must be written \\&."],
+  [/font "([^"]+)" cannot be found/, (m) => `The font ${m[1]} isn't on the server. Upload its .ttf or .otf file to this project, or choose another font.`],
   [/File [`']([^'`]+)' not found/, (m) => `The file ${m[1]} isn't in this project. Check its name, or upload it.`],
   [/Something's wrong--perhaps a missing \\item/, "Every line in a list must start with \\item."],
   [/There's no line here to end/, "Remove the \\\\ here. Leave a blank line to start a new paragraph."],

@@ -187,6 +187,8 @@ export const MIGRATIONS: string[] = [
   `ALTER TABLE wiserfiles_analytics ADD COLUMN IF NOT EXISTS user_id TEXT`,
   `ALTER TABLE wiserfiles_analytics ADD COLUMN IF NOT EXISTS detail TEXT`,
   `ALTER TABLE wiserfiles_analytics ADD COLUMN IF NOT EXISTS duration_ms INTEGER`,
+  // The dashboard asks for recent activity every few seconds.
+  `CREATE INDEX IF NOT EXISTS wiserfiles_analytics_created_idx ON wiserfiles_analytics (created_at)`,
 
   `CREATE TABLE IF NOT EXISTS wiserfiles_feedback (
     id SERIAL PRIMARY KEY,

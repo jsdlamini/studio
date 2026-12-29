@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { auth } from "@clerk/nextjs/server";
 import { latexProblems, type Problem } from "@/lib/problems";
+import { texProgramFor, type TexProgram } from "@/lib/tex-engine";
 import { diagnoseLatexErrors, diagnoseMissingFigures, isBinaryAssetName, looksLikeBase64, stripDataUrlPrefix, validMagicBytes } from "@/lib/latex-diagnostics";
 import { callSandbox } from "@/lib/sandbox-client";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
@@ -187,6 +188,9 @@ const STY_TO_TLMGR_HINTS: Record<string, string[]> = {
   fontawesome5: ["fontawesome5"],
 };
 
+const engineLabel = (engine: LatexEngine, program: TexProgram) =>
+  engine.name === "latexmk" && program !== "pdflatex" ? (program === "xelatex" ? "XeLaTeX" : "LuaLaTeX") : engine.name;
+
 const ENGINES: LatexEngine[] = [{ name: "latexmk" }, { name: "tectonic" }];
 
 function jsonError(message: string, status: number, mainLog?: string, mainLogFileName?: string) {
@@ -334,14 +338,17 @@ async function compileWithEngine(
   tempDir: string,
   rootFile: string,
   engine: LatexEngine,
+  program: TexProgram,
   persistent = false
 ): Promise<{ pdfBytes: Buffer; warnings: string[]; problems: Problem[] }> {
   const pdfPath = join(tempDir, buildPdfOutputPath(rootFile));
   const marker = join(tempDir, ".sandbox-build");
-  const fresh = !(await stat(marker).then(() => true).catch(() => false));
+  // Start again when the program changes: their helper files do not mix.
+  const fresh = (await readFile(marker, "utf8").catch(() => null)) !== program;
   const files = (await collectFiles(tempDir, rootFile)).filter((f) => f.path !== ".sandbox-build");
   const result = await callSandbox<SandboxLatexResult>("/latex", {
     engine: engine.name,
+    program,
     rootFile,
     files,
     fresh,
@@ -361,7 +368,7 @@ async function compileWithEngine(
     if (b64) await writeFile(path, Buffer.from(b64, "base64"));
     else await rm(path, { force: true });
   }
-  if (persistent) await writeFile(marker, "");
+  if (persistent) await writeFile(marker, program);
 
   // -interaction=nonstopmode continues past document errors and still writes a
   // PDF. If one was produced, return it with the errors surfaced as warnings.
@@ -591,6 +598,7 @@ export async function POST(request: Request) {
     return jsonError("Invalid root LaTeX file path.", 400);
   }
 
+  const program = texProgramFor(files.filter((f) => typeof f?.path === "string" && typeof f.content === "string"), rootFile);
   let hasMissingEngine = false;
   const engineErrors: string[] = [];
   const missingEngineDetails: string[] = [];
@@ -621,14 +629,14 @@ export async function POST(request: Request) {
       const persistent = engine.name === "latexmk" && usePersistentBuild;
       tempDir = await prepareCompileDir(files, rootFile, userId, payload.projectId, corruptFigures, persistent);
       tempDirPersistent = persistent;
-      const { pdfBytes, warnings, problems } = await compileWithEngine(tempDir, rootFile, engine, persistent);
+      const { pdfBytes, warnings, problems } = await compileWithEngine(tempDir, rootFile, engine, program, persistent);
       const outputName = sanitizeFileName(buildPdfOutputPath(rootFile));
 
       const headers: Record<string, string> = {
         "Content-Type": "application/pdf",
         "Content-Disposition": `attachment; filename="${outputName}"`,
         "Cache-Control": "no-store",
-        "X-Latex-Engine": engine.name,
+        "X-Latex-Engine": engineLabel(engine, program),
       };
       if (warnings.length) {
         headers["X-Latex-Warnings"] = headerSafe(warnings.join(" | "));
@@ -676,14 +684,14 @@ export async function POST(request: Request) {
           let retryDir: string | null = null;
           try {
             retryDir = await prepareCompileDir(files, rootFile, userId, payload.projectId, corruptFigures);
-            const { pdfBytes, warnings, problems } = await compileWithEngine(retryDir, rootFile, engine);
+            const { pdfBytes, warnings, problems } = await compileWithEngine(retryDir, rootFile, engine, program);
             const outputName = sanitizeFileName(buildPdfOutputPath(rootFile));
 
             const retryHeaders: Record<string, string> = {
               "Content-Type": "application/pdf",
               "Content-Disposition": `attachment; filename="${outputName}"`,
               "Cache-Control": "no-store",
-              "X-Latex-Engine": engine.name,
+              "X-Latex-Engine": engineLabel(engine, program),
               "X-Latex-Autoinstall": `tlmgr:${installResult.packageName}`,
             };
             if (warnings.length) {
