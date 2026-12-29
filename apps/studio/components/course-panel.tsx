@@ -22,7 +22,7 @@ import CourseScene from "@/components/course-scene";
 import type { DueWork } from "@/components/studio-home";
 import { formatDue } from "@/lib/due";
 import { courseLook } from "@/lib/course-look";
-import { coursePictures } from "@/lib/course-picture";
+import { coursePhotos } from "@/lib/subject-photo";
 import styles from "./studio-home.module.css";
 
 export type Course = {
@@ -39,6 +39,8 @@ export type Course = {
   is_owner: boolean;
   is_teacher: boolean;
   join_code: string | null;
+  /** The address of the course's own photo, when it has one. */
+  photo?: string | null;
 };
 
 /** A course's own colours, for the page it is on. */
@@ -274,7 +276,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
   }, [menuFor]);
 
   const shown = showAll ? courses ?? [] : (courses ?? []).slice(0, FIRST_SHOWN);
-  const pictures = coursePictures(courses ?? []);
+  const photos = coursePhotos(courses ?? []);
   const small = `${styles.secondary} ${styles.small}`;
 
   return (
@@ -332,7 +334,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
                     {course.group_waiting ? <p className={styles.next}>{course.group_waiting} waiting for a group</p> : null}
                     {next ? <p className={styles.next}>{next.title}{next.dueAt ? `, ${next.state === "late" ? "was due" : "due"} ${formatDue(next.dueAt)}` : ""}{next.total ? `, ${next.solved} of ${next.total} done` : ""}</p> : null}
                   </div>
-                  <CourseScene {...pictures.get(course.id)!} dueAt={due.flatMap((d) => (d.courseId === course.id && d.dueAt ? [d.dueAt] : []))} />
+                  <CourseScene photo={photos.get(course.id)!} ownPhoto={course.photo} dueAt={due.flatMap((d) => (d.courseId === course.id && d.dueAt ? [d.dueAt] : []))} />
                   {course.is_teacher ? (
                     <div className={styles.more} data-course-menu>
                       <button type="button" aria-label={`Options for ${course.code}`} aria-expanded={menuFor === course.id} onClick={() => setMenuFor(menuFor === course.id ? null : course.id)}>
@@ -350,7 +352,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
               );
             })}
           </ul>
-          {due.some((d) => d.dueAt) ? <p className={styles.key}>The road is the next five weeks. The bird is today, and each dot is work to hand in.</p> : null}
+          {due.some((d) => d.dueAt) ? <p className={styles.key}>The road is the next five weeks. Each dot is work to hand in.</p> : null}
           {courses.length > FIRST_SHOWN ? (
             <button type="button" className={`${small} ${styles.showAll}`} onClick={() => setShowAll((v) => !v)}>{showAll ? "Show fewer" : `Show all ${courses.length} courses`}</button>
           ) : null}

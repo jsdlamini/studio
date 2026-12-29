@@ -96,8 +96,8 @@
   .head h2 { font-size: 28px; }
   .course { grid-template-columns: minmax(0, 1fr); }
   .about { padding: 14px 18px 16px; }
-  /* Below the picture and its road. */
-  .more { top: 154px; left: auto; right: 8px; }
+  /* Below the photo and its road. */
+  .more { top: 172px; left: auto; right: 8px; }
   .weekRow { grid-template-columns: minmax(0, 1fr); }
 }
 

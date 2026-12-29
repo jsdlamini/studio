@@ -1,25 +1,24 @@
-/* A course's picture and its road, in the course's colours from courseColours(). */
+/* A course's photo and its road, in the course's colours from courseColours(). */
 .scene {
-  --a: var(--band); --b: color-mix(in srgb, var(--band) 55%, var(--day)); --c: color-mix(in srgb, var(--band) 28%, var(--day)); --d: var(--deep); --x: #f0a391; --p: #fdfdfd; --tarmac: var(--deep);
-  position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; overflow: hidden; border-radius: 0 14px 14px 0;
+  --tarmac: var(--deep);
+  position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; border-radius: 0 14px 14px 0;
   /* The whole card is a link; nothing here should be in its way. */
   pointer-events: none;
 }
-:global([data-theme="dark"]) .scene {
-  --a: color-mix(in srgb, var(--onNight) 65%, var(--night)); --b: color-mix(in srgb, var(--onNight) 45%, var(--night)); --c: color-mix(in srgb, var(--onNight) 22%, var(--night)); --d: color-mix(in srgb, var(--onNight) 32%, var(--night)); --p: #eef1f6; --tarmac: color-mix(in srgb, var(--onNight) 20%, var(--night));
-}
-.picture { display: block; width: 100%; height: 148px; }
-.bird { position: absolute; left: 6px; bottom: 36px; width: 68px; height: 48px; overflow: visible; }
-.road { position: relative; flex: none; height: 38px; background: var(--tarmac); color: #fff; font-size: 15px; font-weight: 600; line-height: 38px; white-space: nowrap; }
-.today { position: absolute; left: 16px; }
+:global([data-theme="dark"]) .scene { --tarmac: color-mix(in srgb, var(--onNight) 24%, var(--night)); }
+.photo { position: relative; flex: 1 0 168px; overflow: hidden; background: var(--tarmac); }
+.photo img { object-fit: cover; transition: transform 0.5s ease-out; }
+:global([data-theme="dark"]) .photo img { filter: brightness(0.82); }
+li:hover > .scene img { transform: scale(1.025); }
+.road { position: relative; flex: none; height: 40px; background: var(--tarmac); color: #fff; font-size: 15px; font-weight: 600; line-height: 40px; white-space: nowrap; }
+.today { position: absolute; left: 12px; top: 8px; padding: 0 10px; border-radius: 6px; background: #fff; color: #1c2b4a; font-size: 14px; line-height: 24px; }
 .stop { position: absolute; top: 0; display: flex; align-items: center; gap: 3px; }
 .dot { width: 14px; height: 14px; border: 3px solid #fff; border-radius: 50%; background: #d9604f; }
 .date { margin-left: 4px; }
 
 @media (max-width: 860px) {
   .scene { order: -1; border-radius: 14px 14px 0 0; }
-  .picture { height: 108px; }
-  .bird { width: 60px; height: 42px; }
+  .photo { flex-basis: 124px; }
   .road { font-size: 14px; }
-  .today { left: 14px; }
 }
+@media (prefers-reduced-motion: reduce) { .photo img { transition: none; } li:hover > .scene img { transform: none; } }
