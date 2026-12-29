@@ -89,9 +89,10 @@
 
 @media (max-width: 860px) {
   .wrap { padding: 0 16px; }
-  .barRow { flex-wrap: wrap; padding-top: 8px; }
-  .nav { order: 3; width: 100%; justify-content: space-between; gap: 14px; overflow-x: auto; scrollbar-width: none; }
-  .nav :is(a, button) { flex: none; padding: 0 2px; }
+  /* The bar stays in reach, with the menu hanging from it. */
+  .home { scroll-padding-top: 64px; }
+  .bar { position: sticky; z-index: 20; top: 0; --menu: var(--sky); --rule: var(--rail); }
+  .barRow { gap: 8px; }
   .say { padding-top: 14px; }
   .say > :is(a, button) { flex: 1 1 100%; }
   .section { padding-top: 32px; }
@@ -104,6 +105,6 @@
 }
 
 @media (max-width: 360px) {
-  .nav { gap: 6px; }
-  .nav :is(a, button) { font-size: .9rem; }
+  .end { gap: 4px; }
+  .end .small { padding: 0 12px; }
 }

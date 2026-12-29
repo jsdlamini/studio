@@ -19,19 +19,16 @@ type Props = {
   top: string;
   /** Fly in from this far away when it first appears, in bird widths. */
   enter?: [x: number, y: number];
-  /** How far the things under it have just moved left, as a share of the box:
-   *  the running total. A row that slides along carries the bird with it. */
-  slid?: number;
   className?: string;
 };
 
 /** A real bird that flaps from its last place to its next one. Its width is
  *  one em of its class. With less movement asked for, it is simply there. */
-export default function FlyingBird({ left, top, enter, slid = 0, className }: Props) {
+export default function FlyingBird({ left, top, enter, className }: Props) {
   const spot = useRef<HTMLSpanElement>(null);
   const body = useRef<HTMLSpanElement>(null);
   // Where it is on screen now, relative to the box, even in the middle of a flight.
-  const here = useRef<{ x: number; y: number; slid: number; turn: number; box: number } | null>(null);
+  const here = useRef<{ x: number; y: number; turn: number; box: number } | null>(null);
   const first = useRef(enter);
 
   useLayoutEffect(() => {
@@ -43,7 +40,7 @@ export default function FlyingBird({ left, top, enter, slid = 0, className }: Pr
     const box = (at.offsetParent as HTMLElement | null)?.clientWidth ?? 0;
     // A resized window moves its place too: keep its share of the box.
     const was = here.current?.box ? here.current : null;
-    const start = was ? { x: (was.x * box) / was.box - (slid - was.slid) * box, y: was.y } : first.current ? { x: goal.x + first.current[0] * em, y: goal.y + first.current[1] * em } : goal;
+    const start = was ? { x: (was.x * box) / was.box, y: was.y } : first.current ? { x: goal.x + first.current[0] * em, y: goal.y + first.current[1] * em } : goal;
     const dx = goal.x - start.x;
     const dy = goal.y - start.y;
     const far = Math.hypot(dx, dy);
@@ -51,7 +48,7 @@ export default function FlyingBird({ left, top, enter, slid = 0, className }: Pr
     const pose = bird.firstElementChild as HTMLElement;
     const wings = bird.lastElementChild as HTMLElement;
     const rest = () => {
-      here.current = { ...goal, slid, turn, box };
+      here.current = { ...goal, turn, box };
       bird.style.transform = `scaleX(${turn})`;
       pose.style.opacity = "1";
       wings.style.opacity = "0";
@@ -82,7 +79,7 @@ export default function FlyingBird({ left, top, enter, slid = 0, className }: Pr
       show(flapping ? BEAT[beat % BEAT.length] : RAISED);
       // Nose up while it climbs, down as it comes in.
       const tilt = flapping ? -Math.cos(Math.PI * u) * 11 : 0;
-      here.current = { x, y, slid, turn, box };
+      here.current = { x, y, turn, box };
       bird.style.transform = `translate(${x - goal.x}px, ${y - goal.y}px) scaleX(${turn}) rotate(${tilt}deg)`;
       frame = requestAnimationFrame(step);
     };
@@ -90,7 +87,7 @@ export default function FlyingBird({ left, top, enter, slid = 0, className }: Pr
     show(RAISED);
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
-  }, [left, top, slid]);
+  }, [left, top]);
 
   return (
     <span ref={spot} aria-hidden="true" className={`${styles.spot} ${className ?? ""}`} style={{ left, top }}>

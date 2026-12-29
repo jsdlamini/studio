@@ -19,6 +19,15 @@ const W = 1216, H = 344;
 const WIRE = 904;
 const stopX = (i: number) => 76 + i * 148;
 const wireY = (x: number) => 170 + 56 * (x / WIRE) * (1 - x / WIRE);
+// On a phone the wire runs along the top row, turns, and comes back along the
+// lower one, so all six stops are on the screen. Lengths are in this box.
+const PW = 360, PH = 272;
+const ROW_Y = [46, 178], TURN = 322, BEND = 173;
+const BENT = `M6 ${ROW_Y[0]}H${TURN}C362 ${ROW_Y[0]} 362 ${ROW_Y[1]} ${TURN} ${ROW_Y[1]}H6`;
+const BENT_LENGTH = 2 * (TURN - 6) + BEND;
+const bentX = (i: number) => 58 + (i < 3 ? i : 5 - i) * 110;
+const bentY = (i: number) => ROW_Y[i < 3 ? 0 : 1];
+const bentAlong = (i: number) => (i < 3 ? bentX(i) - 6 : TURN - 6 + BEND + TURN - bentX(i)) / BENT_LENGTH;
 const PLOT = RAIN.map((mm, i) => [974 + i * 49, 292 - mm * 2.4]);
 /** What each stop writes in the paper. Loops and lists draw in the graph instead. */
 const SENTENCES: [stop: number, text: string][] = [
@@ -64,6 +73,7 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
   const [pick, setPick] = useState<number | null>(null);
   const [won, setWon] = useState<{ stop: number; xp: number; stamps: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
+  const path = useRef<HTMLDivElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
@@ -138,22 +148,35 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
   const finished = done === PAPER_STOPS.length;
   const perch = Math.max(0, sel < 0 ? 5 : sel);
 
-  const button = (i: number, left: string, top?: string) => (
+  const firstNumber = onLessons ? from + 1 : 1;
+  const button = (i: number, left: string, top: string) => (
     <button key={i} type="button" className={styles.stop} style={{ left, top }} aria-pressed={i === sel} onClick={() => look(i)} disabled={scenery}>
       <span className={styles.card}><WordCard word={stops[i].word} color={HUES[i]} state={i < now ? "done" : i === now ? "now" : "ahead"} /></span>
-      <span>{stops[i].name}<span className="sr-only">{i < now ? ", finished" : i === now ? ", next" : ""}</span></span>
+      <span><span className={styles.number}>{firstNumber + i}</span>{stops[i].name}<span className="sr-only">{i < now ? ", finished" : i === now ? ", next" : ""}</span></span>
     </button>
   );
-  const first = Math.max(0, Math.min(3, sel - 1));
 
   const task = scenery || onLessons ? null : PAPER_STOPS[sel];
   const viewed = onLessons ? shownLessons[sel] : null;
   const answered = task ? sel < done : false;
 
+  // Looking at another stop, the reader is told which one is theirs to solve.
+  const due = onLessons ? now : done;
+  const dueNumber = firstNumber + due;
+  const dueName = stops[due]?.name;
+  const mine = sel === due ? <p className={styles.mine}>Solve now: challenge {dueNumber}</p> : null;
+  const goThere = dueName && sel !== due ? (
+    <div className={styles.goThere}>
+      <p>You are expected to solve challenge {dueNumber}<strong>{dueName}</strong></p>
+      <button type="button" onClick={() => { look(due); path.current?.scrollIntoView({ block: "nearest", behavior: calm ? "auto" : "smooth" }); }}>Go to challenge {dueNumber}</button>
+    </div>
+  ) : null;
+
   return (
     <section className={styles.hero} aria-label="Welcome">
       <div className={styles.wrap}>
         {children}
+        <div ref={path}>
         <div className={styles.long}>
           <svg viewBox={`0 0 ${W} ${H}`} aria-hidden="true" className={styles.scene}>
             <g fill="none" strokeWidth="4">
@@ -183,10 +206,17 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
         </div>
         {sel >= 0 ? (
           <div className={styles.short}>
-            {[0, 1, 2].map((k) => button(first + k, pc(k * 2 + 1, 6)))}
-            <FlyingBird className={styles.bird} left={pc((perch - first) * 2 + 1, 6)} top="92px" slid={first / 3} />
+            <svg viewBox={`0 0 ${PW} ${PH}`} aria-hidden="true" className={styles.scene}>
+              <g fill="none" strokeWidth="3" strokeLinecap="round">
+                <path d={BENT} stroke="var(--ahead)" />
+                <path className={styles.fill} pathLength={1} d={BENT} stroke="var(--ink)" strokeDasharray="1 1" style={{ strokeDashoffset: now > 5 ? 0 : 1 - bentAlong(now) }} />
+              </g>
+            </svg>
+            {stops.map((_, i) => button(i, pc(bentX(i), PW), pc(bentY(i), PH)))}
+            <FlyingBird className={styles.bird} left={pc(bentX(perch), PW)} top={pc(bentY(perch), PH)} />
           </div>
         ) : null}
+        </div>
 
         {task ? (
           <div className={styles.bench}>
@@ -205,6 +235,7 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
                 </div>
               ) : (
                 <div>
+                  {mine}
                   <h2>{task.name}</h2>
                   <p>{task.ask}</p>
                   <div className={styles.options}>
@@ -213,8 +244,9 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
                     ))}
                   </div>
                   <p className={styles.note}>
-                    {pick !== null && pick !== task.answer && !busy ? task.nudge : answered ? "Solved." : pick === task.answer && !busy ? "Right. It counts once you reach this stop." : sel > done ? `Looking ahead. Your challenge now is ${PAPER_STOPS[done].name.toLowerCase()}.` : ""}
+                    {pick !== null && pick !== task.answer && !busy ? task.nudge : answered ? "Solved." : pick === task.answer && !busy ? "Right. It counts once you reach this stop." : ""}
                   </p>
+                  {goThere}
                 </div>
               )}
             </div>
@@ -224,9 +256,10 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
             <div className={styles.program}><pre>{viewed.example.trimEnd()}</pre></div>
             <div className={styles.ask}>
               <div>
+                {mine}
                 <h2>{viewed.title}</h2>
                 <p>{(() => { const n = solvedIn(viewed, solved); const all = viewed.challenges.length; return n === all ? `Finished. All ${all} exercises solved.` : n ? `${n} of ${all} exercises solved.` : `${all} exercises, from small to real-life.`; })()}</p>
-                {onLearn && viewed === lesson ? <button type="button" className={styles.solid} onClick={onLearn}>{solvedIn(viewed, solved) ? "Continue" : "Start this lesson"}</button> : lesson ? <p className={styles.note}>Your lesson now is {lesson.title}.</p> : null}
+                {onLearn && viewed === lesson ? <button type="button" className={styles.solid} onClick={onLearn}>{solvedIn(viewed, solved) ? "Continue" : "Start this lesson"}</button> : goThere}
                 {!isSignedIn ? <div className={styles.account}><p>Create a free account to keep what you have solved.</p>{signUp}</div> : null}
               </div>
             </div>
