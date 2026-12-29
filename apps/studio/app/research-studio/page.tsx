@@ -16,7 +16,7 @@ import { explainError } from "@/lib/error-help";
 import { latexProblems, runProblems, type Problem } from "@/lib/problems";
 import { applyDraft, readDraft, writeDraft } from "@/lib/editor-draft";
 import { mergeText } from "@/lib/text-merge";
-import { describeImport } from "@/lib/zip-project";
+import { describeImport, readImportedText, rootDocument, wrapperFolder } from "@/lib/zip-project";
 import { mergeProgramFiles, toSandboxFiles, type ChangedFile } from "@/lib/sandbox-files";
 import { addToLibrary, confirmReference, libraryPath, markForReview, papersToReview, removeReference } from "@/lib/bib";
 import { citeCommand, citeEdit, citeSpot, hasReferenceList, removeCitation, withReferenceList, type CiteSpot } from "@/lib/cite-context";
@@ -2678,9 +2678,18 @@ export default function ResearchStudioPage() {
     return /\.(png|jpg|jpeg|gif|bmp|webp|ico|svg)$/i.test(path);
   }
 
-  // Binary assets stored as base64 (figures): raster images + PDF figures.
-  function isBinaryAssetPath(path: string) {
-    return /\.(png|jpe?g|gif|bmp|webp|ico|pdf)$/i.test(path);
+  /** Pictures open in a preview. Fonts and PDFs have no text to show. */
+  function openFile(path: string) {
+    if (isImagePath(path)) {
+      previewImageEntry(path);
+      return false;
+    }
+    if (isBinaryAssetPath(path)) {
+      showToast(`${path.split("/").pop()} can be used in your paper, but not edited here`, "info");
+      return false;
+    }
+    setSelectedPath(path);
+    return true;
   }
 
   function imageMimeType(path: string): string {
@@ -2819,11 +2828,7 @@ export default function ResearchStudioPage() {
 
     if (action === "open") {
       if (nodeKind === "file") {
-        if (isImagePath(nodePath)) {
-          previewImageEntry(nodePath);
-        } else {
-          setSelectedPath(nodePath);
-        }
+        openFile(nodePath);
       } else {
         toggleFolder(nodePath);
       }
@@ -4813,7 +4818,7 @@ export default function ResearchStudioPage() {
   }
 
   async function exportDocument(format: "docx" | "md") {
-    const rootPath = editableFiles.some((e) => e.path === "main.tex") ? "main.tex" : activeEntry?.path;
+    const rootPath = rootDocument(editableFiles, activeEntry?.path);
     if (!rootPath || !rootPath.endsWith(".tex")) {
       setCompileNotice("Open a LaTeX file before exporting.");
       return;
@@ -5856,7 +5861,7 @@ export default function ResearchStudioPage() {
       await runCodeInTerminal();
       return;
     }
-    const rootPath = editableFiles.some((entry) => entry.path === "main.tex") ? "main.tex" : activeEntry?.path;
+    const rootPath = rootDocument(editableFiles, activeEntry?.path);
     if (!rootPath) {
       setCompileNotice("No file available to compile.");
       return;
@@ -5882,7 +5887,7 @@ export default function ResearchStudioPage() {
       // The server reports it as a missing figure instead, and we name it here.
       .filter((entry) => !(isBinaryAssetPath(entry.path) && !entry.content))
       .map((entry) => {
-        if (entry.path !== "main.tex") {
+        if (entry.path !== rootPath) {
           return { path: entry.path, content: entry.content };
         }
 
@@ -6112,7 +6117,7 @@ export default function ResearchStudioPage() {
     try {
       setAiFixBusy(true);
       setAiFixError("");
-      const rootPath = editableFiles.some((entry) => entry.path === "main.tex") ? "main.tex" : activeEntry?.path || "main.tex";
+      const rootPath = rootDocument(editableFiles, activeEntry?.path) || "main.tex";
 
       const response = await fetch("/api/latex-fix-suggestions", {
         method: "POST",
@@ -6323,7 +6328,12 @@ export default function ResearchStudioPage() {
       const entries: ProjectEntry[] = [];
       const folderSet = new Set<string>();
 
+      const leftOut: string[] = [];
+      const cleanPath = (path: string) => path.replace(/\\/g, "/").replace(/^\.\/+/, "");
       const zipFiles = Object.entries(zip.files);
+      // Many ZIPs hold the project inside one folder. Open it up, so that the
+      // paper finds its own chapters and figures.
+      const wrapper = wrapperFolder(zipFiles.filter(([path, entry]) => !entry.dir && !/(^|\/)(__MACOSX\/|\.)/.test(cleanPath(path))).map(([path]) => cleanPath(path)));
       const totalFiles = zipFiles.filter(([, entry]) => !entry.dir).length;
       let processed = 0;
 
@@ -6331,23 +6341,27 @@ export default function ResearchStudioPage() {
         if (zipEntry.dir) continue;
         // Normalize "./" prefixes and Windows backslashes so valid files are
         // not mistaken for hidden entries.
-        const zipPath = rawPath.replace(/\\/g, "/").replace(/^\.\/+/, "");
-        if (!zipPath || zipPath.startsWith("__MACOSX/")) continue;
+        const fullPath = cleanPath(rawPath);
+        if (!fullPath || fullPath.startsWith("__MACOSX/")) continue;
+        const zipPath = fullPath.startsWith(wrapper) ? fullPath.slice(wrapper.length) : fullPath;
         const name = zipPath.split("/").pop() || zipPath;
-        if (name.startsWith(".")) continue;
+        if (name.startsWith(".") && name !== ".latexmkrc") continue;
         // Skip non-editable build artifacts and office docs. Raster images and
         // PDF figures are imported as base64 so figure folders survive.
         const isRasterImage = /\.(png|jpe?g|gif|bmp|webp|ico)$/i.test(name);
-        const isPdfFigure = /\.pdf$/i.test(name);
-        if (/\.(tiff?|zip|gz|tgz|tar|docx?|xlsx?|pptx?|odt|ods|odp|woff2?|ttf|otf|eot)$/i.test(name)) continue;
+        const isPdfOrFont = /\.(pdf|ttf|otf)$/i.test(name);
+        if (/\.(tiff?|zip|gz|tgz|tar|docx?|xlsx?|pptx?|odt|ods|odp|woff2?|eot)$/i.test(name)) {
+          leftOut.push(name);
+          continue;
+        }
 
         let content: string;
         if (isRasterImage) {
           content = await downscaleImageForImport(await zipEntry.async("arraybuffer"), name);
-        } else if (isPdfFigure) {
+        } else if (isPdfOrFont) {
           content = await zipEntry.async("base64");
         } else {
-          content = await zipEntry.async("string");
+          content = readImportedText(await zipEntry.async("uint8array"));
         }
         entries.push({ path: zipPath, kind: "file", content });
         processed += 1;
@@ -6406,7 +6420,7 @@ export default function ResearchStudioPage() {
       setProjectEntries(entries);
       setSelectedPath(mainTexPath);
       setEditorMode(editorMode);
-      setCompileNotice(`Imported ${fileEntries.length} files from ${file.name}.`);
+      setCompileNotice(`Imported ${fileEntries.length} files from ${file.name}.${leftOut.length ? ` Left out ${leftOut.slice(0, 3).join(", ")}${leftOut.length > 3 ? ` and ${leftOut.length - 3} more` : ""}, which can't be used here.` : ""}`);
       setWorkspaceScreen("editor");
     } catch (e) {
       return "This file couldn't be opened. Check that it is a ZIP file and try again.";
@@ -6467,7 +6481,7 @@ export default function ResearchStudioPage() {
         let content: string;
         if (kind === "image") {
           content = await downscaleImageForImport(await file.arrayBuffer(), file.name);
-        } else if (kind === "pdf") {
+        } else if (kind === "binary") {
           // Binary: base64 so the bytes survive (file.text() would corrupt them).
           const bytes = new Uint8Array(await file.arrayBuffer());
           let binary = "";
@@ -6494,10 +6508,10 @@ export default function ResearchStudioPage() {
       // compile) so a reload can rehydrate them — otherwise a project that is
       // closed before its first compile loses every image.
       if (userId && activeProjectId) {
-        const images = nextEntries.filter(
-          (e) => e.kind === "file" && isBinaryAssetPath(e.path) && e.content
-        );
-        if (images.length) {
+        // The store is replaced as a whole, so send every picture and font.
+        const isAsset = (e: ProjectEntry) => e.kind === "file" && isBinaryAssetPath(e.path) && Boolean(e.content);
+        const images = [...projectEntries.filter((e) => isAsset(e) && !nextEntries.some((n) => n.path === e.path)), ...nextEntries.filter(isAsset)];
+        if (nextEntries.some(isAsset)) {
           void uploadProjectAssets(activeProjectId, images).catch(() => {
             // best-effort: compile will retry the upload
           });
@@ -6826,10 +6840,7 @@ export default function ResearchStudioPage() {
             <span
               onClick={() => {
                 if (!isFolder) {
-                  if (isImagePath(node.path)) {
-                    previewImageEntry(node.path);
-                  } else {
-                    setSelectedPath(node.path);
+                  if (openFile(node.path)) {
                     setOpenTabs((prev) => prev.includes(node.path) ? prev : [...prev, node.path]);
                     if (isMobile) setLeftPaneCollapsed(true);
                   }
@@ -7762,7 +7773,7 @@ export default function ResearchStudioPage() {
                 ref={folderUploadRef}
                 type="file"
                 multiple
-                accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.svg,.bmp,.ico,.pdf,.tex,.md,.txt,.bib,.csv,.json"
+                accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.svg,.bmp,.ico,.pdf,.tex,.sty,.cls,.bst,.md,.txt,.bib,.csv,.tsv,.json,.py,.cpp,.cc,.c,.h,.hpp,.ttf,.otf"
                 style={{ position: "absolute", left: -9999, top: 0, width: 1, height: 1, opacity: 0 }}
                 aria-hidden="true"
                 tabIndex={-1}
@@ -8519,7 +8530,7 @@ export default function ResearchStudioPage() {
         ref={folderUploadRef}
         type="file"
         multiple
-        accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.svg,.bmp,.ico,.pdf,.tex,.md,.txt,.bib,.csv,.json"
+        accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.svg,.bmp,.ico,.pdf,.tex,.sty,.cls,.bst,.md,.txt,.bib,.csv,.tsv,.json,.py,.cpp,.cc,.c,.h,.hpp,.ttf,.otf"
         style={{ position: "absolute", left: -9999, top: 0, width: 1, height: 1, opacity: 0 }}
         aria-hidden="true"
         tabIndex={-1}

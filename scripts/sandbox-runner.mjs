@@ -792,9 +792,18 @@ async function readJobFile(dir, name, max = 100 * 1024 * 1024) {
 const LATEX_ROOT = process.env.SANDBOX_LATEX_DIR || join(tmpdir(), "sandbox-latex");
 const TEXMF_SHARED = process.env.SANDBOX_TEXMF_DIR || join(tmpdir(), "sandbox-texmf");
 const LATEX_ENGINES = {
-  latexmk: (root) => ["latexmk", ["-pdf", "-synctex=1", "-interaction=nonstopmode", "-file-line-error", root]],
+  latexmk: (root, program) => ["latexmk", [{ xelatex: "-pdfxe", lualatex: "-pdflua" }[program] ?? "-pdf", "-outdir=.", "-auxdir=.", "-synctex=1", "-interaction=nonstopmode", "-file-line-error", root]],
   tectonic: (root) => ["tectonic", ["--keep-logs", "--outdir", ".", root]],
 };
+// Lets a paper use the font files in its own project by name.
+async function fontSettings(dir, files) {
+  if (!files.some((f) => typeof f?.path === "string" && /\.(ttf|otf)$/i.test(f.path))) return {};
+  const conf = join(dir, ".studio-fonts.conf");
+  const system = process.env.FONTCONFIG_FILE || "/etc/fonts/fonts.conf";
+  await rm(conf, { force: true });
+  await writeFile(conf, `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><include ignore_missing="yes">${system}</include><dir>${dir}</dir></fontconfig>`, { mode: 0o644 });
+  return { FONTCONFIG_FILE: conf, OSFONTDIR: dir };
+}
 const STUB_EXT = /\.(nav|toc|snm|out|vrb)$/i;
 
 // Two different projects must never share a uid, so hash collisions probe on.
@@ -855,19 +864,22 @@ async function handleLatex(req, res) {
         await mkdir(dirname(full), { recursive: true });
         await writeFile(full, bytes);
       }
+      const fonts = await fontSettings(job.dir, body.files);
       await chownTree(job.dir, job.uid);
 
+      const program = ["xelatex", "lualatex"].includes(body.program) ? body.program : "pdflatex";
       const base = rootFile.split("/").pop().replace(/\.tex$/i, "");
       const env = sandboxedEnv(job.dir, {
         TEXMFHOME: TEXMF_SHARED,
         TEXMFVAR: join(job.dir, ".texmf-var"),
+        ...fonts,
         openout_any: "p",
         max_print_line: "1000",
       });
       const options = { uid: job.uid, cwd: job.dir, env, timeout: 300_000, maxBuffer: 4 * 1024 * 1024, cpu: 300, nproc: 128 };
       let failure = null;
       try {
-        await execWithStdin(...engine(rootFile), options);
+        await execWithStdin(...engine(rootFile, program), options);
       } catch (err) {
         if (err.code === "ENOENT" || err.code === 127 || /failed to execute|No such file or directory/.test(err.stderr || "") && !err.stdout) {
           return json(res, 200, { missingEngine: true });
@@ -877,7 +889,7 @@ async function handleLatex(req, res) {
       // latexmk stops after one pass when an input is missing. One more pass
       // picks up the table of contents and references just written.
       if (body.engine === "latexmk") {
-        await execWithStdin("pdflatex", ["-synctex=1", "-interaction=nonstopmode", "-file-line-error", rootFile], options).catch(() => {});
+        await execWithStdin(program, ["-synctex=1", "-interaction=nonstopmode", "-file-line-error", rootFile], options).catch(() => {});
       }
       killUid(job.uid);
       const read = (name) => readJobFile(job.dir, name).then((b) => b.toString("base64")).catch(() => null);

@@ -286,3 +286,16 @@ test("the memory checker's report reaches the editor, not the terminal", { skip:
   assert.equal((await call("/term/changes", { sessionId: term.sessionId })).report, "");
   await call("/term/kill", { sessionId: term.sessionId });
 });
+
+test("compiles with the fonts in the project", { skip: !has("xelatex") || !has("latexmk") || spawnSync("fc-list", [":family=Liberation Sans"]).stdout?.length < 5 }, async () => {
+  const font = spawnSync("fc-match", ["-f", "%{file}", "Liberation Sans"]).stdout.toString();
+  const tex = "\\documentclass{article}\\usepackage{fontspec}\\setmainfont{body}[Path=fonts/,Extension=.ttf]\\begin{document}Dumelang, \u0161\\end{document}";
+  for (const program of ["xelatex", "lualatex"].filter(has)) {
+    const r = await call("/latex", {
+      engine: "latexmk", program, rootFile: "main.tex",
+      files: [{ path: "main.tex", b64: b64(tex) }, { path: ".latexmkrc", b64: b64("$out_dir = 'build';") }, { path: "fonts/body.ttf", b64: readFileSync(font).toString("base64") }],
+    });
+    assert.equal(r.failed, false, Buffer.from(r.log ?? "", "base64").toString().slice(-1500));
+    assert.equal(Buffer.from(r.pdf, "base64").subarray(0, 5).toString(), "%PDF-");
+  }
+});

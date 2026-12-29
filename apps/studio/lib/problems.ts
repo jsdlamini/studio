@@ -94,6 +94,7 @@ const LATEX_TIPS: [RegExp, string | ((m: RegExpExecArray, near: string) => strin
   [/Extra \}, or forgotten \$/, "There is one } too many, or a missing $."],
   [/Missing [{}] inserted|Runaway argument|File ended while scanning|Paragraph ended before/, "A curly bracket { was opened but never closed near here."],
   [/Misplaced alignment tab character &|Extra alignment tab/, "This row has too many & signs for the table, or an & in ordinary text, which must be written \\&."],
+  [/font "([^"]+)" cannot be found/, (m) => `The font ${m[1]} isn't on the server. Upload its .ttf or .otf file to this project, or choose another font.`],
   [/File [`']([^'`]+)' not found/, (m) => `The file ${m[1]} isn't in this project. Check its name, or upload it.`],
   [/Something's wrong--perhaps a missing \\item/, "Every line in a list must start with \\item."],
   [/There's no line here to end/, "Remove the \\\\ here. Leave a blank line to start a new paragraph."],
