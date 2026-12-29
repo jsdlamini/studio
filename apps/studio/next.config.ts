@@ -10,10 +10,6 @@ const nextConfig: NextConfig = {
     // 10MB default. Allow up to 50MB (matches the nginx client_max_body_size).
     proxyClientMaxBodySize: 50 * 1024 * 1024,
   },
-  // The old Activity history page is gone; saved links to it open the home page.
-  async redirects() {
-    return [{ source: "/history", destination: "/", permanent: false }];
-  },
 };
 
 export default nextConfig;

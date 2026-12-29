@@ -10,6 +10,7 @@ import { POST as cohorts } from "@/app/api/cohorts/route";
 import { GET as leaderboard } from "@/app/api/leaderboard/route";
 import { loadContestsPage } from "./contests";
 import { resolveCohortId } from "./challenges";
+import { contestBoard, lateStanding } from "./contest-board";
 import { db } from "./db";
 
 const id = () => randomUUID().slice(0, 12);
@@ -60,6 +61,53 @@ describe.skipIf(!process.env.DATABASE_URL)("contests page", () => {
     await post(host, { action: "update", contestId: first.id, endsAt: at(-1) });
     expect(await resolveCohortId(student)).toBe(general);
     expect((await loadContestsPage(student)).currentId).toBeNull();
+  });
+
+  it("shows late solvers where they would have come, and leaves the leaderboard alone", async () => {
+    const [host, first, second, late] = [id(), id(), id(), id()];
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    for (const scoringMode of ["solve", "icpc"]) {
+      // Say hello and sum of two are 10 points each, FizzBuzz is 15.
+      const { contest } = await post(host, { action: "create", name: "Closed", scoringMode, startsAt: ago(120), challengeSlugs: ["py-hello", "py-sum-two", "py-fizzbuzz"] });
+      for (const user of [first, second]) await post(user, { action: "join", joinCode: contest.join_code });
+      const [hello, sum, fizz] = (await find(host, contest.id))!.problemIds;
+      const solve = (user: string, problem: number, points: number) => db.query(`INSERT INTO wiserfiles_challenge_solves (user_id, challenge_id, cohort_id, points, penalty_minutes) VALUES ($1, $2, $3, $4, 30)`, [user, problem, contest.id, points]);
+      await solve(first, hello, 10);
+      await solve(first, fizz, 15);
+      await solve(second, hello, 10);
+      await db.query(`UPDATE wiserfiles_enrollments SET joined_at = NOW() - INTERVAL '2 hours' WHERE cohort_id = $1`, [contest.id]);
+      await post(host, { action: "update", contestId: contest.id, endsAt: ago(60) });
+
+      const row = async () => (await db.query(`SELECT * FROM wiserfiles_cohorts WHERE id = $1`, [contest.id])).rows[0];
+      const board = () => contestBoard({ id: contest.id, scoringMode, teamMode: false });
+      const standing = async (user: string) => lateStanding(await row(), user, await board());
+      const before = await board();
+      expect(await standing(late)).toBeNull();
+
+      expect((await post(late, { action: "join", joinCode: contest.join_code })).late).toBe(true);
+      expect(await standing(late)).toMatchObject({ joinedLate: true, solvedIds: [], points: 0, position: 3, of: 3 });
+      const hand = (user: string, problem: number, passed: boolean, practice = false) => db.query(`INSERT INTO wiserfiles_submissions (user_id, challenge_id, language, passed, practice, created_at) VALUES ($1, $2, 'python', $3, $4, NOW())`, [user, problem, passed, practice]);
+      await hand(late, sum, false);
+      await hand(late, sum, true);
+      await hand(late, sum, true);
+      await hand(late, fizz, true, true);
+      // Level with second on points counts as behind; fewer penalties counts as ahead.
+      expect(await standing(late)).toMatchObject(scoringMode === "solve" ? { points: 10, solved: 1, position: 3 } : { solved: 1, penalty: 20, position: 2 });
+      await hand(late, fizz, true);
+      await hand(late, hello, true);
+      expect(await standing(late)).toMatchObject({ points: 35, solved: 3, position: 1, of: 3 });
+
+      // Someone who competed in time keeps what they had and adds to it.
+      await hand(second, hello, true);
+      await hand(second, fizz, true);
+      await hand(second, sum, true);
+      expect(await standing(second)).toMatchObject({ joinedLate: false, points: 35, solved: 3, position: 1, of: 2 });
+
+      expect(await board()).toEqual(before);
+      expect(before.map((e) => e.userId)).toEqual([first, second]);
+      expect(await find(late, contest.id)).toMatchObject({ joined: true, people: 2, late: { position: 1 } });
+      expect((await find(first, contest.id))?.late?.solvedIds).toEqual([]);
+    }
   });
 
   it("opens a frozen leaderboard again when the contest ends", async () => {

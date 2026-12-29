@@ -1,4 +1,5 @@
 import { auth, currentUser } from "@clerk/nextjs/server";
+import { contestBoard, enterContest, lateStanding } from "@/lib/contest-board";
 import { db, ensureMigrated } from "@/lib/db";
 
 export const runtime = "nodejs";
@@ -20,7 +21,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
 
   const contest = await db.query(
     `SELECT c.id, c.name, c.slug, c.description, c.starts_at, c.ends_at, c.scoring_mode, c.is_public, c.prizes, c.join_code, c.created_by, c.freeze_at, c.team_mode,
-            (SELECT COUNT(*)::int FROM wiserfiles_enrollments e WHERE e.cohort_id = c.id AND e.status = 'active' AND e.role = 'student') AS member_count
+            (SELECT COUNT(*)::int FROM wiserfiles_enrollments e WHERE e.cohort_id = c.id AND e.status = 'active' AND e.role = 'student'
+              AND (c.ends_at IS NULL OR e.joined_at < c.ends_at)) AS member_count
      FROM wiserfiles_cohorts c WHERE c.slug = $1`,
     [slug]
   );
@@ -74,102 +76,14 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
   // A frozen board opens up again when the contest ends.
   const frozen = freezeAt ? !ended && new Date(freezeAt).getTime() < Date.now() : false;
 
-  const board = teamMode
-    ? (scoringMode === "icpc"
-        ? await db.query(
-            `WITH ranked AS (
-               SELECT t.id AS team_id, t.name AS display_name,
-                      COUNT(s.challenge_id)::int AS solved,
-                      COALESCE(SUM(s.penalty_minutes), 0)::int AS total_penalty
-               FROM wiserfiles_teams t
-               LEFT JOIN wiserfiles_challenge_solves s
-                 ON s.team_id = t.id AND s.cohort_id = t.contest_id
-                AND (NOT EXISTS (SELECT 1 FROM wiserfiles_contest_challenges cc WHERE cc.contest_id = t.contest_id)
-                     OR s.challenge_id IN (SELECT challenge_id FROM wiserfiles_contest_challenges WHERE contest_id = t.contest_id))
-                AND ($1::timestamptz IS NULL OR s.solved_at <= $1)
-               WHERE t.contest_id = $2
-               GROUP BY t.id, t.name
-             )
-             SELECT *, ROW_NUMBER() OVER (ORDER BY solved DESC, total_penalty ASC, team_id ASC) AS rank
-             FROM ranked ORDER BY rank LIMIT 200`,
-            [frozen ? freezeAt : null, row.id]
-          )
-        : await db.query(
-            `WITH ranked AS (
-               SELECT t.id AS team_id, t.name AS display_name,
-                      COALESCE(SUM(s.points), 0) AS total_points,
-                      COUNT(s.challenge_id)::int AS solved_count,
-                      MIN(s.solved_at) AS first_solve_at
-               FROM wiserfiles_teams t
-               LEFT JOIN wiserfiles_challenge_solves s
-                 ON s.team_id = t.id AND s.cohort_id = t.contest_id
-                AND (NOT EXISTS (SELECT 1 FROM wiserfiles_contest_challenges cc WHERE cc.contest_id = t.contest_id)
-                     OR s.challenge_id IN (SELECT challenge_id FROM wiserfiles_contest_challenges WHERE contest_id = t.contest_id))
-                AND ($1::timestamptz IS NULL OR s.solved_at <= $1)
-               WHERE t.contest_id = $2
-               GROUP BY t.id, t.name
-             )
-             SELECT *, ROW_NUMBER() OVER (ORDER BY total_points DESC, first_solve_at ASC, team_id ASC) AS rank
-             FROM ranked ORDER BY rank LIMIT 200`,
-            [frozen ? freezeAt : null, row.id]
-          ))
-    : (scoringMode === "icpc"
-        ? await db.query(
-            `WITH ranked AS (
-               SELECT o.user_id, o.display_name,
-                      COUNT(s.challenge_id)::int AS solved,
-                      COALESCE(SUM(s.penalty_minutes), 0)::int AS total_penalty
-               FROM wiserfiles_leaderboard_opt_in o
-               LEFT JOIN wiserfiles_challenge_solves s
-                 ON s.user_id = o.user_id AND s.cohort_id = o.cohort_id
-                AND (NOT EXISTS (SELECT 1 FROM wiserfiles_contest_challenges cc WHERE cc.contest_id = o.cohort_id)
-                     OR s.challenge_id IN (SELECT challenge_id FROM wiserfiles_contest_challenges WHERE contest_id = o.cohort_id))
-                AND ($1::timestamptz IS NULL OR s.solved_at <= $1)
-               WHERE o.cohort_id = $2 AND o.opted_in = TRUE
-                 AND NOT EXISTS (SELECT 1 FROM wiserfiles_enrollments e WHERE e.user_id = o.user_id AND e.cohort_id = o.cohort_id AND e.is_disqualified)
-               GROUP BY o.user_id, o.display_name
-             )
-             SELECT *, ROW_NUMBER() OVER (ORDER BY solved DESC, total_penalty ASC, user_id ASC) AS rank
-             FROM ranked ORDER BY rank LIMIT 200`,
-            [frozen ? freezeAt : null, row.id]
-          )
-        : await db.query(
-            `WITH ranked AS (
-               SELECT o.user_id, o.display_name,
-                      COALESCE(SUM(s.points), 0) - COALESCE(MAX(h.hint_cost), 0) AS total_points,
-                      COUNT(s.challenge_id)::int AS solved_count,
-                      MIN(s.solved_at) AS first_solve_at
-               FROM wiserfiles_leaderboard_opt_in o
-               LEFT JOIN wiserfiles_challenge_solves s
-                 ON s.user_id = o.user_id AND s.cohort_id = o.cohort_id
-                AND (NOT EXISTS (SELECT 1 FROM wiserfiles_contest_challenges cc WHERE cc.contest_id = o.cohort_id)
-                     OR s.challenge_id IN (SELECT challenge_id FROM wiserfiles_contest_challenges WHERE contest_id = o.cohort_id))
-                AND ($1::timestamptz IS NULL OR s.solved_at <= $1)
-               LEFT JOIN (SELECT user_id, cohort_id, SUM(cost) AS hint_cost FROM wiserfiles_hint_reveals GROUP BY user_id, cohort_id) h
-                 ON h.user_id = o.user_id AND h.cohort_id = o.cohort_id
-               WHERE o.cohort_id = $2 AND o.opted_in = TRUE
-                 AND NOT EXISTS (SELECT 1 FROM wiserfiles_enrollments e WHERE e.user_id = o.user_id AND e.cohort_id = o.cohort_id AND e.is_disqualified)
-               GROUP BY o.user_id, o.display_name
-             )
-             SELECT *, ROW_NUMBER() OVER (ORDER BY total_points DESC, first_solve_at ASC, user_id ASC) AS rank
-             FROM ranked ORDER BY rank LIMIT 200`,
-            [frozen ? freezeAt : null, row.id]
-          ));
+  const entries = await contestBoard({ id: row.id, scoringMode, teamMode, until: frozen ? freezeAt : null });
+  const late = userId ? await lateStanding(row, userId, entries) : null;
 
   const prizes = Array.isArray(row.prizes) ? row.prizes : [];
   const winnerCount = prizes.length;
-  const leaderboard = board.rows.map((r) => {
-    const rank = Number(r.rank);
-    return {
-      rank,
-      userId: teamMode ? `team-${r.team_id}` : r.user_id,
-      displayName: r.display_name,
-      points: scoringMode === "icpc" ? Number(r.solved) : Number(r.total_points),
-      solved: Number(r.solved ?? r.solved_count ?? 0),
-      penalty: scoringMode === "icpc" ? Number(r.total_penalty) : undefined,
-      isWinner: winnerCount > 0 && rank <= winnerCount,
-      prize: winnerCount > 0 && rank <= winnerCount ? prizes[rank - 1]?.label || null : null,
-    };
+  const leaderboard = entries.map((e) => {
+    const won = winnerCount > 0 && e.rank <= winnerCount;
+    return { ...e, isWinner: won, prize: won ? prizes[e.rank - 1]?.label || null : null };
   });
 
   return Response.json({
@@ -194,6 +108,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
     },
     challenges: challengeList,
     leaderboard,
+    late,
   });
 }
 
@@ -206,7 +121,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   await ensureMigrated();
 
   const contest = await db.query(
-    `SELECT id, is_public, join_code, join_code_expires_at, join_code_max_uses, join_code_uses FROM wiserfiles_cohorts WHERE slug = $1`,
+    `SELECT id, ends_at, is_public, join_code, join_code_expires_at, join_code_max_uses, join_code_uses FROM wiserfiles_cohorts WHERE slug = $1`,
     [slug]
   );
   if (!contest.rows.length) return jsonError("Contest not found.", 404);
@@ -228,24 +143,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   }
 
   const contestId = Number(row.id);
-  await db.query(
-    `INSERT INTO wiserfiles_enrollments (user_id, cohort_id, role, status)
-     VALUES ($1, $2, 'student', 'active')
-     ON CONFLICT (user_id, cohort_id) DO UPDATE SET status = 'active', joined_at = NOW()`,
-    [userId, contestId]
-  );
-  await db.query(`UPDATE wiserfiles_cohorts SET join_code_uses = join_code_uses + 1 WHERE id = $1`, [contestId]);
+  const { late } = await enterContest(userId, contestId, row.ends_at, async () => {
+    const user = await currentUser();
+    return user?.username || user?.firstName || "Competitor";
+  });
 
-  // Auto-opt the competitor into the leaderboard with a default display name,
-  // so they show up without a separate opt-in step.
-  const user = await currentUser();
-  const displayName = user?.username || user?.firstName || "Competitor";
-  await db.query(
-    `INSERT INTO wiserfiles_leaderboard_opt_in (user_id, cohort_id, display_name, opted_in)
-     VALUES ($1, $2, $3, TRUE)
-     ON CONFLICT (user_id, cohort_id) DO NOTHING`,
-    [userId, contestId, displayName]
-  );
-
-  return Response.json({ ok: true, contestId });
+  return Response.json({ ok: true, contestId, late });
 }

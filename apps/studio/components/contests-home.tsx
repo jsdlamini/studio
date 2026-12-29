@@ -7,6 +7,7 @@ import { SignInButton, SignUpButton } from "@clerk/nextjs";
 import { showToast } from "@wiserfiles/ui/toast";
 import ContestHosting from "@/components/contest-hosting";
 import { formatDue } from "@/lib/due";
+import { latePlace } from "@/lib/contest-text";
 import type { Contest, ContestsPage, Problem } from "@/lib/contests";
 import styles from "./contests-home.module.css";
 
@@ -142,7 +143,9 @@ export default function ContestsHome({ contests, problems, currentId, userId, ca
               <dt>Fewest penalties</dt>
               <dd>The most problems solved wins. Ties go to the lowest penalty: the minutes from the start to each solve, plus 20 for every wrong try on a problem you solve.</dd>
               <dt>Where points go</dt>
-              <dd>To the open contest you joined last. When none is open, they count as practice, and the results of a finished contest stay as they are.</dd>
+              <dd>To the open contest you joined last. When none is open, they count as practice.</dd>
+              <dt>After a contest closes</dt>
+              <dd>Its leaderboard never changes. You can still join and solve the problems, and you alone are shown the position your points would have given you.</dd>
             </dl>
           </section>
         </div>
@@ -164,7 +167,10 @@ function ContestRow({ contest: c, current, signedIn, busy, send }: { contest: Co
           {c.problemIds.length ? count(c.problemIds.length, "problem") : "All practice problems"}, {count(c.people, "competitor")}. {c.teamMode ? "Teams. " : ""}{c.scoring === "icpc" ? "Fewest penalties wins." : "Most points wins."}
         </p>
         {c.prizes.length ? <p>Prizes: {c.prizes.join(", ")}</p> : null}
-        {c.joined && c.problemIds.length ? (
+        {c.late?.solvedIds.length ? (
+          <p className={styles.late}><strong>{latePlace(c.late, c.scoring)}</strong> You solved {count(c.late.solvedIds.length, "problem")} after it closed, so the leaderboard has not changed.</p>
+        ) : null}
+        {c.joined && c.problemIds.length && !c.late?.joinedLate ? (
           <p className={styles.progress}>
             <span className={styles.track} aria-hidden="true"><i style={{ width: `${(c.solved / c.problemIds.length) * 100}%` }} /></span>
             {c.solved} of {c.problemIds.length} solved{current && c.phase === "live" ? ". Your points go here." : ""}
@@ -216,7 +222,7 @@ function JoinWithCode({ busy, send, onCourse }: { busy: boolean; send: Send; onC
     if (typeof done.courseId === "number") {
       showToast(done.pending ? "Your lecturer has to let you in first." : "You have joined the course.", "success");
       if (!done.pending) onCourse(done.courseId);
-    } else showToast("You have joined the contest.", "success");
+    } else showToast(done.late ? "This contest has closed, but you can still solve its problems and see where you would have come." : "You have joined the contest.", "success");
   }
   return (
     <section className={styles.panel} aria-labelledby="join">

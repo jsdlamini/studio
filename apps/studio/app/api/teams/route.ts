@@ -47,6 +47,11 @@ export async function POST(request: Request) {
   const contestId = Number(body.contestId);
   if (!contestId) return jsonError("contestId is required.", 400);
 
+  // The leaderboard of a closed contest is final, so its teams are too.
+  const contest = await db.query(`SELECT ends_at FROM wiserfiles_cohorts WHERE id = $1`, [contestId]);
+  const endsAt = contest.rows[0]?.ends_at;
+  if (endsAt && new Date(endsAt).getTime() <= Date.now()) return jsonError("This contest has closed, so its teams can't change.", 403);
+
   if (body.action === "create") {
     const name = String(body.name || "").trim();
     if (!name) return jsonError("A team name is required.", 400);

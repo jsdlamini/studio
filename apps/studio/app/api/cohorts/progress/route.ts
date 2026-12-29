@@ -33,7 +33,10 @@ export async function GET(request: Request) {
     `SELECT e.user_id, e.role, e.student_id, COALESCE(o.display_name, '') AS display_name, COALESCE(o.opted_in, FALSE) AS opted_in
      FROM wiserfiles_enrollments e
      LEFT JOIN wiserfiles_leaderboard_opt_in o ON o.user_id = e.user_id AND o.cohort_id = e.cohort_id
+     JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
      WHERE e.cohort_id = $1 AND e.status = 'active'
+       -- Anyone who joined after it closed is not part of the results.
+       AND (c.ends_at IS NULL OR c.course_id IS NOT NULL OR e.joined_at < c.ends_at)
      ORDER BY e.user_id`,
     [cohortId]
   );

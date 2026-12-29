@@ -1,6 +1,14 @@
 // Words for contests and practice problems. No database here, so pages in the
 // browser can use it too.
 
+/** "With the 25 points you have now, you would be in position 2 of 4." */
+export function latePlace(late: { points: number; solved: number; penalty: number; position: number; of: number }, scoring: string): string {
+  const have = scoring === "icpc"
+    ? `${late.solved} solved and a penalty of ${late.penalty}`
+    : `the ${late.points} ${late.points === 1 ? "point" : "points"} you have now`;
+  return `With ${have}, you would be in position ${late.position} of ${late.of}.`;
+}
+
 export type Phase = "live" | "soon" | "over";
 
 export function contestPhase(startsAt: string | Date | null, endsAt: string | Date | null, now = Date.now()): Phase {

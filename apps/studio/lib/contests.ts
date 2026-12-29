@@ -1,5 +1,6 @@
 import { db, ensureMigrated } from "@/lib/db";
 import { resolveCohortId, seedChallenges } from "@/lib/challenges";
+import { contestBoard, lateStanding, type LateStanding } from "@/lib/contest-board";
 import { contestPhase, problemSummary, problemTitle, type Phase } from "@/lib/contest-text";
 
 export type Contest = {
@@ -25,6 +26,8 @@ export type Contest = {
   /** Only the host is given the invite code. */
   joinCode: string | null;
   team: { id: number; name: string; joinCode: string } | null;
+  /** For a closed contest: where the reader would have come with what they solved since. */
+  late: LateStanding | null;
 };
 
 export type Problem = { id: number; slug: string; title: string; summary: string; language: "python" | "cpp"; difficulty: "easy" | "medium" | "hard"; points: number; solved: boolean; /** An identical copy of another problem, kept for a contest that uses it. */ copy: boolean };
@@ -45,7 +48,8 @@ export async function loadContestsPage(userId: string | null): Promise<ContestsP
   const [rows, sets, teams, solves, problems] = await Promise.all([
     db.query(
       `SELECT c.id, c.slug, c.name, c.description, c.starts_at, c.ends_at, c.freeze_at, c.scoring_mode, c.team_mode, c.is_public, c.prizes, c.created_by, c.join_code,
-              (SELECT COUNT(*)::int FROM wiserfiles_enrollments e WHERE e.cohort_id = c.id AND e.status = 'active' AND e.role = 'student') AS people,
+              (SELECT COUNT(*)::int FROM wiserfiles_enrollments e WHERE e.cohort_id = c.id AND e.status = 'active' AND e.role = 'student'
+                 AND (c.ends_at IS NULL OR e.joined_at < c.ends_at)) AS people,
               EXISTS (SELECT 1 FROM wiserfiles_enrollments m WHERE m.cohort_id = c.id AND m.user_id = $1 AND m.status = 'active' AND m.role = 'student') AS joined
        FROM wiserfiles_cohorts c
        WHERE c.course_id IS NULL AND c.slug IS NOT NULL
@@ -96,9 +100,17 @@ export async function loadContestsPage(userId: string | null): Promise<ContestsP
       joined: Boolean(r.joined), isHost, example,
       joinCode: isHost ? r.join_code : null,
       team: team ? { id: Number(team.id), name: team.name, joinCode: team.join_code } : null,
+      late: null,
     };
   // Once it is over, the sample teaches nobody anything.
   }).filter((c) => !(c.example && c.phase === "over" && !c.joined));
+
+  if (userId) {
+    await Promise.all(contests.filter((c) => c.joined && c.phase === "over").slice(0, 10).map(async (c) => {
+      const row = rows.rows.find((r) => Number(r.id) === c.id)!;
+      c.late = await lateStanding(row, userId, await contestBoard({ id: c.id, scoringMode: c.scoring, teamMode: c.teamMode }));
+    }));
+  }
 
   const current = userId ? await resolveCohortId(userId) : 0;
   return {
