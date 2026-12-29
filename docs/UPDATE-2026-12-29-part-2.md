@@ -1,6 +1,6 @@
 # Second update of 29 December 2026: instructions for the Pi agent
 
-Deploy the current `main` to the server. **Use only this file.** It covers pull requests 2 to 16, so it works whether or
+Deploy the current `main` to the server. **Use only this file.** It covers pull requests 2 to 17, so it works whether or
 not you already deployed the first update (`docs/UPDATE-2026-12-29.md`, pull requests 2 to 8). If you did not, skip that
 file and do everything here, once.
 
@@ -18,6 +18,7 @@ You already know the local repository, the remote and how you reach the server. 
 | 13 | Contests is a full page | Nothing extra |
 | 14, 16 | Your projects shows at once. Adding a picture keeps the project's other pictures | Nothing extra |
 | 15 | New admin dashboard with correct numbers | One new database index |
+| 17 | Two rounds of student warning emails no longer block each other | Nothing extra |
 
 - No new setting in `.env` is required. `CROSSREF_MAILTO` is optional: leave it unless the person gives you an address.
 - The app changes the database by itself, on the first request that needs it. There is no migration command to run.
@@ -86,8 +87,8 @@ In the local repository, check what will be deployed:
 
 ```bash
 git fetch origin main
-git merge-base --is-ancestor 2f9d6a6 origin/main && echo "all merged"
-git log --first-parent --oneline 2f9d6a6..origin/main   # expect only the pull request that added this file
+git merge-base --is-ancestor 4946686 origin/main && echo "all merged"
+git log --first-parent --oneline 4946686..origin/main   # expect nothing, or only changes to this file
 ```
 
 If the last command lists other pull requests, this file does not cover them. Ask the person before you go on.
