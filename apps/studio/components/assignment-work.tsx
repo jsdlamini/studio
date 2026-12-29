@@ -97,7 +97,7 @@ export default function AssignmentWork({ courseId, id }: { courseId: number; id:
           const w = work.find((x) => x.challengeId === e.id);
           return (
             <button key={e.id} type="button" aria-current={i === index ? "step" : undefined} onClick={() => setIndex(i)}>
-              {i + 1}. {e.title}
+              <span className={styles.tabName}>{i + 1}. {e.title}</span>
               <span className={styles.rowNote}>{isSolved(w) ? "Solved" : w?.attempts ? `${w.bestPassed} of ${w.testsTotal} tests` : `${e.points} marks`}</span>
             </button>
           );

@@ -133,7 +133,7 @@ export default function AssignmentClass({ courseId, id }: { courseId: number; id
             <section className={styles.panel} style={{ flex: "1 1 100%", minWidth: 0 }}>
               <h2 style={{ fontSize: 20 }}>Students</h2>
               <div className={styles.scroll}>
-                <table className={styles.table}>
+                <table className={`${styles.table} ${styles.names}`}>
                   <thead>
                     <tr>
                       <th scope="col">Student</th>

@@ -2421,28 +2421,8 @@ body[data-studio-editor="true"] footer {
 }
 
 @media (max-width: 640px) {
-  .studio-topbar {
-    padding: 0 8px;
-    position: relative;
-  }
-
-  .studio-topbar-meta {
-    display: none;
-  }
-
   .studio-hide-phone {
     display: none !important;
-  }
-
-  .studio-run-button {
-    position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 5;
-  }
-
-  .studio-run-button:active:not(:disabled) {
-    transform: translateX(-50%) translateY(0.5px) scale(0.99);
   }
 
   .studio-editor-format-shortcuts {
@@ -2509,18 +2489,6 @@ body[data-studio-editor="true"] footer {
   .studio-menubar-open .studio-menu-item {
     font-size: 14px;
     padding: 11px 14px;
-  }
-
-  /* Tighter topbar so every icon fits without clipping on a phone. */
-  .studio-topbar {
-    gap: 6px;
-  }
-  .studio-topbar-right {
-    gap: 4px;
-  }
-  .studio-collab-btn {
-    padding-left: 8px;
-    padding-right: 8px;
   }
 
   .studio-project-grid {
@@ -3691,10 +3659,30 @@ html[data-theme="light"] .studio-shell {
   --accent-hover: #2f4470;
   --accent-dim: rgba(28, 43, 74, 0.08);
 }
-.studio-shell .studio-topbar { height: 50px; box-shadow: none; background: var(--bg-sidebar); backdrop-filter: none; }
-.studio-shell .studio-topbar-title { font-family: var(--font-body), sans-serif; font-size: 16px; }
-.studio-shell .studio-topbar-title > svg { display: inline; }
-.studio-shell .studio-topbar-meta { font-size: 12px; }
+/* One bar: where you are, the menus, and the buttons used all the time. The
+   menus drop to a second line when the window is too narrow for all three. */
+.studio-shell .studio-topbar { z-index: 60; gap: 0 14px; height: 50px; padding: 0 14px 0 6px; box-shadow: none; background: var(--bg-sidebar); backdrop-filter: none; }
+.studio-topbar-phone { display: contents; }
+.studio-shell .studio-topbar-left { flex: 0 1 auto; gap: 4px; }
+.studio-shell .studio-topbar-right { gap: 6px; margin-left: auto; }
+.studio-shell .studio-topbar .studio-btn { font-size: 13px; }
+.studio-shell .studio-topbar .studio-btn-ghost { gap: 5px; }
+.studio-shell .studio-topbar .studio-run-button { min-width: 104px; margin-right: 6px; }
+.studio-topbar-title, .studio-topbar-meta { border: 0; background: none; cursor: pointer; }
+.studio-shell .studio-topbar-title { min-width: 72px; max-width: 320px; padding: 5px 8px; border-radius: 6px; font-family: var(--font-body), sans-serif; font-size: 15px; }
+.studio-shell .studio-topbar-meta { flex-shrink: 0; min-width: 62px; padding: 5px 6px; border-radius: 6px; font-size: 12px; text-align: left; }
+.studio-shell .studio-topbar-meta.studio-status-unsaved { color: var(--warning-color); }
+.studio-topbar-title:hover, .studio-topbar-meta:hover { background: var(--accent-dim); }
+.studio-shell .studio-topbar .studio-menubar { flex-shrink: 0; height: auto; padding: 0; border: 0; background: none; }
+.studio-shell .studio-topbar .studio-menu-trigger { padding: 6px 10px; font-size: 13px; }
+@media (max-width: 1199px) {
+  .studio-shell .studio-topbar { flex-wrap: wrap; height: auto; padding-top: 8px; padding-bottom: 4px; }
+  .studio-shell .studio-topbar-left { flex: 1 1 0; }
+  .studio-shell .studio-topbar .studio-menubar { order: 1; width: 100%; padding-top: 4px; }
+}
+@media (max-width: 767px) {
+  .studio-topbar-right .studio-btn-ghost > span { display: none; }
+}
 .studio-shell .studio-btn-secondary,
 html[data-theme="light"] .studio-dark.studio-shell .studio-btn-secondary {
   background: var(--bg-surface);
@@ -3747,9 +3735,6 @@ html[data-theme="light"] .studio-dark.studio-shell .studio-btn-primary:hover:not
   .studio-shell .studio-menubar.studio-menubar-open { top: 50px; }
 }
 .studio-phone-only { display: none; }
-@media (min-width: 641px) {
-  .studio-btn.studio-mobile-menu-btn { display: none; }
-}
 @media (max-width: 640px) {
   .studio-phone-only { display: inline; }
 }
@@ -3782,8 +3767,9 @@ html[data-theme="dark"] .studio-new-project { --accent: #f0a391; --primary: #f0a
   border-bottom: 1px solid var(--border-color);
   background: var(--bg-sidebar);
 }
-.studio-phonebar-icon, .studio-phonebar-name { border: 0; background: none; color: var(--text-primary); }
+.studio-phonebar-icon, .studio-phonebar-back, .studio-phonebar-name { border: 0; background: none; color: var(--text-primary); }
 .studio-phonebar-icon { display: grid; place-items: center; width: 44px; height: 44px; }
+.studio-phonebar-back { display: flex; flex-shrink: 0; align-items: center; height: 44px; margin-right: 6px; padding: 0 10px 0 6px; border-right: 1px solid var(--border-color); font-size: 14px; }
 .studio-phonebar-name { display: flex; flex: 1; flex-direction: column; min-width: 0; padding: 4px 0; text-align: left; line-height: 1.25; }
 .studio-phonebar-name strong { overflow: hidden; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .studio-phonebar-name span { overflow: hidden; color: var(--text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
@@ -3873,11 +3859,6 @@ html[data-theme="dark"] .studio-new-project { --accent: #f0a391; --primary: #f0a
   }
   .studio-shell:not(.studio-phone) .studio-panes-right-collapsed .studio-preview { display: none; }
 }
-@media (max-width: 1024px) {
-  /* Icons only, so the project name and save status stay readable. */
-  .studio-shell:not(.studio-phone) .studio-topbar-right .studio-btn:not(.studio-btn-primary) > span { display: none; }
-  .studio-shell:not(.studio-phone) .studio-topbar-right .studio-btn:not(.studio-btn-primary) { min-width: 40px; padding: 0 8px; }
-}
 .studio-touch .studio-editor-toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .studio-touch .studio-editor-toolbar > *,
 .studio-touch .studio-editor-format-shortcuts > * { flex-shrink: 0; }
@@ -3905,6 +3886,8 @@ html[data-theme="light"] .studio-course-tokens.studio-btn-primary { color: #fff;
 .studio-project-card[data-mode],
 .studio-project-card[data-mode]:hover { padding: 12px; border-radius: 10px; background: var(--surface); border-color: var(--border); transform: none; animation: none; }
 .studio-project-card[data-mode]:hover { border-color: var(--accent); }
+.studio-project-card[data-returned] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.studio-project-card-here { margin-bottom: 2px; color: var(--accent); font-size: 14px; font-weight: 600; }
 .studio-project-cover { height: 74px; }
 .studio-project-cover-code pre { font-size: 11px; }
 .studio-project-card-name { font-size: 16px; overflow-wrap: anywhere; color: var(--foreground); }
@@ -3917,3 +3900,26 @@ html[data-theme="light"] .studio-course-tokens.studio-btn-primary { color: #fff;
 .studio-project-card .studio-card-btn:first-child { width: auto; padding: 0 16px; font-size: 14px; }
 .studio-project-card .studio-card-btn:first-child .studio-card-btn-label { display: inline; }
 .studio-project-card .studio-card-btn:first-child .studio-card-btn-icon { display: none; }
+
+/* ── Phones, on every page ───── */
+@media (max-width: 767px) {
+  /* A dashboard row becomes a short list: the first value, then name and value. */
+  .dash-rows, .dash-rows tbody { display: block; }
+  .dash-rows thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .dash-rows tr { display: block; padding: 10px 0; }
+  .dash-rows tbody td:not(.max-md\:hidden) { display: block; min-width: 0; padding: 3px 0; overflow: hidden; text-align: right; overflow-wrap: anywhere; }
+  .dash-rows tbody td:first-child { text-align: left; }
+  .dash-rows td:not(:first-child)::before { float: left; margin-right: 16px; color: var(--muted); }
+  .dash-rows td:has(> :is(input[type="date"], select))::before { line-height: 40px; }
+  .dash-rows td:nth-child(2)::before { content: var(--c2); }
+  .dash-rows td:nth-child(3)::before { content: var(--c3); }
+  .dash-rows td:nth-child(4)::before { content: var(--c4); }
+  .dash-rows td:nth-child(5)::before { content: var(--c5); }
+  .dash-rows td:nth-child(6)::before { content: var(--c6); }
+}
+@media (pointer: coarse) {
+  /* Room for a finger, and letters large enough that an iPhone does not zoom in. */
+  #main-content [data-slot="button"], [data-slot="dialog-content"] [data-slot="button"], .studio-course-tokens .studio-btn { min-height: 40px; min-width: 40px; }
+  #main-content [data-slot="input"], [data-slot="dialog-content"] [data-slot="input"] { min-height: 42px; }
+  #main-content :is(input:not([type="checkbox"], [type="radio"]), select, textarea):not(.studio-shell *), [data-slot="dialog-content"] :is(input, select, textarea) { font-size: 16px; }
+}
