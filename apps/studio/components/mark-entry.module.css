@@ -85,7 +85,7 @@
 
 @media (max-width: 760px) {
   .bar { padding: 0 16px 12px; }
-  .tabs { width: 100%; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; width: 100%; overflow: visible; }
   .tabs button { padding: 0 11px; min-height: 40px; }
   .quick { grid-template-columns: 1fr; }
   .enter { gap: 12px; padding: 14px 16px; }

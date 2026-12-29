@@ -1,7 +1,7 @@
 "use client";
 
 // Pieces that every page of the dashboard uses.
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@wiserfiles/ui/dialog";
 import { cn } from "@wiserfiles/shared/utils";
 
@@ -62,11 +62,14 @@ export function Waiting({ error, reload, empty }: { error?: string; reload?: () 
 export const field = "h-10 rounded-lg border border-border bg-card px-3 text-sm text-foreground";
 export const linkButton = "text-left font-semibold text-foreground underline decoration-[var(--line-strong)] underline-offset-4 hover:decoration-current";
 
-/** `wide`: columns that a phone leaves out. */
-export function Table({ head, wide = [], children }: { head: string[]; wide?: string[]; children: ReactNode }) {
+/** `wide`: columns that a phone leaves out. With three columns or more, a phone
+ *  shows each row as a small list with the column names beside the values,
+ *  unless `narrow` says that the columns fit as they are. */
+export function Table({ head, wide = [], narrow = false, children }: { head: string[]; wide?: string[]; narrow?: boolean; children: ReactNode }) {
+  const names = Object.fromEntries(head.map((h, i) => [`--c${i + 1}`, JSON.stringify(h)])) as CSSProperties;
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-left text-sm">
+      <table style={names} className={cn("w-full text-left text-sm", head.length > 2 && !narrow && "dash-rows")}>
         <thead>
           <tr className="border-b border-border text-muted-foreground">
             {head.map((h) => <th key={h} scope="col" className={cn("py-2 pr-4 align-bottom font-semibold md:whitespace-nowrap", wide.includes(h) && "max-md:hidden")}>{h}</th>)}

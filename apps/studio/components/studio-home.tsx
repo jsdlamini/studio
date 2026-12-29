@@ -5,6 +5,7 @@ import { SignInButton, SignUpButton, useUser } from "@clerk/nextjs";
 import ThemeToggle from "@wiserfiles/ui/theme-toggle";
 import CoursePanel, { type Course } from "@/components/course-panel";
 import StudioAccount from "@/components/studio-account";
+import NavMenu from "@/components/nav-menu";
 import HomePath from "@/components/home-path";
 import { StudioFooter } from "@/components/site-footer";
 import { formatDue } from "@/lib/due";
@@ -110,14 +111,14 @@ export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProj
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/icon.svg" alt="" width={34} height={34} />Studio
           </a>
-          <nav className={styles.nav} aria-label="Main">
+          <NavMenu className={styles.nav} label="Main">
             {show.learn ? <button type="button" onClick={() => onLearn(false)}>Learn</button> : null}
             <a href="#courses">Courses</a>
             <a href="#projects">Projects</a>
             {show.contests ? <a href="/contests">Contests</a> : null}
             {isSignedIn && !teacher ? <a href="/stamps">Stamps</a> : null}
             {isAdmin ? <a href="/dashboard">Dashboard</a> : null}
-          </nav>
+          </NavMenu>
           <div className={styles.end}><ThemeToggle />{ready && !isSignedIn ? <SignInButton mode="modal"><button type="button" className={`${styles.secondary} ${styles.small}`}>Sign in</button></SignInButton> : <StudioAccount />}</div>
         </div>
       </header>

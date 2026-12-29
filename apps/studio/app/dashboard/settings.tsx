@@ -76,7 +76,7 @@ function ButtonsSetting() {
   return (
     <SettingCard title="Buttons on the home page" note="Which buttons each kind of person sees" setting={s}>
       {config ? (
-        <Table head={["Button", ...ROLES.map(([, name]) => name)]}>
+        <Table narrow head={["Button", ...ROLES.map(([, name]) => name)]}>
           {BUTTONS.map(([key, label]) => (
             <tr key={key}>
               <td>{label}</td>

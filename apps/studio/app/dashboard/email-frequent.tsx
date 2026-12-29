@@ -52,7 +52,7 @@ export default function EmailFrequent({ onPerson }: { onPerson: (p: { id: string
             {skipped ? <span className="text-muted-foreground">{people(skipped)} had an email from you this week, so {skipped === 1 ? "is" : "are"} not chosen.</span> : null}
           </div>
           <div className="max-h-[28rem] overflow-y-auto">
-            <Table head={["", "Person", "Uses", "Days active", "Last seen", "Last email"]} wide={["Uses", "Last seen", "Last email"]}>
+            <Table narrow head={["", "Person", "Uses", "Days active", "Last seen", "Last email"]} wide={["Uses", "Last seen", "Last email"]}>
               {shown.map((u) => (
                 <tr key={u.user_id} className="tabular-nums">
                   <td className="w-8"><input type="checkbox" className="size-4 align-middle" checked={ticked(u)} onChange={(e) => setTicks({ ...ticks, [u.user_id]: e.target.checked })} aria-label={`Choose ${called(u)}`} /></td>
