@@ -1,8 +1,9 @@
 import { newStamps } from "@/lib/stamps";
 import { auth } from "@clerk/nextjs/server";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
-import { classInsight, marksCsv, windowState } from "@/lib/assignments";
-import { getAssignment, getClassWork, getExercises, getOwnWork, gradeExercise, recordWork } from "@/lib/assignment-store";
+import { classInsight, marksCsv } from "@/lib/assignments";
+import { assignmentState, getAssignment, getClassWork, getExercises, getOwnWork, gradeExercise, recordWork } from "@/lib/assignment-store";
+import { closedToStudents } from "@/lib/course-period-store";
 import { isCourseMember, isCourseTeacher } from "@/lib/user-roles";
 
 export const runtime = "nodejs";
@@ -26,7 +27,7 @@ async function open(params: Props["params"]) {
   if (!assignment || (!isTeacher && !(await isCourseMember(userId, assignment.courseId)))) {
     return { error: jsonError("Assignment not found.", 404) };
   }
-  const state = windowState(assignment, Date.now());
+  const state = assignmentState(assignment, Date.now());
   if (!isTeacher && state === "upcoming") return { error: jsonError("This assignment hasn't opened yet.", 403) };
   return { userId, assignment, isTeacher, state };
 }
@@ -59,7 +60,7 @@ export async function POST(request: Request, { params }: Props) {
   if (ctx.error) return ctx.error;
   const { userId, assignment, isTeacher, state } = ctx;
   if (!checkRateLimit(`assignment:${userId}`)) return jsonError("Too many tries. Wait a minute and try again.", 429);
-  if (!isTeacher && state === "closed") return jsonError("The deadline has passed.", 403);
+  if (!isTeacher && state === "closed") return jsonError((await closedToStudents(assignment.courseId)) ?? "The deadline has passed.", 403);
 
   const body = (await request.json().catch(() => null)) as { challengeId?: number; code?: string } | null;
   const code = typeof body?.code === "string" ? body.code : "";

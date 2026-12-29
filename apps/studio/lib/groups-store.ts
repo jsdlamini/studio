@@ -37,7 +37,7 @@ async function ensureGroupsSeeded(): Promise<void> {
   // The six seeded groups belong to the CSC111 course. Resolve by code (not a
   // hard-coded id) so the seed is stable across environments.
   const course = await db.query(
-    `SELECT id FROM wiserfiles_courses WHERE code = 'CSC111' AND institution = 'UNESWA' LIMIT 1`
+    `SELECT id FROM wiserfiles_courses WHERE code = 'CSC111' AND institution = 'UNESWA' ORDER BY id LIMIT 1`
   );
   const courseId = course.rows[0]?.id ?? null;
   if (courseId == null) return;

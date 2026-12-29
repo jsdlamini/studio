@@ -1,6 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
-import { db, ensureMigrated } from "@/lib/db";
+import { db, ensureMigrated, VISIBLE_TO_MEMBER } from "@/lib/db";
 import { createOwnExercise, deleteAssignment, listAssignments, listAvailableExercises, saveAssignment } from "@/lib/assignment-store";
 import { callSandbox } from "@/lib/sandbox-client";
 import { isCourseMember, isCourseTeacher } from "@/lib/user-roles";
@@ -41,7 +41,7 @@ export async function GET(request: Request) {
   const mine = await db.query(
     `SELECT DISTINCT c.course_id, co.code FROM wiserfiles_enrollments e
      JOIN wiserfiles_cohorts c ON c.id = e.cohort_id JOIN wiserfiles_courses co ON co.id = c.course_id
-     WHERE e.user_id = $1 AND e.status = 'active' AND e.role = 'student'`,
+     WHERE e.user_id = $1 AND e.status = 'active' AND e.role = 'student' AND ${VISIBLE_TO_MEMBER}`,
     [userId]
   );
   const code = new Map(mine.rows.map((r) => [Number(r.course_id), String(r.code)]));

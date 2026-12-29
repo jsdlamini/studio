@@ -1,6 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { db, ensureMigrated } from "@/lib/db";
 import { normalizeJoinCode } from "@/lib/class-list";
+import { closedToNewStudents, toTiming } from "@/lib/course-period-store";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 
 export const runtime = "nodejs";
@@ -31,7 +32,7 @@ export async function GET(request: Request) {
 
   const cohort = await db.query(
     `SELECT c.id AS cohort_id, c.join_code_expires_at, c.join_code_max_uses, c.join_code_uses, c.name, c.join_policy,
-            co.id AS course_id, co.code, co.title, co.institution,
+            co.id AS course_id, co.code, co.title, co.institution, co.period, co.opens_at, co.closes_at,
             (SELECT COUNT(*)::int FROM wiserfiles_enrollments e WHERE e.cohort_id = c.id AND e.status = 'active') AS member_count
      FROM wiserfiles_cohorts c
      JOIN wiserfiles_courses co ON co.id = c.course_id
@@ -66,11 +67,17 @@ export async function GET(request: Request) {
     if (member.rows[0]?.status === "declined") declined = member.rows[0].decline_reason || "";
   }
 
+  // The link is fine, it is the wrong time. Members still go to their course.
+  const timing = toTiming(row);
+  const closed = closedToNewStudents(timing);
+  if (closed && (!alreadyMember || timing.state === "upcoming")) return Response.json({ error: closed, wrongTime: true }, { status: 403 });
+
   return Response.json({
     course: {
       id: Number(row.course_id),
       code: row.code,
       title: row.title,
+      period: timing.name,
       institution: row.institution,
     },
     cohort: {

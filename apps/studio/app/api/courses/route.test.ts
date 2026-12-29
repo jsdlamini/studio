@@ -12,6 +12,7 @@ vi.mock("@clerk/nextjs/server", () => ({
 }));
 
 vi.mock("@/lib/db", () => ({
+  VISIBLE_TO_MEMBER: "TRUE",
   db: { query: dbQueryMock },
   ensureMigrated: ensureMigratedMock,
 }));

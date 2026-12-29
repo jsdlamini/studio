@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { db, ensureMigrated } from "@/lib/db";
 import { isCourseTeacher } from "@/lib/user-roles";
 import { readJoinPolicy } from "@/lib/class-list";
+import { neighbourCycles, toTiming } from "@/lib/course-period-store";
 import { getMyGroupRequest } from "@/lib/groups-store";
 import CourseDashboard from "@/components/course-dashboard";
 
@@ -23,16 +24,13 @@ export default async function CoursePage({ params }: CoursePageProps) {
   await ensureMigrated();
 
   const courseResult = await db.query(
-    `SELECT id, code, title, institution FROM wiserfiles_courses WHERE id = $1`,
+    `SELECT id, code, title, institution, period, opens_at, closes_at FROM wiserfiles_courses WHERE id = $1`,
     [courseId]
   );
   if (!courseResult.rows.length) notFound();
-  const course = courseResult.rows[0] as {
-    id: number;
-    code: string;
-    title: string;
-    institution: string;
-  };
+  const row = courseResult.rows[0];
+  const course = { id: Number(row.id), code: String(row.code), title: String(row.title), institution: String(row.institution) };
+  const timing = toTiming(row);
 
   const isTeacher = await isCourseTeacher(userId, courseId);
 
@@ -45,7 +43,8 @@ export default async function CoursePage({ params }: CoursePageProps) {
     [courseId, userId]
   );
 
-  if (!isTeacher && !memberResult.rows.length) {
+  // Students see a course from the day it opens.
+  if (!isTeacher && (!memberResult.rows.length || (timing.state === "upcoming" && memberResult.rows[0].role === "student"))) {
     redirect("/research-studio");
   }
 
@@ -73,6 +72,8 @@ export default async function CoursePage({ params }: CoursePageProps) {
   return (
     <CourseDashboard
       course={course}
+      timing={timing}
+      cycles={isTeacher ? await neighbourCycles(courseId) : null}
       memberCount={cohortRow ? Number(cohortRow.member_count) : 0}
       joinCode={isTeacher && cohortRow ? (cohortRow.join_code as string | null) : null}
       joinPolicy={readJoinPolicy(cohortRow?.join_policy)}

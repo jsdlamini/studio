@@ -1,4 +1,4 @@
-import { db, ensureMigrated } from "@/lib/db";
+import { db, ensureMigrated, VISIBLE_TO_MEMBER } from "@/lib/db";
 import { clerkClient } from "@clerk/nextjs/server";
 import { createClerkClient } from "@clerk/backend";
 
@@ -203,12 +203,12 @@ export async function findUsersByEmails(emails: string[]): Promise<Map<string, s
   return out;
 }
 
-/** Active member of a course, in any role. */
+/** Active member of a course, in any role. Students count from the day it opens. */
 export async function isCourseMember(userId: string, courseId: number): Promise<boolean> {
   const r = await db.query(
     `SELECT 1 FROM wiserfiles_enrollments e
-     JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
-     WHERE c.course_id = $1 AND e.user_id = $2 AND e.status = 'active' LIMIT 1`,
+     JOIN wiserfiles_cohorts c ON c.id = e.cohort_id JOIN wiserfiles_courses co ON co.id = c.course_id
+     WHERE c.course_id = $1 AND e.user_id = $2 AND e.status = 'active' AND ${VISIBLE_TO_MEMBER} LIMIT 1`,
     [courseId, userId]
   );
   return r.rows.length > 0;
