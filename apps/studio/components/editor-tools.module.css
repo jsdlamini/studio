@@ -167,4 +167,20 @@ a.refTitle:hover { text-decoration: underline; }
 .refAct:hover:not(:disabled) { background: var(--accent-dim); }
 .refAct:disabled { opacity: 0.6; cursor: default; }
 .refNote { margin: 0; padding: 2px 16px 10px; color: var(--text-secondary); font-size: 12px; }
+
+/* Suggested papers are marigold, a colour the editor text never uses. */
+.found { --band: #f5bd4a; --onBand: #1c2b4a; --card: #fff5dc; --cardLine: #eed9a6; --edge: #dd8f1f; --paper: #8a3a10; --cardText: #5b4a34; }
+:global([data-theme="dark"]) .found { --card: #2f3350; --cardLine: #4b4a5c; --edge: #f5bd4a; --paper: #ffd685; --cardText: #d3d0d3; }
+.found .refsBar { min-height: 40px; background: var(--band); color: var(--onBand); }
+.found .refsTab:first-child { font-size: 15px; font-weight: 700; }
+.found .refsTab:hover, .found .refsTab[aria-expanded="true"] { background: rgba(255, 255, 255, 0.38); }
+.found .refsBar .star, .found .refsBar .plain, .found .refsBar .plain:hover { color: inherit; }
+.found .refsBar .plain:hover { text-decoration: underline; }
+.found .refsBar button:focus-visible { outline: 2px solid var(--onBand); outline-offset: -2px; }
+.papers { display: grid; gap: 6px; padding: 8px; }
+.papers .ref { padding: 9px 12px; border: 1px solid var(--cardLine); border-left: 4px solid var(--edge); border-radius: 8px; background: var(--card); }
+.papers .refTitle { color: var(--paper); font-size: 14px; }
+.papers .refMeta { color: var(--cardText); }
+.papers .refAct { border-color: var(--band); background: var(--band); color: var(--onBand); }
+.papers .refAct:hover:not(:disabled) { border-color: var(--edge); background: var(--edge); }
 @media (max-width: 640px) { .ref { flex-wrap: wrap; gap: 8px; } }

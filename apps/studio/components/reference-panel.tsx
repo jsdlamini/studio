@@ -27,7 +27,7 @@ export function ReferencePanel({ papers, toReview, view, citing, onView, onCite,
   const toggle = (next: "suggest" | "review") => onView(shown === next ? null : next);
 
   return (
-    <section className={styles.refs} aria-label="References">
+    <section className={papers.length ? `${styles.refs} ${styles.found}` : styles.refs} aria-label="References">
       <div className={styles.refsBar}>
         {papers.length ? (
           <button type="button" className={styles.refsTab} aria-expanded={shown === "suggest"} onClick={() => toggle("suggest")}>
@@ -44,7 +44,7 @@ export function ReferencePanel({ papers, toReview, view, citing, onView, onCite,
 
       {shown === "suggest" ? (
         <>
-          <ul className={styles.refList}>
+          <ul className={`${styles.refList} ${styles.papers}`}>
             {papers.map((p) => (
               <li key={p.doi} className={styles.ref}>
                 <div>
