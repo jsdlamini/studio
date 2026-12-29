@@ -22,7 +22,6 @@ export default function SiteFooter() {
         </p>
         <div className="flex flex-wrap gap-x-6 gap-y-2">
           <Link href="/?view=projects" className="footer-link">Home</Link>
-          <Link href="/history" className="footer-link">Activity history</Link>
           <FooterShareLink />
         </div>
         <BirdCredit className="w-full text-xs [&_a]:underline" />
