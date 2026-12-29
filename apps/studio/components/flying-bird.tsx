@@ -59,7 +59,7 @@ export default function FlyingBird({ left, top, enter, slid = 0, className }: Pr
     if (!box || far < 2 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) { rest(); return; }
 
     const cross = 480 + Math.min(900, (far / em) * 240);
-    const arc = em * Math.min(0.75, 0.3 + (far / em) * 0.12);
+    const arc = em * Math.min(0.62, 0.18 + (far / em) * 0.1);
     let frame = 0;
     let began = 0;
     const show = (n: number) => {
