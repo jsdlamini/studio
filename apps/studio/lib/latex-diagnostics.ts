@@ -20,6 +20,9 @@ export function validMagicBytes(path: string, bytes: Buffer): boolean {
   if (ext === "pdf") {
     return bytes.length > 5 && bytes.subarray(0, 5).toString() === "%PDF-";
   }
+  if (ext === "ttf" || ext === "otf") {
+    return bytes.length > 12 && (bytes.readUInt32BE(0) === 0x00010000 || /^(OTTO|true|ttcf)$/.test(bytes.subarray(0, 4).toString("latin1")));
+  }
   // bmp, webp, ico, and others: no strict signature check.
   return true;
 }
@@ -30,13 +33,13 @@ export function validMagicBytes(path: string, bytes: Buffer): boolean {
 export function decodeAssetContent(path: string, content: string): Buffer {
   const bytes = Buffer.from(stripDataUrlPrefix(content), "base64");
   if (!validMagicBytes(path, bytes)) {
-    throw new Error(`Corrupt image: ${path} (unrecognised file signature).`);
+    throw new Error(`Corrupt ${/\.(ttf|otf)$/i.test(path) ? "font" : "image"}: ${path} (unrecognised file signature).`);
   }
   return bytes;
 }
 
 export function isBinaryAssetName(path: string): boolean {
-  return /\.(png|jpe?g|gif|bmp|webp|ico|pdf)$/i.test(path);
+  return /\.(png|jpe?g|gif|bmp|webp|ico|pdf|ttf|otf)$/i.test(path);
 }
 
 // EPS/SVG are text formats; only treat their content as base64 when it is not

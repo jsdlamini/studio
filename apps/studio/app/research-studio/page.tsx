@@ -16,16 +16,18 @@ import { explainError } from "@/lib/error-help";
 import { latexProblems, runProblems, type Problem } from "@/lib/problems";
 import { applyDraft, readDraft, writeDraft } from "@/lib/editor-draft";
 import { mergeText } from "@/lib/text-merge";
-import { describeImport } from "@/lib/zip-project";
+import { describeImport, readImportedText, rootDocument, wrapperFolder } from "@/lib/zip-project";
 import { mergeProgramFiles, toSandboxFiles, type ChangedFile } from "@/lib/sandbox-files";
 import { addToLibrary, confirmReference, libraryPath, markForReview, papersToReview, removeReference } from "@/lib/bib";
 import { citeCommand, citeEdit, citeSpot, hasReferenceList, removeCitation, withReferenceList, type CiteSpot } from "@/lib/cite-context";
 import type { Paper } from "@/lib/scholar";
 import { ReferencePanel } from "@/components/reference-panel";
 import { citeStars, refreshStars } from "@/components/cite-stars";
+import { applyResults, figurePathFor, planLiveResults, resultNames, RESULTS_FILE, writeResultsInto, type LiveAnswer } from "@/lib/live-results";
 import { readsInput, runCommandFor } from "@/lib/run-command";
 import { buildLatexTable, ensurePackages, inLatexMath, type LatexSymbol } from "@/lib/latex-commands";
 import { TouchKeys } from "@/components/touch-keys";
+import { startCompletion } from "@codemirror/autocomplete";
 import { Transaction } from "@codemirror/state";
 import { ProblemsPanel, SymbolPalette, TableMaker } from "@/components/editor-tools";
 import { copyLineDown, indentLess, indentMore, redo as editorRedo, toggleComment, undo as editorUndo } from "@codemirror/commands";
@@ -1412,6 +1414,9 @@ export default function ResearchStudioPage() {
   const [compileBusy, setCompileBusy] = useState(false);
   const compileAbortRef = useRef<AbortController | null>(null);
   const cleanBuildNextRef = useRef(false);
+  // The code and data as they were at the last run, and at the last run that
+  // failed, for this visit.
+  const liveInputsRef = useRef({ projectId: "", done: "", failed: "" });
   const lastCompiledEntriesRef = useRef<ProjectEntry[] | null>(null);
   const [autoPreview, setAutoPreview] = useState(() => {
     if (typeof window === "undefined") return false;
@@ -1439,6 +1444,7 @@ export default function ResearchStudioPage() {
   // The last things the terminal printed, and what the current run printed.
   const termTailRef = useRef("");
   const termInputRef = useRef("");
+  const [checkMemory, setCheckMemory] = useState(() => typeof window === "undefined" || localStorage.getItem("studio-check-memory") !== "off");
   const [suggestReferences, setSuggestReferences] = useState(() => typeof window === "undefined" || localStorage.getItem("studio-suggest-references") !== "off");
   const [suggested, setSuggested] = useState<{ documentKey: string; spot: CiteSpot; papers: Paper[] } | null>(null);
   const [referenceView, setReferenceView] = useState<"suggest" | "review" | null>(null);
@@ -1447,7 +1453,7 @@ export default function ResearchStudioPage() {
   const paperSearchRef = useRef(0);
   const sentFilesRef = useRef<ReadonlyMap<string, string>>(new Map());
   const termSendingRef = useRef(false);
-  const runOutputRef = useRef<{ language: "python" | "cpp"; text: string } | null>(null);
+  const runOutputRef = useRef<{ language: "python" | "cpp"; text: string; report?: string } | null>(null);
   const runCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [problems, setProblems] = useState<Problem[]>([]);
   const [problemsHidden, setProblemsHidden] = useState(false);
@@ -1897,8 +1903,9 @@ export default function ResearchStudioPage() {
       bibDetails: Object.fromEntries(citationKeys.map((c) => [c.key, [c.author, c.year, c.title].filter(Boolean).join(", ")])),
       labels: labelItems.map((l) => l.name),
       figures: figurePaths,
+      results: resultNames(projectEntries),
     }),
-    [citationKeys, labelItems, figurePaths]
+    [citationKeys, labelItems, figurePaths, projectEntries]
   );
   const autoExpandedFolders = useMemo(
     () => buildActiveAncestorExpansion(activeEntry?.path ?? "", projectEntries),
@@ -2668,9 +2675,18 @@ export default function ResearchStudioPage() {
     return /\.(png|jpg|jpeg|gif|bmp|webp|ico|svg)$/i.test(path);
   }
 
-  // Binary assets stored as base64 (figures): raster images + PDF figures.
-  function isBinaryAssetPath(path: string) {
-    return /\.(png|jpe?g|gif|bmp|webp|ico|pdf)$/i.test(path);
+  /** Pictures open in a preview. Fonts and PDFs have no text to show. */
+  function openFile(path: string) {
+    if (isImagePath(path)) {
+      previewImageEntry(path);
+      return false;
+    }
+    if (isBinaryAssetPath(path)) {
+      showToast(`${path.split("/").pop()} can be used in your paper, but not edited here`, "info");
+      return false;
+    }
+    setSelectedPath(path);
+    return true;
   }
 
   function imageMimeType(path: string): string {
@@ -2809,11 +2825,7 @@ export default function ResearchStudioPage() {
 
     if (action === "open") {
       if (nodeKind === "file") {
-        if (isImagePath(nodePath)) {
-          previewImageEntry(nodePath);
-        } else {
-          setSelectedPath(nodePath);
-        }
+        openFile(nodePath);
       } else {
         toggleFolder(nodePath);
       }
@@ -3727,7 +3739,8 @@ export default function ResearchStudioPage() {
       const blob = await res.blob();
       if (figureUrl) URL.revokeObjectURL(figureUrl);
       const url = URL.createObjectURL(blob);
-      const name = `figure-${Date.now().toString(36)}.png`;
+      // Named after its code, so the paper can draw it again when that changes.
+      const name = figurePathFor(activeEntry?.path ?? "figure.py").split("/").pop()!;
       // Convert blob to base64 for storing in the project (binary files are base64-encoded)
       const arrayBuffer = await blob.arrayBuffer();
       const bytes = new Uint8Array(arrayBuffer);
@@ -3762,12 +3775,15 @@ export default function ResearchStudioPage() {
     });
 
     // Insert \includegraphics into the main LaTeX file at the cursor (or append)
-    const texEntry = projectEntries.find((e) => e.path.endsWith(".tex"));
-    if (texEntry) {
+    const texEntry = projectEntries.find((e) => e.path === "main.tex") ?? projectEntries.find((e) => e.path.endsWith(".tex") && e.path !== RESULTS_FILE);
+    const inPaper = projectEntries.some((e) => e.path.endsWith(".tex") && (e.content.includes(`{${figPath}}`) || e.content.includes(`{${figPath.replace(/\.png$/, "")}}`)));
+    if (texEntry && !inPaper) {
       const snippet = `\n\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=0.8\\linewidth]{${figPath}}\n  \\caption{Figure caption}\n  \\label{fig:${figureName.replace(/\.[^.]+$/, "")}}\n\\end{figure}\n`;
       const texarea = editorRef.current;
-      const pos = (selectedPath.endsWith(".tex") && texarea) ? texarea.selectionStart : texEntry.content.length;
-      const nextTex = texEntry.content.slice(0, pos) + snippet + texEntry.content.slice(pos);
+      // At the cursor when the paper is open, otherwise at the end of its text.
+      const end = texEntry.content.lastIndexOf("\\end{document}");
+      const pos = selectedPath === texEntry.path && texarea ? texarea.selectionStart : end === -1 ? texEntry.content.length : end;
+      const nextTex = ensurePackages(texEntry.content.slice(0, pos) + snippet + texEntry.content.slice(pos), ["graphicx"]);
       setProjectEntries((current) =>
         current.map((e) => (e.path === texEntry.path ? { ...e, content: nextTex } : e))
       );
@@ -3776,8 +3792,8 @@ export default function ResearchStudioPage() {
       }
     }
 
-    showToast(`Figure inserted into ${figPath}`, "success");
-    setCompileNotice(`Figure ${figPath} embedded and \\includegraphics added.`);
+    showToast(!texEntry ? "Figure saved" : inPaper ? "Figure updated in your paper" : "Figure added to your paper", "success");
+    setCompileNotice(texEntry ? "The figure is in your paper. It is drawn again when you compile after changing its code." : `The figure is saved as ${figPath}.`);
     URL.revokeObjectURL(figureUrl);
     setFigureUrl("");
     setFigureBase64("");
@@ -4513,7 +4529,7 @@ export default function ResearchStudioPage() {
     if (run) run.text = (run.text + fresh).slice(-60_000);
     if (runCheckTimerRef.current) clearTimeout(runCheckTimerRef.current);
     runCheckTimerRef.current = setTimeout(() => {
-      if (run && runOutputRef.current === run) setProblems(runProblems(run.text, run.language));
+      if (run && runOutputRef.current === run) setProblems(runProblems(run.text, run.language, run.report));
       if (atPrompt()) void collectSavedFiles();
     }, 250);
   }
@@ -4534,18 +4550,35 @@ export default function ResearchStudioPage() {
   const collectSavedFiles = useEffectEvent(async () => {
     const sessionId = termSessionRef.current;
     const projectId = activeProjectId;
-    if (!sessionId || currentAccessLevel === "read") return;
+    if (!sessionId) return;
     try {
       const res = await fetch("/api/terminal/changes", {
         method: "POST",
         headers: await terminalHeaders(),
         body: JSON.stringify({ sessionId }),
       });
-      const data = (await res.json()) as { files?: ChangedFile[]; tooBig?: string[] };
-      if (termSessionRef.current !== sessionId || (!data.files?.length && !data.tooBig?.length)) return;
+      const data = (await res.json()) as { files?: ChangedFile[]; tooBig?: string[]; report?: string };
+      if (termSessionRef.current !== sessionId) return;
+      if (data.report) explainMemoryReport(data.report);
+      if (currentAccessLevel === "read" || (!data.files?.length && !data.tooBig?.length)) return;
       placeSavedFiles(projectId, data.files ?? [], data.tooBig ?? []);
     } catch { /* the files stay in the terminal */ }
   });
+
+  // The memory checker stops a C++ program without a word in the terminal.
+  function explainMemoryReport(report: string) {
+    const run = runOutputRef.current;
+    if (run?.language !== "cpp") return;
+    run.report = report;
+    const found = runProblems(run.text, "cpp", report);
+    setProblems(found);
+    // The last mistake is the one that stopped it.
+    const stopped = /ERROR: AddressSanitizer/.test(report);
+    const first = stopped ? found.filter((p) => p.severity === "error").at(-1) : found.find((p) => /never deleted/.test(p.message));
+    if (!first) return;
+    const where = first.line ? `${first.path}, line ${first.line}: ` : "";
+    writeToTerm(`\r\n\u001b[1m${stopped ? "Stopped. " : ""}${where}${first.tip || first.message}\u001b[0m\r\n$ `);
+  }
 
   const placeSavedFiles = useEffectEvent((projectId: string, files: ChangedFile[], tooBig: string[]) => {
     if (projectId !== activeProjectId) return;
@@ -4788,7 +4821,7 @@ export default function ResearchStudioPage() {
   }
 
   async function exportDocument(format: "docx" | "md") {
-    const rootPath = editableFiles.some((e) => e.path === "main.tex") ? "main.tex" : activeEntry?.path;
+    const rootPath = rootDocument(editableFiles, activeEntry?.path);
     if (!rootPath || !rootPath.endsWith(".tex")) {
       setCompileNotice("Open a LaTeX file before exporting.");
       return;
@@ -4798,7 +4831,7 @@ export default function ResearchStudioPage() {
       const res = await fetch("/api/export-document", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rootFile: rootPath, files: toSandboxFiles(projectEntries), format }),
+        body: JSON.stringify({ rootFile: rootPath, files: toSandboxFiles(writeResultsInto(projectEntries)), format }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -5692,7 +5725,7 @@ export default function ResearchStudioPage() {
     const lang: "python" | "cpp" = activeEntry.path.endsWith(".py") ? "python"
       : /\.(cpp|cc|cxx|c|h|hpp)$/i.test(activeEntry.path) || editorMode === "cpp" ? "cpp"
       : "python";
-    const command = runCommandFor(activeEntry, projectEntries, lang);
+    const command = runCommandFor(activeEntry, projectEntries, lang, checkMemory);
     const wantsInput = readsInput(code, lang);
     termWantsFocusRef.current = wantsInput;
     setTermAsks(wantsInput);
@@ -5750,6 +5783,61 @@ export default function ResearchStudioPage() {
     }
   }
 
+  // Runs the Python files the paper takes results from, if they or their data
+  // have changed. Returns the project to compile, and null if it was stopped.
+  async function refreshResults(rootPath: string, signal: AbortSignal, options: { force: boolean; quiet: boolean }) {
+    const same = { entries: projectEntries, problems: [] as Problem[], note: "" };
+    const plan = planLiveResults(projectEntries);
+    if (!plan) return same;
+    const problems = plan.problems;
+    if (!plan.scripts.length || currentAccessLevel === "read") return { ...same, problems };
+    if (liveInputsRef.current.projectId !== activeProjectId) liveInputsRef.current = { projectId: activeProjectId, done: "", failed: "" };
+    const seen = liveInputsRef.current;
+    // Figures made before Studio kept track are taken as up to date.
+    const last = plan.recorded ?? (seen.done || plan.inputs);
+    const fresh = !plan.incomplete && last === plan.inputs;
+    if (fresh && !seen.done) seen.done = plan.inputs;
+    if (!options.force && (fresh || (options.quiet && seen.failed === plan.inputs))) return { ...same, problems };
+
+    const names = plan.scripts.map((script) => script.path).join(", ");
+    setCompileNotice(`Running ${names} for the latest results…`);
+    const sent = new Map(projectEntries.filter((e) => e.kind === "file").map((e) => [e.path, e.content]));
+    let answer: LiveAnswer & { files?: ChangedFile[]; error?: string };
+    try {
+      const res = await fetch("/api/live-results", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scripts: plan.scripts, folders: plan.folders, files: toSandboxFiles(projectEntries) }),
+        signal,
+      });
+      answer = (await res.json().catch(() => null)) ?? { error: "The code could not be run." };
+    } catch {
+      if (signal.aborted) return null;
+      answer = { error: "The code could not be run." };
+    }
+    const failed = answer.failed ?? [];
+    if (answer.error || failed.length) seen.failed = plan.inputs;
+    if (answer.error) return { ...same, problems, note: `${answer.error} The paper shows the earlier results.` };
+    const merge = (current: ProjectEntry[]) => {
+      const { entries: withFiles, saved } = mergeProgramFiles(current, sent, answer.files ?? []);
+      return applyResults(withFiles, rootPath, plan, answer, saved) as ProjectEntry[];
+    };
+    const entries = merge(projectEntries);
+    // Typing done while the code ran is kept: the results are added to it.
+    setProjectEntries((current) => (current === projectEntries ? entries : merge(current)));
+    lastCompiledEntriesRef.current = entries;
+    seen.done = planLiveResults(entries)?.inputs ?? plan.inputs;
+    for (const { path, key, error } of failed) {
+      const at = key ? null : runProblems(error, "python")[0];
+      problems.push(at ? { ...at, path: at.path ?? path } : { path, line: null, severity: "warning", message: error.trim().split("\n").at(-1) ?? error, tip: "" });
+    }
+    return {
+      entries,
+      problems,
+      note: failed.length ? `Some results could not be updated from ${[...new Set(failed.map((f) => f.path))].join(", ")}, so the paper shows the earlier ones.` : `Results updated from ${names}.`,
+    };
+  }
+
   async function compileProject(options: { quiet?: boolean } = {}) {
     const started = Date.now();
     lastCompiledEntriesRef.current = projectEntries;
@@ -5789,20 +5877,33 @@ export default function ResearchStudioPage() {
       await runCodeInTerminal();
       return;
     }
-    const rootPath = editableFiles.some((entry) => entry.path === "main.tex") ? "main.tex" : activeEntry?.path;
+    const rootPath = rootDocument(editableFiles, activeEntry?.path);
     if (!rootPath) {
       setCompileNotice("No file available to compile.");
       return;
     }
 
-    const unrecoverableImages = unrecoverableAssetPaths(editableFiles);
-    const allFiles = editableFiles
+    compileAbortRef.current?.abort();
+    const controller = new AbortController();
+    compileAbortRef.current = controller;
+    setCompileBusy(true);
+    const live = await refreshResults(rootPath, controller.signal, { force: cleanBuildNextRef.current, quiet: Boolean(options.quiet) });
+    if (!live) {
+      compileAbortRef.current = null;
+      setCompileBusy(false);
+      setCompileNotice("Ready.");
+      return;
+    }
+    const compiledFiles = live.entries.filter((entry) => entry.kind === "file");
+
+    const unrecoverableImages = unrecoverableAssetPaths(compiledFiles);
+    const allFiles = compiledFiles
       // Never send an image with no data inline: it would be written as an
       // empty file and surface as a raw pdfTeX "reading image file failed".
       // The server reports it as a missing figure instead, and we name it here.
       .filter((entry) => !(isBinaryAssetPath(entry.path) && !entry.content))
       .map((entry) => {
-        if (entry.path !== "main.tex") {
+        if (entry.path !== rootPath) {
           return { path: entry.path, content: entry.content };
         }
 
@@ -5819,7 +5920,7 @@ export default function ResearchStudioPage() {
       );
     }
 
-    const imageFiles = editableFiles
+    const imageFiles = compiledFiles
       .filter((e) => isBinaryAssetPath(e.path) && e.content)
       .map((e) => ({ path: e.path, content: e.content }));
 
@@ -5831,11 +5932,7 @@ export default function ResearchStudioPage() {
     setAiFixError("");
     setAiFixSummary("");
     setAiFixSuggestions([]);
-    setCompileBusy(true);
     setCompileNotice("Preparing project…");
-    compileAbortRef.current?.abort();
-    const controller = new AbortController();
-    compileAbortRef.current = controller;
     const timeoutId = setTimeout(() => controller.abort(), 300_000);
 
     try {
@@ -5884,7 +5981,7 @@ export default function ResearchStudioPage() {
         if (payload?.mainLog) {
           setCompileMainLog(payload.mainLog);
           setCompileMainLogFileName(payload.mainLogFileName || "main.log");
-          setProblems(latexProblems(payload.mainLog, rootPath));
+          setProblems([...latexProblems(payload.mainLog, rootPath), ...live.problems]);
           setProblemsHidden(false);
         }
 
@@ -5929,12 +6026,15 @@ export default function ResearchStudioPage() {
       try {
         found = JSON.parse(decodeURIComponent(response.headers.get("X-Latex-Problems") || "%5B%5D")) as Problem[];
       } catch { /* an older server without this header */ }
+      found = [...found, ...live.problems];
       setProblems(found);
       setProblemsHidden(false);
       const warningsHeader = response.headers.get("X-Latex-Warnings");
       const compileSeconds = ((Date.now() - started) / 1000).toFixed(1);
       setCompileNotice(
-        warningsHeader
+        live.note
+          ? `${live.note} Compiled in ${compileSeconds}s.`
+          : warningsHeader
           ? found.length
             ? `Compiled ${rootPath} in ${compileSeconds}s. See what to fix below the text.`
             : `Compiled ${rootPath} in ${compileSeconds}s with warnings: ${warningsHeader}`
@@ -5978,7 +6078,7 @@ export default function ResearchStudioPage() {
       const compiledAt = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       setLastCompileAt(compiledAt);
 
-      const snapshot = buildCurrentProjectSnapshot({ lastCompileAt: compiledAt });
+      const snapshot = buildCurrentProjectSnapshot({ lastCompileAt: compiledAt, entries: live.entries });
       persistProjectSnapshot(snapshot);
       queueServerProjectSync(snapshot);
       setSavedProjects((current) => {
@@ -6033,7 +6133,7 @@ export default function ResearchStudioPage() {
     try {
       setAiFixBusy(true);
       setAiFixError("");
-      const rootPath = editableFiles.some((entry) => entry.path === "main.tex") ? "main.tex" : activeEntry?.path || "main.tex";
+      const rootPath = rootDocument(editableFiles, activeEntry?.path) || "main.tex";
 
       const response = await fetch("/api/latex-fix-suggestions", {
         method: "POST",
@@ -6244,7 +6344,12 @@ export default function ResearchStudioPage() {
       const entries: ProjectEntry[] = [];
       const folderSet = new Set<string>();
 
+      const leftOut: string[] = [];
+      const cleanPath = (path: string) => path.replace(/\\/g, "/").replace(/^\.\/+/, "");
       const zipFiles = Object.entries(zip.files);
+      // Many ZIPs hold the project inside one folder. Open it up, so that the
+      // paper finds its own chapters and figures.
+      const wrapper = wrapperFolder(zipFiles.filter(([path, entry]) => !entry.dir && !/(^|\/)(__MACOSX\/|\.)/.test(cleanPath(path))).map(([path]) => cleanPath(path)));
       const totalFiles = zipFiles.filter(([, entry]) => !entry.dir).length;
       let processed = 0;
 
@@ -6252,23 +6357,27 @@ export default function ResearchStudioPage() {
         if (zipEntry.dir) continue;
         // Normalize "./" prefixes and Windows backslashes so valid files are
         // not mistaken for hidden entries.
-        const zipPath = rawPath.replace(/\\/g, "/").replace(/^\.\/+/, "");
-        if (!zipPath || zipPath.startsWith("__MACOSX/")) continue;
+        const fullPath = cleanPath(rawPath);
+        if (!fullPath || fullPath.startsWith("__MACOSX/")) continue;
+        const zipPath = fullPath.startsWith(wrapper) ? fullPath.slice(wrapper.length) : fullPath;
         const name = zipPath.split("/").pop() || zipPath;
-        if (name.startsWith(".")) continue;
+        if (name.startsWith(".") && name !== ".latexmkrc") continue;
         // Skip non-editable build artifacts and office docs. Raster images and
         // PDF figures are imported as base64 so figure folders survive.
         const isRasterImage = /\.(png|jpe?g|gif|bmp|webp|ico)$/i.test(name);
-        const isPdfFigure = /\.pdf$/i.test(name);
-        if (/\.(tiff?|zip|gz|tgz|tar|docx?|xlsx?|pptx?|odt|ods|odp|woff2?|ttf|otf|eot)$/i.test(name)) continue;
+        const isPdfOrFont = /\.(pdf|ttf|otf)$/i.test(name);
+        if (/\.(tiff?|zip|gz|tgz|tar|docx?|xlsx?|pptx?|odt|ods|odp|woff2?|eot)$/i.test(name)) {
+          leftOut.push(name);
+          continue;
+        }
 
         let content: string;
         if (isRasterImage) {
           content = await downscaleImageForImport(await zipEntry.async("arraybuffer"), name);
-        } else if (isPdfFigure) {
+        } else if (isPdfOrFont) {
           content = await zipEntry.async("base64");
         } else {
-          content = await zipEntry.async("string");
+          content = readImportedText(await zipEntry.async("uint8array"));
         }
         entries.push({ path: zipPath, kind: "file", content });
         processed += 1;
@@ -6327,7 +6436,7 @@ export default function ResearchStudioPage() {
       setProjectEntries(entries);
       setSelectedPath(mainTexPath);
       setEditorMode(editorMode);
-      setCompileNotice(`Imported ${fileEntries.length} files from ${file.name}.`);
+      setCompileNotice(`Imported ${fileEntries.length} files from ${file.name}.${leftOut.length ? ` Left out ${leftOut.slice(0, 3).join(", ")}${leftOut.length > 3 ? ` and ${leftOut.length - 3} more` : ""}, which can't be used here.` : ""}`);
       setWorkspaceScreen("editor");
     } catch (e) {
       return "This file couldn't be opened. Check that it is a ZIP file and try again.";
@@ -6388,7 +6497,7 @@ export default function ResearchStudioPage() {
         let content: string;
         if (kind === "image") {
           content = await downscaleImageForImport(await file.arrayBuffer(), file.name);
-        } else if (kind === "pdf") {
+        } else if (kind === "binary") {
           // Binary: base64 so the bytes survive (file.text() would corrupt them).
           const bytes = new Uint8Array(await file.arrayBuffer());
           let binary = "";
@@ -6415,10 +6524,10 @@ export default function ResearchStudioPage() {
       // compile) so a reload can rehydrate them — otherwise a project that is
       // closed before its first compile loses every image.
       if (userId && activeProjectId) {
-        const images = nextEntries.filter(
-          (e) => e.kind === "file" && isBinaryAssetPath(e.path) && e.content
-        );
-        if (images.length) {
+        // The store is replaced as a whole, so send every picture and font.
+        const isAsset = (e: ProjectEntry) => e.kind === "file" && isBinaryAssetPath(e.path) && Boolean(e.content);
+        const images = [...projectEntries.filter((e) => isAsset(e) && !nextEntries.some((n) => n.path === e.path)), ...nextEntries.filter(isAsset)];
+        if (nextEntries.some(isAsset)) {
           void uploadProjectAssets(activeProjectId, images).catch(() => {
             // best-effort: compile will retry the upload
           });
@@ -6747,10 +6856,7 @@ export default function ResearchStudioPage() {
             <span
               onClick={() => {
                 if (!isFolder) {
-                  if (isImagePath(node.path)) {
-                    previewImageEntry(node.path);
-                  } else {
-                    setSelectedPath(node.path);
+                  if (openFile(node.path)) {
                     setOpenTabs((prev) => prev.includes(node.path) ? prev : [...prev, node.path]);
                     if (isMobile) setLeftPaneCollapsed(true);
                   }
@@ -7683,7 +7789,7 @@ export default function ResearchStudioPage() {
                 ref={folderUploadRef}
                 type="file"
                 multiple
-                accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.svg,.bmp,.ico,.pdf,.tex,.md,.txt,.bib,.csv,.json"
+                accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.svg,.bmp,.ico,.pdf,.tex,.sty,.cls,.bst,.md,.txt,.bib,.csv,.tsv,.json,.py,.cpp,.cc,.c,.h,.hpp,.ttf,.otf"
                 style={{ position: "absolute", left: -9999, top: 0, width: 1, height: 1, opacity: 0 }}
                 aria-hidden="true"
                 tabIndex={-1}
@@ -8440,7 +8546,7 @@ export default function ResearchStudioPage() {
         ref={folderUploadRef}
         type="file"
         multiple
-        accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.svg,.bmp,.ico,.pdf,.tex,.md,.txt,.bib,.csv,.json"
+        accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.svg,.bmp,.ico,.pdf,.tex,.sty,.cls,.bst,.md,.txt,.bib,.csv,.tsv,.json,.py,.cpp,.cc,.c,.h,.hpp,.ttf,.otf"
         style={{ position: "absolute", left: -9999, top: 0, width: 1, height: 1, opacity: 0 }}
         aria-hidden="true"
         tabIndex={-1}
@@ -8790,6 +8896,7 @@ export default function ResearchStudioPage() {
               { label: "Table", action: () => { setOpenMenu(""); insertEditorSnippet({ block: "\\begin{table}[htbp]\n  \\centering\n  \\caption{}\n  \\begin{tabular}{lcc}\n    \\toprule\n     &  & \\\\\n    \\midrule\n     &  & \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}\n", cursorOffset: 41 }); } },
               "-",
               { label: "Symbols", action: () => { setOpenMenu(""); setLatexTool("symbols"); } },
+              { label: "Result from your Python code", action: () => { setOpenMenu(""); insertEditorSnippet({ before: "\\fromcode{", after: "}" }); setTimeout(() => { if (editorViewRef.current) startCompletion(editorViewRef.current); }, 60); } },
               { label: "Table from cells or Excel", action: () => { setOpenMenu(""); setLatexTool("table"); } },
               { label: "Citation", action: () => { setOpenMenu(""); insertEditorSnippet({ before: "\\cite{", after: "}" }); } },
               { label: "Find papers for this sentence", action: () => { setOpenMenu(""); void findPapers(true); } },
@@ -8847,6 +8954,11 @@ export default function ResearchStudioPage() {
                 localStorage.setItem("studio-suggest-references", suggestReferences ? "off" : "on");
                 setSuggestReferences(!suggestReferences);
                 setSuggested(null);
+              } }] as any[] : []),
+              ...(editorMode === "cpp" ? [{ label: checkMemory ? "Run Faster, Without Memory Checks" : "Check Memory When Running", action: () => {
+                setOpenMenu("");
+                localStorage.setItem("studio-check-memory", checkMemory ? "off" : "on");
+                setCheckMemory(!checkMemory);
               } }] as any[] : []),
               { label: "Keyboard Shortcuts", action: () => { setOpenMenu(""); setShowShortcuts(!showShortcuts); } },
               "-",
