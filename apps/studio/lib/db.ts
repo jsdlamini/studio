@@ -680,6 +680,8 @@ export const MIGRATIONS: string[] = [
   // Practical groups: 'approve', the lecturer accepts each student, or 'open',
   // students go straight into any open group with space.
   `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS group_policy TEXT NOT NULL DEFAULT 'approve'`,
+  // When the course's own photo was last changed. Empty: it uses the automatic one.
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS photo_at TIMESTAMPTZ`,
   // One request at a time for each student in a course. A student who wants to
   // move keeps their place in the old group until the lecturer accepts.
   `CREATE TABLE IF NOT EXISTS wiserfiles_group_requests (

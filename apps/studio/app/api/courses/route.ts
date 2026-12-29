@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { randomBytes } from "node:crypto";
+import { photoAddress } from "@/lib/course-photo";
 import { removeCourseFiles } from "@/lib/course-teaching";
 import { db, ensureMigrated, VISIBLE_TO_MEMBER } from "@/lib/db";
 import { readPeriod } from "@/lib/course-period";
@@ -95,7 +96,7 @@ export async function GET(request: Request) {
   const isAdmin = (await getUserRole(userId)) === "admin";
   const canCreate = isAdmin || (await isLecturerOrAdmin(userId));
   const courses = await db.query(
-    `SELECT c.id, c.code, c.title, c.institution, c.owner_id, c.period, c.opens_at, c.closes_at,
+    `SELECT c.id, c.code, c.title, c.institution, c.owner_id, c.photo_at, c.period, c.opens_at, c.closes_at,
             (SELECT id FROM wiserfiles_cohorts WHERE course_id = c.id ORDER BY id LIMIT 1) AS cohort_id,
             (SELECT join_code FROM wiserfiles_cohorts WHERE course_id = c.id ORDER BY id LIMIT 1) AS join_code,
             (SELECT role FROM wiserfiles_enrollments e
@@ -142,6 +143,7 @@ export async function GET(request: Request) {
         timing: toTiming(r),
         owner_id: r.owner_id,
         cohort_id: r.cohort_id,
+        photo: photoAddress(Number(r.id), r.photo_at),
         member_count: r.member_count,
         waiting_count: canManage ? r.waiting_count : 0,
         group_waiting: canManage ? r.group_waiting : 0,

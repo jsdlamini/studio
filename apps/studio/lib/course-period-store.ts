@@ -1,6 +1,7 @@
 // Opening and closing a course, and starting a new cycle. Everything a course
 // holds hangs from its row, so a new cycle is a new row: last time's students, submissions
 // and marks stay where they are, and the new class starts empty.
+import { copyCoursePhoto } from "@/lib/course-photo";
 import { randomBytes, randomUUID } from "node:crypto";
 import { cp } from "node:fs/promises";
 import { join } from "node:path";
@@ -111,7 +112,7 @@ export async function startCycle(fromId: number, userId: string, p: Period, opti
   await ensureMigrated();
   let newId = 0;
   try {
-    return await inTransaction(async (client) => {
+    await inTransaction(async (client) => {
       const made = await client.query(
         `INSERT INTO wiserfiles_courses (code, title, institution, owner_id, group_policy, period, opens_at, closes_at, previous_id, previous_closes_at)
          SELECT code, title, institution, CASE WHEN owner_id = 'system' OR NOT $6 THEN $2 ELSE owner_id END, group_policy, $3, $4, $5, id, closes_at
@@ -146,12 +147,14 @@ export async function startCycle(fromId: number, userId: string, p: Period, opti
         `UPDATE wiserfiles_courses SET closes_at = LEAST(closes_at, COALESCE($2::timestamptz, NOW())) WHERE id = $1`,
         [fromId, p.opensAt]
       );
-      return newId;
     });
   } catch (error) {
     if (newId) await removeCourseFiles(newId).catch(() => undefined);
     throw error;
   }
+  // Once the cycle is saved: a photo that can't be copied never costs the cycle.
+  await copyCoursePhoto(fromId, newId).catch(() => false);
+  return newId;
 }
 
 async function copyGroups(client: PoolClient, fromId: number, toId: number, keepStaff: boolean) {
