@@ -9,6 +9,7 @@ vi.mock("@/lib/user-roles", () => ({ isLecturerOrAdmin: async () => true, isCoho
 import { POST as cohorts } from "@/app/api/cohorts/route";
 import { GET as leaderboard } from "@/app/api/leaderboard/route";
 import { loadContestsPage } from "./contests";
+import { resolveCohortId } from "./challenges";
 import { db } from "./db";
 
 const id = () => randomUUID().slice(0, 12);
@@ -43,6 +44,22 @@ describe.skipIf(!process.env.DATABASE_URL)("contests page", () => {
   it("lists public contests signed out, without the invite code", async () => {
     const { contest } = await post(id(), { action: "create", name: "Public", isPublic: true, challengeSlugs: ["py-hello"] });
     expect(await find(null, contest.id)).toMatchObject({ joinCode: null, isHost: false, joined: false });
+  });
+
+  it("sends points to a contest only while it is open", async () => {
+    const [host, student] = [id(), id()];
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+    const general = await resolveCohortId(student);
+    const first = (await post(host, { action: "create", name: "First", challengeSlugs: ["py-hello"] })).contest;
+    const second = (await post(host, { action: "create", name: "Second", challengeSlugs: ["py-hello"] })).contest;
+    const later = (await post(host, { action: "create", name: "Later", startsAt: at(60), challengeSlugs: ["py-hello"] })).contest;
+    for (const c of [first, second, later]) await post(student, { action: "join", joinCode: c.join_code });
+    expect(await resolveCohortId(student)).toBe(second.id);
+    await post(host, { action: "update", contestId: second.id, endsAt: at(-1) });
+    expect(await resolveCohortId(student)).toBe(first.id);
+    await post(host, { action: "update", contestId: first.id, endsAt: at(-1) });
+    expect(await resolveCohortId(student)).toBe(general);
+    expect((await loadContestsPage(student)).currentId).toBeNull();
   });
 
   it("opens a frozen leaderboard again when the contest ends", async () => {

@@ -107,7 +107,7 @@ export default function ContestsHome({ contests, problems, currentId, userId, ca
 
           {canHost ? <ContestHosting contests={contests.filter((c) => c.isHost)} problems={problems} busy={busy} send={send} /> : null}
 
-          <Practice problems={problems} current={current} signedIn={Boolean(userId)} />
+          <Practice problems={problems} signedIn={Boolean(userId)} />
 
           {over.length ? (
             <section aria-labelledby="finished"><h2 id="finished">Finished</h2><ul className={styles.rows}>{over.slice(0, 10).map(row)}</ul></section>
@@ -142,7 +142,7 @@ export default function ContestsHome({ contests, problems, currentId, userId, ca
               <dt>Fewest penalties</dt>
               <dd>The most problems solved wins. Ties go to the lowest penalty: the minutes from the start to each solve, plus 20 for every wrong try on a problem you solve.</dd>
               <dt>Where points go</dt>
-              <dd>To the contest you joined last.</dd>
+              <dd>To the open contest you joined last. When none is open, they count as practice, and the results of a finished contest stay as they are.</dd>
             </dl>
           </section>
         </div>
@@ -244,7 +244,7 @@ function Leaderboard({ board, failed, me, name, busy, send, retry }: { board: Bo
   return (
     <section aria-labelledby="board">
       <h2 id="board">Leaderboard</h2>
-      <p className={styles.soft}>{name ?? "Everyone practising outside a contest"}</p>
+      <p className={styles.soft}>{name ?? "Practice outside contests"}</p>
       {!board ? (failed ? (
         <p>The leaderboard could not be loaded. <button type="button" className={styles.link} onClick={() => void retry()}>Try again</button></p>
       ) : <p>Loading…</p>) : (
@@ -280,7 +280,7 @@ function Leaderboard({ board, failed, me, name, busy, send, retry }: { board: Bo
 const LEVELS = ["easy", "medium", "hard"] as const;
 const LEVEL_NAME = { easy: "Easy", medium: "Medium", hard: "Hard" };
 
-function Practice({ problems, current, signedIn }: { problems: Problem[]; current: Contest | null; signedIn: boolean }) {
+function Practice({ problems, signedIn }: { problems: Problem[]; signedIn: boolean }) {
   const [language, setLanguage] = useState<Problem["language"]>("python");
   const list = problems.filter((p) => p.language === language && !p.copy);
   const solved = list.filter((p) => p.solved).length;
@@ -297,9 +297,7 @@ function Practice({ problems, current, signedIn }: { problems: Problem[]; curren
         </div>
       </div>
       <p>
-        {signedIn ? `You have solved ${solved} of ${list.length}. ` : `${count(list.length, "problem")}, from first steps to sorting and secret messages. `}
-        {signedIn && current?.phase === "over" ? `${current.name} has ended, so use “Practice” in the editor until you join another contest.`
-          : signedIn && current?.phase === "soon" ? `${current.name} has not started, so use “Practice” in the editor until it does.` : ""}
+        {signedIn ? `You have solved ${solved} of ${list.length}.` : `${count(list.length, "problem")}, from first steps to sorting and secret messages.`}
       </p>
       {signedIn && next ? <p><Link href={href(next)} className={styles.secondary}>{solved ? "Next" : "Start with"}: {next.title}</Link></p> : null}
       {LEVELS.map((level) => {
