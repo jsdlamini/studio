@@ -24,5 +24,5 @@ export async function POST(request: Request) {
   await recordAttempt(userId, paperKey(stop));
   if (body.choice !== stop.answer) return Response.json({ right: false });
   const award = await awardSolve(userId, paperKey(stop), today);
-  return Response.json({ right: true, award, stamps: await newStamps(userId), progress: await getProgress(userId, today) });
+  return Response.json({ right: true, award, stamps: await newStamps(userId), progress: await getProgress(userId, today, body.tz) });
 }

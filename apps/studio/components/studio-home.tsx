@@ -19,7 +19,6 @@ import styles from "./studio-home.module.css";
 
 export type DueWork = { id: number; courseId: number; courseCode: string; title: string; dueAt: string | null; state: string; solved: number; total: number };
 
-const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const greetingAt = (hour: number) => (hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening");
 
@@ -151,7 +150,7 @@ export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProj
         <div className={styles.say}>
           <div>
             <h1>{isSignedIn ? `${greeting}${name ? `, ${name}` : ""}` : "Learn to code. Write up what you find."}</h1>
-            <p>{message || (isSignedIn && !teacher ? "Solve a challenge at each stop, and your first paper fills in." : "Python, C++ and LaTeX in one editor, with your courses beside it.")}</p>
+            <p>{message || (isSignedIn && !teacher ? "Solve a challenge at each stop and watch your score grow." : "Python, C++ and LaTeX in one editor, with your courses beside it.")}</p>
           </div>
           {teacher ? (
             <a href={`/course/${(waiting[0] ?? taught[0]).id}`} className={styles.primary}>Open {(waiting[0] ?? taught[0]).code}</a>
@@ -186,7 +185,7 @@ export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProj
 
       <div className={styles.wrap}>
         <CoursePanel due={due} onCourses={(list) => setTaught(list.filter((c) => c.is_teacher))} />
-        {progress && !teacher ? <Week progress={progress} /> : null}
+        {progress && !teacher ? <Progress progress={progress} /> : null}
         {children}
       </div>
       <StudioFooter onHome learn={show.learn} contests={show.contests} stamps={isSignedIn && !teacher} />
@@ -194,26 +193,16 @@ export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProj
   );
 }
 
-function Week({ progress }: { progress: LearnProgress }) {
+function Progress({ progress }: { progress: LearnProgress }) {
   const level = levelFor(progress.xp);
   const pct = Math.min(100, Math.round((progress.todayXp / progress.goal) * 100));
-  const practised = progress.week.filter((d) => d.xp > 0).length;
-  const most = Math.max(progress.goal, ...progress.week.map((d) => d.xp));
   return (
-    <section className={styles.section} aria-labelledby="week-title">
+    <section className={styles.section} aria-labelledby="progress-title">
       <div className={styles.head}>
-        <h2 id="week-title">Your week</h2>
+        <h2 id="progress-title">Your progress</h2>
         <a href="/stamps" className={`${styles.secondary} ${styles.small}`}>Stamp book</a>
       </div>
       <div className={styles.weekRow}>
-        <ul className={styles.days} aria-label={`${practised} of 7 days practised this week`}>
-          {progress.week.map((d, i) => (
-            <li key={d.day} className={d.day === progress.today ? styles.now : undefined}>
-              <span className={d.xp ? styles.did : undefined} style={{ height: d.xp ? 12 + Math.round((d.xp / most) * 54) : 6 }} />
-              {DAYS[i]}<span className="sr-only">{d.xp ? `, ${d.xp} XP` : ""}</span>
-            </li>
-          ))}
-        </ul>
         <div>
           <strong>Today&apos;s goal</strong>
           <p>{progress.todayXp >= progress.goal ? `Reached, ${progress.todayXp} XP` : `${progress.todayXp} of ${progress.goal} XP`}</p>
