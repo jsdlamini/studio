@@ -12,7 +12,8 @@ import styles from "./learn-studio.module.css";
 import { explainError, type ErrorHelp } from "@/lib/error-help";
 import { challengeTests } from "@/lib/learn-check";
 import { currentLesson, LEARN_SECTIONS, solvedIn, type LearnLanguage, type LearnLesson } from "@/lib/learn-curriculum";
-import { Bird, BirdCredit, lessonWord, WellDone, WordCard } from "@/components/drawings";
+import FlyingBird from "@/components/flying-bird";
+import { BirdCredit, lessonWord, WellDone, WordCard } from "@/components/drawings";
 import { formatDue } from "@/lib/due";
 import { GOALS, levelFor } from "@/lib/learn-game";
 import type { Award, LearnProgress } from "@/lib/learn-store";
@@ -297,7 +298,7 @@ function Path({ lessons, solved, onOpen }: { lessons: LearnLesson[]; solved: Set
         const isNow = lesson === now;
         return (
           <li key={lesson.id} className={`${isNow ? styles.nowRow : ""} ${done ? styles.doneRow : ""}`}>
-            {isNow ? <svg aria-hidden="true" className={styles.bird} viewBox="-31 -51 58 52"><Bird awake /></svg> : null}
+            {isNow ? <FlyingBird className={styles.bird} left="66px" top="73px" enter={[-0.9, -0.5]} /> : null}
             <button type="button" className={styles.row} onClick={() => onOpen(lesson)}>
               <span className={styles.card}><WordCard word={lessonWord(lesson.id)} color={HUES[[0, 1, 2, 3, 4, 3, 2, 1][i % 8]]} state={done ? "done" : isNow ? "now" : "ahead"} /></span>
               <span className={styles.rowText}>

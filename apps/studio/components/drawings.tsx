@@ -3,7 +3,8 @@
 import { useSyncExternalStore } from "react";
 import type { CourseLook } from "@/lib/course-look";
 import type { StampId } from "@/lib/stamps";
-import bishop from "./red-bishop.webp";
+import beeEater from "./bee-eater.webp";
+import FlyingBird from "./flying-bird";
 import styles from "./drawings.module.css";
 
 const INK = "#1c2b4a";
@@ -17,13 +18,13 @@ const watchMotion = (change: () => void) => {
 /** True when the reader's device asks for less movement. */
 export const useCalm = () => useSyncExternalStore(watchMotion, () => window.matchMedia("(prefers-reduced-motion: reduce)").matches, () => true);
 
-/** A southern red bishop, cut out of three photographs of the same bird. The
- *  sheet holds three poses side by side; an awake bird looks round and preens.
- *  Its feet are at 0,0 and it is about 58 wide and 52 high. */
-export function Bird({ awake = false, pose = 0 }: { awake?: boolean; pose?: 0 | 1 | 2 }) {
+/** A bee-eater, sitting still, for use inside a drawing. Its feet are at 0,0
+ *  and it is 70 wide and 29 high. The sheet holds three poses: ahead, towards
+ *  the reader, and back over its shoulder. FlyingBird is the one that moves. */
+export function Bird({ pose = 0 }: { pose?: 0 | 1 | 2 }) {
   return (
-    <svg x="-31.6" y="-50.5" width="62.6" height="52.2" viewBox="0 0 410 342">
-      <image href={bishop.src} width="1230" height="342" x={awake ? 0 : pose * -410} className={awake ? styles.awake : undefined} />
+    <svg x="-44.6" y="-27.8" width="70" height="28.9" viewBox="0 0 300 124">
+      <image href={beeEater.src} width="900" height="124" x={pose * -300} />
     </svg>
   );
 }
@@ -32,7 +33,7 @@ export function Bird({ awake = false, pose = 0 }: { awake?: boolean; pose?: 0 | 
 export function BirdCredit({ className }: { className?: string }) {
   return (
     <p className={className}>
-      Bird: <a href="https://www.inaturalist.org/observations/163949336" target="_blank" rel="noreferrer">photos by Jan Vršovský</a>, cut out,{" "}
+      Bird: <a href="https://commons.wikimedia.org/wiki/File:020a_European_bee-eater_flight_aerodynamics_Photo_by_Giles_Laurent.jpg" target="_blank" rel="noreferrer">photos by Giles Laurent</a>, cut out and edited,{" "}
       <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a>
     </p>
   );
@@ -80,20 +81,20 @@ export function WordCard({ word, color, state }: { word: string; color: string; 
   return <span aria-hidden="true" className={`${styles.word} ${styles[state]}`} style={state === "done" ? { background: color, borderColor: color } : undefined}>{word}</span>;
 }
 
-/** For a right answer: the bird lands on a wire and looks round. */
+/** For a right answer: the bird flies in, lands on a wire and looks round. */
 export function WellDone({ className }: { className?: string }) {
   return (
-    <svg aria-hidden="true" viewBox="0 0 220 112" className={className}>
-      <path className={styles.string} pathLength={1} d="M2 92Q110 106 218 92" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
-      <g transform="translate(116 99) scale(1.7)"><g className={styles.land}><Bird awake /></g></g>
-    </svg>
+    <span aria-hidden="true" className={`${styles.wellDone} ${className ?? ""}`}>
+      <svg viewBox="0 0 220 18"><path className={styles.string} pathLength={1} d="M2 3Q110 17 218 3" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" /></svg>
+      <FlyingBird left="56%" top="92%" enter={[-1.6, -0.6]} />
+    </span>
   );
 }
 
 const ROW = 10;
 
 /** One bird on the wire for each person who has finished; faint ones for the rest.
- *  The reader's own bird is named and moves. */
+ *  The reader's own bird is named and looks out at them. */
 export function BirdsOnWire({ size, done, mine }: { size: number; done: number; mine: boolean }) {
   const places = Math.min(size, ROW * 3);
   const shown = Math.min(done, places);
@@ -113,7 +114,7 @@ export function BirdsOnWire({ size, done, mine }: { size: number; done: number; 
               const me = mine && n === shown - 1;
               return (
                 <g key={i} transform={`translate(${x} ${top + sag + 1})`}>
-                  <g className={me ? styles.land : n < shown ? undefined : styles.absent}><Bird awake={me} pose={n < shown ? ([0, 2, 0, 1, 0, 0, 2] as const)[n % 7] : 0} /></g>
+                  <g className={me ? styles.land : n < shown ? undefined : styles.absent}><Bird pose={me ? 1 : n < shown ? ([0, 2, 0, 1, 0, 0, 2] as const)[n % 7] : 0} /></g>
                   {me ? <text y="20" textAnchor="middle" fontSize="15" fontWeight="600" fill="var(--leg)">You</text> : null}
                 </g>
               );
@@ -148,10 +149,10 @@ const STAMP: Record<StampId, { ground: string; art: React.ReactNode }> = {
   "first-words": { ground: "#cbe1ec", art: <><path d="M34 30H150V88H88L66 108V88H34Z" fill="#2c8078" /><path d="M54 50H130M54 66H106" stroke={PAPER} strokeWidth="7" strokeLinecap="round" /></> },
   "first-paper": { ground: "#e5dff0", art: <><rect x="56" y="22" width="74" height="94" fill={INK} opacity=".2" /><rect x="50" y="16" width="74" height="94" fill={PAPER} /><path d="M62 32H112M62 44H112M62 56H100" stroke="#6d5aa6" strokeWidth="5" /><path d="M62 98L78 82L90 90L112 70" fill="none" stroke="#c04a5c" strokeWidth="5" /><path d="M146 24L158 30L132 94L122 100L121 88Z" fill="#d96f52" /></> },
   "full-week": { ground: "#f0b7aa", art: [34, 52, 28, 62, 44, 74, 56].map((h, i) => <rect key={i} x={26 + i * 20} y={104 - h} width="14" height={h} fill={i % 2 ? "#c04a5c" : "#6d5aa6"} />) },
-  "early-bird": { ground: "#e5dff0", art: <><circle cx="60" cy="96" r="34" fill="#f0a391" /><path d="M0 98H184V134H0Z" fill="#6d5aa6" /><g transform="translate(122 99) scale(1.5)"><Bird /></g></> },
+  "early-bird": { ground: "#e5dff0", art: <><circle cx="60" cy="96" r="34" fill="#f0a391" /><path d="M0 98H184V134H0Z" fill="#6d5aa6" /><g transform="translate(118 99) scale(1.7)"><Bird /></g></> },
   "second-try": { ground: "#d3e6de", art: <><path d="M36 92C36 40 84 30 104 56S96 100 78 88S86 48 148 62" fill="none" stroke="#2f7d5b" strokeWidth="11" strokeLinecap="round" /><path d="M140 42L166 64L138 82Z" fill="#c04a5c" /></> },
   "helping-hand": { ground: "#f0b7aa", art: <><path d="M22 34H104V78H54L38 92V78H22Z" fill="#3f6fb0" /><path d="M84 56H164V98H150V112L134 98H84Z" fill={INK} /><path d="M102 72H146M102 84H130" stroke={PAPER} strokeWidth="5" strokeLinecap="round" /></> },
-  "full-wire": { ground: "#cbe1ec", art: <><path d="M8 88Q92 100 176 88" fill="none" stroke={INK} strokeWidth="3" />{([[32, 90, 0], [88, 94, 2], [145, 91, 1]] as const).map(([x, y, pose]) => <g key={x} transform={`translate(${x} ${y})`}><Bird pose={pose} /></g>)}</> },
+  "full-wire": { ground: "#cbe1ec", art: <><path d="M8 88Q92 100 176 88" fill="none" stroke={INK} strokeWidth="3" />{([[46, 92, 0], [102, 94, 2], [156, 90, 1]] as const).map(([x, y, pose]) => <g key={x} transform={`translate(${x} ${y}) scale(.84)`}><Bird pose={pose} /></g>)}</> },
   "bug-hunter": { ground: "#d3e6de", art: <><ellipse cx="80" cy="66" rx="24" ry="30" fill="#c04a5c" /><path d="M80 38V96M56 60L40 50M56 74L38 78M104 60L120 50M62 90L50 102M98 90L104 98" stroke={INK} strokeWidth="4" strokeLinecap="round" /><circle cx="80" cy="36" r="12" fill={INK} /><circle cx="88" cy="66" r="38" fill="none" stroke={INK} strokeWidth="6" /><path d="M116 93L150 118" stroke={INK} strokeWidth="10" strokeLinecap="round" /></> },
 };
 

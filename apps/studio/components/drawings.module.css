@@ -5,9 +5,9 @@ button:hover > .pin { transform: translateY(-3px); }
 .now { border-color: var(--ink); }
 .ahead { color: var(--soft); }
 
-/* Birds move their heads in quick turns, so the poses change without a fade. */
-.awake { animation: awake 11s step-end infinite; }
-@keyframes awake { 0% { transform: translateX(0); } 24% { transform: translateX(-820px); } 37% { transform: translateX(0); } 58% { transform: translateX(-410px); } 66% { transform: translateX(0); } 69% { transform: translateX(-410px); } 76% { transform: translateX(0); } 90% { transform: translateX(-820px); } 95% { transform: translateX(0); } }
+/* The bird fades in at the left edge, where it flies into the box. */
+.wellDone { display: block; box-sizing: border-box; aspect-ratio: 220 / 150; overflow: hidden; pointer-events: none; font-size: 70px; -webkit-mask-image: linear-gradient(to right, transparent, #000 28%); mask-image: linear-gradient(to right, transparent, #000 28%); }
+.wellDone > svg { position: absolute; left: 0; bottom: 0; width: 100%; }
 .string { stroke-dasharray: 1; animation: string 0.35s ease-out; }
 @keyframes string { from { stroke-dashoffset: 1; } }
 .wire { display: block; width: 100%; height: auto; }
@@ -16,4 +16,4 @@ button:hover > .pin { transform: translateY(-3px); }
 .absent { opacity: 0.2; filter: grayscale(1); }
 .stamp { display: block; width: 100%; height: auto; overflow: visible; --leg: #1c2b4a; }
 .waiting { filter: grayscale(1); opacity: 0.42; }
-@media (prefers-reduced-motion: reduce) { .pin { transition: none; } .awake, .string, .land { animation: none; } .word { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .pin { transition: none; } .string, .land { animation: none; } .word { transition: none; } }

@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { showToast } from "@wiserfiles/ui/toast";
-import { Bird, BirdCredit, lessonWord, useCalm, WordCard } from "@/components/drawings";
+import { BirdCredit, lessonWord, useCalm, WordCard } from "@/components/drawings";
+import FlyingBird from "@/components/flying-bird";
 import { PAPER_STOPS, PAPER_XP, paperDone, paperKey } from "@/lib/first-paper";
 import { currentLesson, solvedIn, type LearnLesson } from "@/lib/learn-curriculum";
 import type { LearnProgress } from "@/lib/learn-store";
@@ -143,9 +144,6 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
       <span>{stops[i].name}<span className="sr-only">{i < now ? ", finished" : i === now ? ", next" : ""}</span></span>
     </button>
   );
-  const bird = (left: string, top?: string) => (
-    <svg key={perch} viewBox="-31 -51 58 52" aria-hidden="true" className={styles.bird} style={{ left, top }}><Bird awake /></svg>
-  );
   const first = Math.max(0, Math.min(3, sel - 1));
 
   const task = scenery || onLessons ? null : PAPER_STOPS[sel];
@@ -181,12 +179,12 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
             </g>
           </svg>
           {stops.map((_, i) => button(i, pc(stopX(i), W), pc(wireY(stopX(i)), H)))}
-          {bird(pc(stopX(perch), W), pc(wireY(stopX(perch)), H))}
+          <FlyingBird className={styles.bird} left={pc(stopX(perch), W)} top={pc(wireY(stopX(perch)), H)} />
         </div>
         {sel >= 0 ? (
           <div className={styles.short}>
             {[0, 1, 2].map((k) => button(first + k, pc(k * 2 + 1, 6)))}
-            {bird(pc((perch - first) * 2 + 1, 6))}
+            <FlyingBird className={styles.bird} left={pc((perch - first) * 2 + 1, 6)} top="92px" slid={first / 3} />
           </div>
         ) : null}
 

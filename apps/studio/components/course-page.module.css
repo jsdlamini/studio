@@ -21,8 +21,7 @@
 .stop:focus-visible { outline: 3px solid var(--ink); outline-offset: -4px; border-radius: 12px; }
 .stop > span:first-child { flex: none; width: 104px; }
 .here { font-weight: 700; }
-.bird { position: absolute; z-index: 1; width: 64px; height: 45px; overflow: visible; pointer-events: none; animation: land 0.35s ease-out; }
-@keyframes land { from { transform: translateY(-12px); opacity: 0; } }
+.bird { font-size: 66px; }
 
 @media (max-width: 1000px) {
   .body { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 18px 16px; }
@@ -37,7 +36,6 @@
   .road, .bird { display: none; }
 }
 @media (max-width: 760px) { .art { display: none; } }
-@media (prefers-reduced-motion: reduce) { .bird { animation: none; } }
 
 .wire { flex: 1 1 100%; padding: 16px 18px; border-radius: 12px; background: var(--tint); font-size: 15px; }
 .wire p { margin: 4px 0 0; }
