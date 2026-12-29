@@ -3,7 +3,8 @@
   --sky: #cbe1ec; --ground: #fbfcfb; --panel: #ffffff; --sheetPanel: #ffffff; --ink: #1c2b4a; --soft: #53607b; --line: #d6dde3; --track: #dbe4ea;
   --disc: #f0a391; --cloud: #e3eff5; --ahead: #9fc0d2; --empty: #e3eff5; --star: #ffffff; --sheet: #ffffff; --leg: #1c2b4a; --code: #1f2f52;
   --solid: #1c2b4a; --onSolid: #ffffff; --solidHover: #2f4470; --good: #d9ece1; --goodLine: #2f7d5b; --rail: rgba(28, 43, 74, 0.17); --did: #3f6fb0; --ring: #1c2b4a;
-  flex: 1; min-height: 0; overflow-y: auto; background: var(--ground); color: var(--ink); font-family: var(--font-body); font-size: 16px; line-height: 1.5;
+  /* Positioned, so hidden labels inside scroll with it and never stretch the page behind it. */
+  position: relative; flex: 1; min-height: 0; overflow-y: auto; background: var(--ground); color: var(--ink); font-family: var(--font-body); font-size: 16px; line-height: 1.5;
 }
 :global([data-theme="dark"]) .home {
   --sky: #1d2c52; --ground: #141f3b; --panel: #1d2b50; --sheetPanel: #141f3b; --ink: #eef1f6; --soft: #b2bdd3; --line: #33446e; --track: #2c3c68;
