@@ -33,8 +33,8 @@ import { loadJson, persistJson, removeJson } from "@/lib/json-storage";
 import { mergeAssetContents, unrecoverableAssetPaths, isBinaryAssetPath } from "@/lib/project-assets";
 import { renderPdfFirstPagePreview } from "@wiserfiles/shared/transforms/rasterize";
 import { CLASS_ASSESS_GROUP, VALID_PROGRAMMES } from "@/lib/groups";
-import { filterAssessStudents } from "@/lib/assess-filter";
-import { capTest3, computeContinuousAssessment, formatCa, TEST3_CAP } from "@/lib/assessment-ca";
+import MarkEntry, { type MarkSheetData } from "@/components/mark-entry";
+import { formatCa } from "@/lib/assessment-ca";
 import { classifyUpload, joinUploadPath } from "@/lib/project-upload";
 import { Button } from "@wiserfiles/ui/button";
 import {
@@ -1617,18 +1617,8 @@ export default function ResearchStudioPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [groupsIsAssistant, setGroupsIsAssistant] = useState(false);
   const [assessGroupOpen, setAssessGroupOpen] = useState<string | null>(null);
-  const [assessData, setAssessData] = useState<{
-    students: { userId: string; name: string; surname: string; studentId: string; programme: string; group?: string; groupId?: string }[];
-    practicals: { id: number; title: string; maxMarks: number }[];
-    tests: { id: number; title: string; maxMarks: number }[];
-    exams: { id: number; title: string; maxMarks: number }[];
-    marks: { itemId: number; studentId: string; score: number | null }[];
-    lockedItemIds: number[];
-  } | null>(null);
-  const [assessBusy, setAssessBusy] = useState(false);
+  const [assessData, setAssessData] = useState<MarkSheetData | null>(null);
   const [assessNotice, setAssessNotice] = useState("");
-  const [assessSearch, setAssessSearch] = useState("");
-  const [assessType, setAssessType] = useState<"all" | "practicals" | "tests" | "exams">("all");
   const [scoresGroupOpen, setScoresGroupOpen] = useState<string | null>(null);
   const [scoresData, setScoresData] = useState<{
     practicals: { id: number; title: string; maxMarks: number; score: number | null }[];
@@ -1638,7 +1628,6 @@ export default function ResearchStudioPage() {
     ca: number | null;
   } | null>(null);
   const [scoresNotice, setScoresNotice] = useState("");
-  const assessSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [buttonVisibility, setButtonVisibility] = useState<Record<string, boolean> | null>(null);
   const [groupsBusy, setGroupsBusy] = useState<string | null>(null);
   const [groupsError, setGroupsError] = useState("");
@@ -6906,12 +6895,12 @@ export default function ResearchStudioPage() {
     }
   }
 
+  const updateAssessData = useCallback((update: (now: MarkSheetData) => MarkSheetData) => setAssessData((now) => (now ? update(now) : now)), []);
+
   async function openAssess(groupId: string) {
     setAssessGroupOpen(groupId);
     setAssessData(null);
     setAssessNotice("");
-    setAssessType("all");
-    setAssessSearch("");
     try {
       const res = await fetch(`/api/groups/assess?group=${encodeURIComponent(groupId)}`);
       if (!res.ok) throw new Error();
@@ -6935,47 +6924,6 @@ export default function ResearchStudioPage() {
     } catch (error) {
       setScoresNotice(error instanceof Error ? error.message : "Couldn't load your scores.");
     }
-  }
-
-  async function saveSingleMark(itemId: number, studentId: string, score: number | null) {
-    if (!assessGroupOpen) return;
-    try {
-      const res = await fetch("/api/groups/assess", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ groupId: assessGroupOpen, marks: [{ itemId, studentId, score }] }),
-      });
-      if (res.ok) showToast("Mark saved", "success");
-      else showToast("Couldn't save the mark", "error");
-    } catch {
-      showToast("Couldn't save the mark", "error");
-    }
-  }
-
-  function setMark(itemId: number, studentId: string, value: string) {
-    const score = value.trim() === "" ? null : Number(value);
-    setAssessData((cur) =>
-      cur
-        ? {
-            ...cur,
-            marks: [
-              ...cur.marks.filter((m) => !(m.itemId === itemId && m.studentId === studentId)),
-              { itemId, studentId, score },
-            ],
-          }
-        : cur
-    );
-    // Save shortly after the user stops typing.
-    if (assessSaveTimerRef.current) clearTimeout(assessSaveTimerRef.current);
-    assessSaveTimerRef.current = setTimeout(() => {
-      void saveSingleMark(itemId, studentId, score);
-    }, 700);
-  }
-
-  function blurMark(itemId: number, studentId: string, value: string) {
-    if (assessSaveTimerRef.current) clearTimeout(assessSaveTimerRef.current);
-    const score = value.trim() === "" ? null : Number(value);
-    void saveSingleMark(itemId, studentId, score);
   }
 
   function openEditStudent(st: { userId: string; name: string; surname: string; studentId: string; programme: string; groupId?: string }) {
@@ -7912,194 +7860,22 @@ export default function ResearchStudioPage() {
         ) : null}
         {assessGroupOpen ? (
           <Dialog open onOpenChange={(open) => { if (!open) setAssessGroupOpen(null); }}>
-            <DialogContent className="sm:max-w-screen-2xl sm:h-[88vh] flex flex-col overflow-hidden">
-              <DialogHeader>
-                <DialogTitle>{assessGroupOpen === CLASS_ASSESS_GROUP ? "Assess whole class" : `Assess ${groups.find((g) => g.id === assessGroupOpen)?.name || "group"}`}</DialogTitle>
-                <DialogDescription>Enter marks per practical, test, and examination.</DialogDescription>
+            <DialogContent className="flex h-[calc(100dvh-1rem)] max-w-[calc(100%-1rem)] flex-col gap-0 overflow-hidden p-0 sm:h-[88vh] sm:max-w-6xl">
+              <DialogHeader className="px-4 pt-5 pr-12 pb-3 sm:px-6">
+                <DialogTitle className="text-xl font-bold">{assessGroupOpen === CLASS_ASSESS_GROUP ? "Marks for the whole class" : `Marks for ${groups.find((g) => g.id === assessGroupOpen)?.name || "the group"}`}</DialogTitle>
+                <DialogDescription>
+                  {assessGroupOpen !== CLASS_ASSESS_GROUP ? <a href={`/api/groups/assess/export?group=${assessGroupOpen}`} download>Download as Excel</a> : "Every group together."}
+                </DialogDescription>
               </DialogHeader>
-              {!assessData ? (
-                <p style={{ fontSize: 12, color: "var(--text-muted, #64748b)" }}>{assessNotice || "Loading…"}</p>
-              ) : (() => {
-                const practicalCols = assessData.practicals;
-                const testCols = assessData.tests;
-                const examCols = assessData.exams;
-                const columns =
-                  assessType === "practicals"
-                    ? practicalCols
-                    : assessType === "tests"
-                      ? testCols
-                      : assessType === "exams"
-                        ? examCols
-                        : [...practicalCols, ...testCols, ...examCols];
-                // Derived (read-only) columns — Test 3 capped + CA — appear only
-                // in the full "All" sheet, between tests and the exam.
-                const showDerived = assessType === "all";
-                const markMap = new Map(assessData.marks.map((m) => [`${m.itemId}:${m.studentId}`, m.score]));
-                const lockedSet = new Set(assessData.lockedItemIds);
-                const thAttrs = (s: { id: number; title: string; maxMarks: number }) =>
-                  lockedSet.has(s.id)
-                    ? { title: `${s.title} — editing window closed`, glyph: " (locked)" }
-                    : { title: `Max ${s.maxMarks} marks`, glyph: "" };
-                const filtered = filterAssessStudents(assessData.students, assessSearch);
-                const searching = assessSearch.trim().length > 0;
-                const caFor = (st: (typeof filtered)[number]) =>
-                  computeContinuousAssessment(
-                    testCols.map((t) => markMap.get(`${t.id}:${st.studentId}`) ?? null),
-                    practicalCols.map((p) => markMap.get(`${p.id}:${st.studentId}`) ?? null)
-                  );
-                const totalCols = showDerived
-                  ? 1 + practicalCols.length + testCols.length + (testCols.length >= 3 ? 1 : 0) + 1 + examCols.length
-                  : columns.length + 1;
-                return (
-                  <>
-                    <div className="studio-assess-toolbar">
-                      <input
-                        value={assessSearch}
-                        onChange={(e) => setAssessSearch(e.target.value)}
-                        placeholder="Search students..."
-                        className="studio-assess-search"
-                      />
-                      <div className="studio-assess-types">
-                        <Button type="button" variant={assessType === "all" ? "default" : "outline"} size="sm" onClick={() => setAssessType("all")}>All</Button>
-                        <Button type="button" variant={assessType === "practicals" ? "default" : "outline"} size="sm" onClick={() => setAssessType("practicals")}>Practicals</Button>
-                        <Button type="button" variant={assessType === "tests" ? "default" : "outline"} size="sm" onClick={() => setAssessType("tests")}>Tests</Button>
-                        <Button type="button" variant={assessType === "exams" ? "default" : "outline"} size="sm" onClick={() => setAssessType("exams")}>Examinations</Button>
-                      </div>
-                    </div>
-                    <div className="studio-assess-scroll">
-                      <table className="studio-assess-table" style={columns.length < 4 ? { minWidth: 0, width: "auto" } : undefined}>
-                        <thead>
-                          <tr>
-                            <th>Student</th>
-                            {showDerived ? (
-                              <>
-                                {practicalCols.map((s) => {
-                                  const a = thAttrs(s);
-                                  return <th key={s.id} title={a.title}>{s.title}{a.glyph}</th>;
-                                })}
-                                {testCols.flatMap((s, i) => {
-                                  const a = thAttrs(s);
-                                  const cells = [
-                                    <th key={s.id} title={a.title}>{s.title}{a.glyph}</th>,
-                                  ];
-                                  if (i === 2) {
-                                    cells.push(
-                                      <th key={`${s.id}-capped`} title={`Capped at ${TEST3_CAP} marks`}>
-                                        Test 3 capped
-                                      </th>
-                                    );
-                                  }
-                                  return cells;
-                                })}
-                                <th title="Continuous assessment: 0.6 × best 2 of 3 tests (Test 3 capped at 50) + 0.4 × average of practicals">CA</th>
-                                {examCols.map((s) => {
-                                  const a = thAttrs(s);
-                                  return <th key={s.id} title={a.title}>{s.title}{a.glyph}</th>;
-                                })}
-                              </>
-                            ) : (
-                              columns.map((s) => {
-                                const a = thAttrs(s);
-                                return <th key={s.id} title={a.title}>{s.title}{a.glyph}</th>;
-                              })
-                            )}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {filtered.map((st) => (
-                            <tr key={st.userId} className={searching ? "studio-assess-match" : undefined}>
-                              <td className="studio-assess-student">
-                                <span>{st.name} {st.surname}</span>
-                                <span className="studio-assess-sid">{st.group ? `${st.group} · ` : ""}{st.studentId}{st.programme ? ` · ${st.programme}` : ""}</span>
-                                {groupsIsAdmin ? (
-                                  <span style={{ display: "inline-flex", gap: 4, marginTop: 4 }}>
-                                    {(!buttonVisibility || buttonVisibility.editStudent) ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => openEditStudent(st)}
-                                        className="studio-btn studio-btn-ghost"
-                                        style={{ height: 22, fontSize: 10, padding: "0 8px" }}
-                                        title="Edit student details"
-                                      >
-                                        Edit
-                                      </button>
-                                    ) : null}
-                                    {(!buttonVisibility || buttonVisibility.deleteStudent) ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => openDeleteStudent(st)}
-                                        className="studio-btn studio-btn-danger"
-                                        style={{ height: 22, fontSize: 10, padding: "0 8px" }}
-                                        title="Delete student"
-                                      >
-                                        Delete
-                                      </button>
-                                    ) : null}
-                                  </span>
-                                ) : null}
-                              </td>
-                              {(() => {
-                                const renderInput = (s: { id: number; maxMarks: number }) => {
-                                  const val = markMap.get(`${s.id}:${st.studentId}`);
-                                  const locked = lockedSet.has(s.id);
-                                  return (
-                                    <td key={s.id}>
-                                      <input
-                                        type="number"
-                                        min={0}
-                                        max={s.maxMarks}
-                                        value={val == null ? "" : String(val)}
-                                        disabled={locked}
-                                        title={locked ? "Editing window closed" : undefined}
-                                        onChange={(e) => setMark(s.id, st.studentId, e.target.value)}
-                                        onBlur={(e) => blurMark(s.id, st.studentId, e.target.value)}
-                                        className="studio-assess-input"
-                                      />
-                                    </td>
-                                  );
-                                };
-                                if (!showDerived) return columns.map(renderInput);
-                                return (
-                                  <>
-                                    {practicalCols.map(renderInput)}
-                                    {testCols.flatMap((s, i) => {
-                                      const cells = [renderInput(s)];
-                                      if (i === 2) {
-                                        cells.push(
-                                          <td key={`${s.id}-capped`} className="studio-assess-derived">
-                                            {formatCa(capTest3(markMap.get(`${s.id}:${st.studentId}`) ?? null))}
-                                          </td>
-                                        );
-                                      }
-                                      return cells;
-                                    })}
-                                    <td className="studio-assess-derived">{formatCa(caFor(st))}</td>
-                                    {examCols.map(renderInput)}
-                                  </>
-                                );
-                              })()}
-                            </tr>
-                          ))}
-                          {filtered.length === 0 ? (
-                            <tr>
-                              <td colSpan={totalCols} className="studio-assess-empty">No students match your search.</td>
-                            </tr>
-                          ) : null}
-                        </tbody>
-                      </table>
-                    </div>
-                    <DialogFooter>
-                      {assessNotice ? <span style={{ fontSize: 11, color: "var(--text-muted, #64748b)" }}>{assessNotice}</span> : null}
-                      {assessGroupOpen !== CLASS_ASSESS_GROUP ? (
-                        <a href={`/api/groups/assess/export?group=${assessGroupOpen}`} download className="studio-btn studio-btn-secondary" style={{ height: 30, fontSize: 11, padding: "0 10px", textDecoration: "none" }}>
-                          Export Excel
-                        </a>
-                      ) : null}
-                      <Button variant="outline" onClick={() => setAssessGroupOpen(null)}>Close</Button>
-                    </DialogFooter>
-                  </>
-                );
-              })()}
+              {assessData ? (
+                <MarkEntry
+                  groupId={assessGroupOpen}
+                  data={assessData}
+                  onData={updateAssessData}
+                  onEditStudent={groupsIsAdmin && (!buttonVisibility || buttonVisibility.editStudent) ? openEditStudent : undefined}
+                  onDeleteStudent={groupsIsAdmin && (!buttonVisibility || buttonVisibility.deleteStudent) ? openDeleteStudent : undefined}
+                />
+              ) : <p className="px-6 pb-6">{assessNotice || "Loading…"}</p>}
             </DialogContent>
           </Dialog>
         ) : null}

@@ -19,6 +19,7 @@ import CourseNotices from "@/components/course-notices";
 import CourseQuestions, { type AskAbout } from "@/components/course-questions";
 import { useTeaching } from "@/components/use-teaching";
 import CourseInvite from "@/components/course-invite";
+import CourseEarlySigns from "@/components/course-early-signs";
 import CoursePath, { type PathStop } from "@/components/course-path";
 import GroupWire from "@/components/group-wire";
 import { CourseArt } from "@/components/drawings";
@@ -100,6 +101,8 @@ export default function CourseDashboard({
       <div className={styles.body}>
       <CoursePath stops={stops} look={look} />
       <main className="flex min-w-0 flex-col gap-5">
+
+      {isTeacher && groupCount ? <CourseEarlySigns courseId={course.id} /> : null}
 
       {isTeacher ? (
         <Card id="invite" className="scroll-mt-6 overflow-hidden">
