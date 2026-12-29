@@ -5,7 +5,7 @@ import { showToast } from "@wiserfiles/ui/toast";
 import { lessonWord, useCalm, WordCard } from "@/components/drawings";
 import FlyingBird from "@/components/flying-bird";
 import { PAPER_STOPS, PAPER_XP, paperDone, paperKey } from "@/lib/first-paper";
-import { currentLesson, solvedIn, type LearnLesson } from "@/lib/learn-curriculum";
+import { coreOf, currentLesson, isFinished, solvedIn, type LearnLesson } from "@/lib/learn-curriculum";
 import type { LearnProgress } from "@/lib/learn-store";
 import styles from "./home-path.module.css";
 
@@ -225,7 +225,7 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
             <div className={styles.ask}>
               <div>
                 <h2>{viewed.title}</h2>
-                <p>{(() => { const n = solvedIn(viewed, solved); const all = viewed.challenges.length; return n === all ? `Finished. All ${all} exercises solved.` : n ? `${n} of ${all} exercises solved.` : `${all} exercises, from small to real-life.`; })()}</p>
+                <p>{(() => { const n = solvedIn(viewed, solved); const all = coreOf(viewed).length; return isFinished(viewed, solved) ? "Milestone finished." : n ? `${n} of ${all} challenges solved.` : `Three short lessons and ${all} challenges, from small to real-life.`; })()}</p>
                 {onLearn && viewed === lesson ? <button type="button" className={styles.solid} onClick={onLearn}>{solvedIn(viewed, solved) ? "Continue" : "Start this lesson"}</button> : lesson ? <p className={styles.note}>Your lesson now is {lesson.title}.</p> : null}
                 {!isSignedIn ? <div className={styles.account}><p>Create a free account to keep what you have solved.</p>{signUp}</div> : null}
               </div>

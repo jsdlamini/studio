@@ -2,12 +2,12 @@
 // and streaks can't be set from the browser.
 import { db, ensureMigrated } from "@/lib/db";
 import { isPaperKey, PAPER_XP } from "@/lib/first-paper";
-import { LEARN_LESSONS, type LearnChallenge, type LearnLesson } from "@/lib/learn-curriculum";
-import { advanceStreak, currentStreak, DEFAULT_GOAL, exerciseXp, GOALS, levelFor, weekOf, type Streak } from "@/lib/learn-game";
+import { bonusIn, bonusOf, challengeKey, coreOf, LEARN_LESSONS, milestoneKey, OLD_EXERCISES, solvedIn, type LearnChallenge, type LearnLesson } from "@/lib/learn-curriculum";
+import { advanceStreak, CHALLENGE_XP, currentStreak, DEFAULT_GOAL, GOALS, levelFor, MILESTONE_XP, weekOf, type Streak } from "@/lib/learn-game";
 
 const EXERCISES = new Map<string, { lesson: LearnLesson; challenge: LearnChallenge }>(
   LEARN_LESSONS.flatMap((lesson) =>
-    lesson.challenges.map((challenge, i) => [`${lesson.id}:${i}`, { lesson, challenge }] as const)
+    lesson.challenges.map((challenge) => [challengeKey(lesson, challenge), { lesson, challenge }] as const)
   )
 );
 
@@ -18,7 +18,15 @@ export function findExercise(key: string) {
 /** XP for an exercise or a front page challenge; null for an unknown key. */
 function xpFor(key: string): number | null {
   const exercise = EXERCISES.get(key);
-  return exercise ? exerciseXp(exercise.challenge.kind) : isPaperKey(key) ? PAPER_XP : null;
+  return exercise ? CHALLENGE_XP[exercise.challenge.level] : isPaperKey(key) ? PAPER_XP : null;
+}
+
+/** XP for an exercise of the first version, where every lesson had thirteen:
+ *  ten short ones and three real-life problems. Null for any other key. */
+function oldXp(key: string): number | null {
+  const [lesson, n] = key.split(":");
+  if (!/^\d{1,2}$/.test(n ?? "") || Number(n) >= OLD_EXERCISES || !LEARN_LESSONS.some((l) => l.id === lesson)) return null;
+  return Number(n) >= 10 ? 25 : 10;
 }
 
 export type LearnProgress = {
@@ -89,13 +97,21 @@ export async function recordHint(userId: string, key: string): Promise<number> {
   return Number(res.rows[0].hints);
 }
 
-export type Award = { xp: number; levelUp: boolean; goalReached: boolean };
+export type Award = {
+  xp: number;
+  levelUp: boolean;
+  goalReached: boolean;
+  /** Part of xp: earned for finishing the whole milestone with this solve. */
+  milestoneXp?: number;
+  /** This solve was the last one, bonuses included. */
+  mastered?: boolean;
+};
 
 /** Record a solved exercise once. Solving it again earns nothing. */
 export async function awardSolve(userId: string, key: string, today: string): Promise<Award> {
   await ensureMigrated();
-  const xp = xpFor(key);
-  if (xp === null) throw new Error("Unknown exercise.");
+  const own = xpFor(key);
+  if (own === null) throw new Error("Unknown exercise.");
   const client = await db.connect();
   try {
     await client.query("BEGIN");
@@ -104,12 +120,26 @@ export async function awardSolve(userId: string, key: string, today: string): Pr
     const profile = (await client.query(`${PROFILE_SQL} FOR UPDATE`, [userId])).rows[0] as ProfileRow;
     const added = await client.query(
       `INSERT INTO wiserfiles_learn_solves (user_id, exercise_key, xp) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING xp`,
-      [userId, key, xp]
+      [userId, key, own]
     );
     if (!added.rows.length) {
       await client.query("COMMIT");
       return { xp: 0, levelUp: false, goalReached: false };
     }
+    const lesson = findExercise(key)?.lesson;
+    let milestoneXp = 0;
+    let mastered = false;
+    if (lesson) {
+      const rows = await client.query(`SELECT exercise_key FROM wiserfiles_learn_solves WHERE user_id = $1`, [userId]);
+      const solved = new Set(rows.rows.map((r) => r.exercise_key as string));
+      const finished = solvedIn(lesson, solved) === coreOf(lesson).length;
+      mastered = finished && bonusIn(lesson, solved) === bonusOf(lesson).length;
+      if (finished && !solved.has(milestoneKey(lesson))) {
+        milestoneXp = MILESTONE_XP;
+        await client.query(`INSERT INTO wiserfiles_learn_solves (user_id, exercise_key, xp) VALUES ($1, $2, $3)`, [userId, milestoneKey(lesson), milestoneXp]);
+      }
+    }
+    const xp = own + milestoneXp;
     const total = Number(
       (await client.query(`SELECT COALESCE(SUM(xp), 0) AS xp FROM wiserfiles_learn_solves WHERE user_id = $1`, [userId])).rows[0].xp
     );
@@ -132,6 +162,8 @@ export async function awardSolve(userId: string, key: string, today: string): Pr
       xp,
       levelUp: levelFor(total).level > levelFor(total - xp).level,
       goalReached: day >= profile.daily_goal && day - xp < profile.daily_goal,
+      milestoneXp,
+      mastered,
     };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -151,6 +183,8 @@ export async function setGoal(userId: string, goal: number) {
   );
 }
 
+const importXp = (key: string) => oldXp(key) ?? xpFor(key);
+
 /** Bring over progress an older version kept in the browser. The input lessons
  *  were rewritten since, so those are not carried over. Imported work counts
  *  towards the level but not towards today's goal or the streak. */
@@ -158,13 +192,13 @@ export async function importSolves(userId: string, keys: unknown): Promise<numbe
   await ensureMigrated();
   if (!Array.isArray(keys)) return 0;
   const valid = [...new Set(keys)].filter(
-    (k): k is string => typeof k === "string" && xpFor(k) !== null && !/-input:/.test(k)
+    (k): k is string => typeof k === "string" && importXp(k) !== null && !/-input:/.test(k)
   );
   if (!valid.length) return 0;
   const res = await db.query(
     `INSERT INTO wiserfiles_learn_solves (user_id, exercise_key, xp, imported)
      SELECT $1, k, x, TRUE FROM UNNEST($2::text[], $3::int[]) AS t(k, x) ON CONFLICT DO NOTHING RETURNING exercise_key`,
-    [userId, valid, valid.map((k) => xpFor(k)!)]
+    [userId, valid, valid.map((k) => importXp(k)!)]
   );
   return res.rows.length;
 }

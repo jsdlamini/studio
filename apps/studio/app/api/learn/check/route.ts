@@ -1,6 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
-import { challengeTests, looksTypedIn } from "@/lib/learn-check";
+import { challengeTests, looksTypedIn, sameOutput } from "@/lib/learn-check";
 import { localDay } from "@/lib/learn-game";
 import { awardSolve, findExercise, getProgress, recordAttempt } from "@/lib/learn-store";
 import { newStamps } from "@/lib/stamps";
@@ -16,8 +16,6 @@ function jsonError(msg: string, status: number) {
   return Response.json({ error: msg }, { status });
 }
 
-const normalize = (s: string) => s.replace(/\r/g, "").trim();
-
 // Mark one exercise. The answer key and the award both stay on the server.
 export async function POST(request: Request) {
   const { userId } = await auth();
@@ -26,7 +24,7 @@ export async function POST(request: Request) {
 
   const body = (await request.json().catch(() => null)) as { key?: string; code?: string; tz?: string } | null;
   const exercise = findExercise(String(body?.key || ""));
-  if (!body || !exercise || typeof body.code !== "string") return jsonError("Unknown exercise.", 400);
+  if (!body || !exercise || typeof body.code !== "string") return jsonError("This challenge has changed. Reload the page to get the new one.", 400);
   if (body.code.length > MAX_CODE) return jsonError("That program is too long.", 400);
 
   const { lesson, challenge } = exercise;
@@ -46,7 +44,7 @@ export async function POST(request: Request) {
       await recordAttempt(userId, key);
       return Response.json({ result: "error", output, error: run.error || "Your program stopped with an error." });
     }
-    if (normalize(output) !== normalize(test.expected)) {
+    if (!sameOutput(output, test.expected)) {
       await recordAttempt(userId, key);
       return Response.json({ result: "wrong", output, expected: test.expected, input: test.stdin, passedBefore: index });
     }

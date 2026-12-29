@@ -1,7 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 import { checkAndIncrementAiQuota } from "@/lib/ai-quota";
-import { challengeTests } from "@/lib/learn-check";
+import { challengeTests, sameOutput } from "@/lib/learn-check";
 import { findExercise, recordHint } from "@/lib/learn-store";
 import { acceptableHint, buildTutorMessages, codeBlocks, hintStep, type HintStep } from "@/lib/learn-tutor";
 import { callSandbox } from "@/lib/sandbox-client";
@@ -29,7 +29,7 @@ async function givesAnswer(hint: string, { lesson, challenge }: Exercise): Promi
       stdin: test.stdin,
     });
     if (!("exitCode" in run)) return true; // can't check it, so don't show it
-    if ((run.output ?? "").trim() === test.expected.trim()) return true;
+    if (sameOutput(run.output ?? "", test.expected)) return true;
   }
   return false;
 }
