@@ -10,6 +10,9 @@
 //            [Test 1, Test 2, Test 3 capped])
 //      + PRACTICAL_WEIGHT * (average of all practical scores)
 //
+// Every score here is a percentage: use toPercent first when a test or practical
+// is not marked out of 100.
+//
 // Missing (null) marks count as 0 for both the capped value and the averages.
 // If fewer than two tests are present, the available test scores are averaged
 // (missing tests still count as 0).
@@ -17,6 +20,12 @@
 export const TEST_WEIGHT = 0.6;
 export const PRACTICAL_WEIGHT = 0.4;
 export const TEST3_CAP = 50;
+
+/** A mark as a percentage of what it is out of. Null stays null. */
+export function toPercent(score: number | null | undefined, maxMarks: number): number | null {
+  if (score == null) return null;
+  return maxMarks > 0 && maxMarks !== 100 ? (score * 100) / maxMarks : score;
+}
 
 /** The "Test 3 capped" column value: Test 3 held to a ceiling of TEST3_CAP.
  *  A missing Test 3 counts as 0, so it caps to 0. */

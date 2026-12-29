@@ -40,19 +40,27 @@ pnpm build       # production Next.js build
 
 ## Docker / deploy
 
-> **Before you deploy course cycles (pull request 5): back up the database.**
-> The new version changes the database by itself when it starts, and the version
-> before it will not start on the changed database. On the server, before
+> **Before you deploy course cycles (pull request 5) or mark entry (pull
+> request 6): back up the database.** The new version changes the database by
+> itself when it starts, and the version from before course cycles will not
+> start on the changed database. One backup covers both if you deploy them
+> together. On the server, before
 > `./deploy.sh` or `./ship.sh`:
 >
 > ```bash
 > cd /var/www/studio
-> docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$HOME/studio-before-cycles.dump"
-> ls -lh "$HOME/studio-before-cycles.dump"   # must not be empty
+> docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$HOME/studio-before-deploy.dump"
+> ls -lh "$HOME/studio-before-deploy.dump"   # must not be empty
 > ```
 >
 > Do not deploy if this fails. To go back to the older version, restore this
 > file first.
+
+> **Editor fixes (pull request 7): rebuild and restart both `studio` and
+> `sandbox`.** They share one image, and the exports, saved files and terminal
+> fail if only one is updated. Afterwards, in a LaTeX project, try Export to
+> Word and add one citation from a DOI. The server must be able to reach
+> `api.crossref.org` and `data.crosscite.org`.
 
 Single-image build:
 

@@ -7,6 +7,7 @@ import {
   getAssessmentForClass,
   saveAssessment,
   saveAssessmentForClass,
+  setMaxMarks,
   type AssessMark,
 } from "@/lib/assess-store";
 
@@ -33,6 +34,16 @@ async function canAssessGroup(assessor: { userId: string; role: string; assigned
   return courseId != null && (await isCourseTeacher(assessor.userId, courseId));
 }
 
+/** What a test is out of holds for the whole course, so assistants can't change it. */
+async function canSetMaxIn(assessor: { userId: string; role: string }, courseId: number | null): Promise<boolean> {
+  return assessor.role === "admin" || (courseId != null && (await isCourseTeacher(assessor.userId, courseId)));
+}
+
+const isMark = (m: unknown): m is AssessMark => {
+  const x = m as AssessMark | null;
+  return Boolean(x) && Number.isInteger(x?.itemId) && typeof x?.studentId === "string" && (x.score == null || typeof x.score === "number");
+};
+
 export async function GET(request: Request) {
   const assessor = await resolveAssessor();
   if (!assessor) return jsonError("Assessor access required.", 403);
@@ -43,13 +54,13 @@ export async function GET(request: Request) {
     const courseId = Number(url.searchParams.get("courseId"));
     if (!courseId) return jsonError("courseId is required.", 400);
     if (!(await isCourseTeacher(assessor.userId, courseId))) return jsonError("Teacher access required.", 403);
-    return Response.json(await getAssessmentForClass(courseId));
+    return Response.json({ ...(await getAssessmentForClass(courseId)), canSetMax: true });
   }
   if (!groupId) return jsonError("Group required.", 400);
   if (!(await canAssessGroup(assessor, groupId))) return jsonError("Assessor access required.", 403);
 
   const data = await getAssessment(groupId);
-  return Response.json(data);
+  return Response.json({ ...data, canSetMax: await canSetMaxIn(assessor, await getGroupCourseId(groupId)) });
 }
 
 export async function POST(request: Request) {
@@ -59,18 +70,29 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => null)) as {
     groupId?: string;
     courseId?: number;
-    marks?: AssessMark[];
+    marks?: unknown;
+    itemId?: number;
+    maxMarks?: number;
   } | null;
   if (!body || typeof body.groupId !== "string") return jsonError("Invalid payload.", 400);
 
-  if (body.groupId === CLASS_ASSESS_GROUP) {
-    const courseId = typeof body.courseId === "number" ? body.courseId : Number(body.courseId);
+  const wholeClass = body.groupId === CLASS_ASSESS_GROUP;
+  const courseId = wholeClass ? Number(body.courseId) : await getGroupCourseId(body.groupId);
+  if (wholeClass) {
     if (!courseId) return jsonError("courseId is required.", 400);
     if (!(await isCourseTeacher(assessor.userId, courseId))) return jsonError("Teacher access required.", 403);
-    await saveAssessmentForClass(Array.isArray(body.marks) ? body.marks : [], courseId);
-  } else {
-    if (!(await canAssessGroup(assessor, body.groupId))) return jsonError("Assessor access required.", 403);
-    await saveAssessment(body.groupId, Array.isArray(body.marks) ? body.marks : []);
+  } else if (!(await canAssessGroup(assessor, body.groupId))) {
+    return jsonError("Assessor access required.", 403);
   }
-  return Response.json({ ok: true });
+
+  let result;
+  if (body.maxMarks !== undefined) {
+    if (!(await canSetMaxIn(assessor, courseId))) return jsonError("Only the lecturer can change this.", 403);
+    result = await setMaxMarks({ courseId, groupId: wholeClass ? null : body.groupId, itemId: Number(body.itemId) }, Number(body.maxMarks));
+  } else {
+    const marks = body.marks;
+    if (!Array.isArray(marks) || marks.length > 5000 || !marks.every(isMark)) return jsonError("Those marks could not be read.", 400);
+    result = wholeClass ? await saveAssessmentForClass(marks, courseId as number) : await saveAssessment(body.groupId, marks);
+  }
+  return result.ok ? Response.json({ ok: true }) : jsonError(result.error, 400);
 }

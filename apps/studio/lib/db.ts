@@ -462,6 +462,14 @@ export const MIGRATIONS: string[] = [
     score NUMERIC,
     PRIMARY KEY (session_id, student_id)
   )`,
+  // What each test or practical is marked out of. Every row used to say 10,
+  // with no way to change it, while CA treated the marks as percentages. So a
+  // row nobody has set counts as out of 100, which keeps every CA as it was.
+  `ALTER TABLE wiserfiles_group_sessions ADD COLUMN IF NOT EXISTS max_set BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE wiserfiles_group_sessions ALTER COLUMN max_marks SET DEFAULT 100`,
+  `UPDATE wiserfiles_group_sessions SET max_marks = 100 WHERE max_marks = 10 AND NOT max_set`,
+  // The student did not write it. It counts as zero, but it is not a missing mark.
+  `ALTER TABLE wiserfiles_assessment_marks ADD COLUMN IF NOT EXISTS absent BOOLEAN NOT NULL DEFAULT FALSE`,
   `CREATE TABLE IF NOT EXISTS wiserfiles_assessment_tests (
     group_id TEXT NOT NULL REFERENCES wiserfiles_groups(id) ON DELETE CASCADE,
     student_id TEXT NOT NULL,
@@ -790,6 +798,21 @@ export const MIGRATIONS: string[] = [
 
   // Which file a partner is in, so their cursor only shows in that file.
   `ALTER TABLE wiserfiles_collab_presence ADD COLUMN IF NOT EXISTS file_path TEXT NOT NULL DEFAULT ''`,
+
+  // ── Emails about early warning signs ────────────────────────────
+  // Off until the lecturer turns them on. A row for each warning, so that a
+  // student hears about it once, and not at all if the mark is corrected first.
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS sign_emails BOOLEAN NOT NULL DEFAULT FALSE`,
+  `CREATE TABLE IF NOT EXISTS wiserfiles_sign_emails (
+    course_id INTEGER NOT NULL REFERENCES wiserfiles_courses(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    sign TEXT NOT NULL,
+    message TEXT NOT NULL,
+    first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    tries INTEGER NOT NULL DEFAULT 0,
+    sent_at TIMESTAMPTZ,
+    PRIMARY KEY (course_id, user_id, sign)
+  )`,
 ];
 
 let migrationPromise: Promise<void> | null = null;
