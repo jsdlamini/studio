@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Bird, Pin, type Picture } from "@/components/drawings";
+import { Pin, type Picture } from "@/components/drawings";
+import FlyingBird from "@/components/flying-bird";
 import type { CourseLook } from "@/lib/course-look";
 import styles from "./course-page.module.css";
 
@@ -50,7 +51,7 @@ export default function CoursePath({ stops, look }: { stops: PathStop[]; look: C
           </li>
         ))}
       </ol>
-      <svg aria-hidden="true" viewBox="-40 -54 80 56" className={styles.bird} style={{ left: x(here) - 32, top: 34 + here * 72 + 36 - 21 - 43 }}><Bird /></svg>
+      <FlyingBird className={styles.bird} left={`${x(here)}px`} top={`${here * 72 + 50}px`} />
     </nav>
   );
 }

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { FooterShareLink } from "@wiserfiles/ui";
+import { BirdCredit } from "@/components/drawings";
 
 // Footer. Hidden on workspace routes
 // (editor, dashboard) where a compact app bar is the right chrome.
@@ -24,6 +25,7 @@ export default function SiteFooter() {
           <Link href="/history" className="footer-link">Activity history</Link>
           <FooterShareLink />
         </div>
+        <BirdCredit className="w-full text-xs [&_a]:underline" />
       </div>
     </footer>
   );

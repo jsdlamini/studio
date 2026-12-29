@@ -12,7 +12,8 @@ import styles from "./learn-studio.module.css";
 import { explainError, type ErrorHelp } from "@/lib/error-help";
 import { challengeTests } from "@/lib/learn-check";
 import { currentLesson, LEARN_SECTIONS, solvedIn, type LearnLanguage, type LearnLesson } from "@/lib/learn-curriculum";
-import { Bird, Fireworks, LESSON_PICTURE, Pin } from "@/components/drawings";
+import FlyingBird from "@/components/flying-bird";
+import { BirdCredit, lessonWord, WellDone, WordCard } from "@/components/drawings";
 import { formatDue } from "@/lib/due";
 import { GOALS, levelFor } from "@/lib/learn-game";
 import type { Award, LearnProgress } from "@/lib/learn-store";
@@ -206,6 +207,7 @@ export function LearnStudio({ onBack, isSignedIn, userId, resume = false }: { on
                 </div>
               </div>
               <Path lessons={lessons} solved={solved} onOpen={openLesson} />
+              <BirdCredit className={styles.credit} />
             </div>
             <aside className={styles.side}>
               {isSignedIn ? (
@@ -284,30 +286,21 @@ function Continue({ lessons, solved, ready, onOpen }: { lessons: LearnLesson[]; 
   );
 }
 
-const HUES = [["#2c8078", "#1f625c"], ["#3f6fb0", "#2f568d"], ["#6d5aa6", "#544484"], ["#a94f79", "#863a5e"], ["#cb5450", "#a53d3b"]] as const;
+const HUES = ["#2c8078", "#3f6fb0", "#6d5aa6", "#a94f79", "#c04a5c"];
 
 function Path({ lessons, solved, onOpen }: { lessons: LearnLesson[]; solved: Set<string>; onOpen: (l: LearnLesson) => void }) {
   const now = currentLesson(lessons, solved);
-  const at = now ? lessons.indexOf(now) : lessons.length;
-  const x = (i: number) => (i % 2 ? 78 : 40);
   return (
     <ol className={styles.path}>
       {lessons.map((lesson, i) => {
         const count = solvedIn(lesson, solved);
         const done = count === lesson.challenges.length;
         const isNow = lesson === now;
-        const [color, deep] = HUES[[0, 1, 2, 3, 4, 3, 2, 1][i % 8]];
-        const next = i < lessons.length - 1;
         return (
-          <li key={lesson.id}>
-            {next ? (
-              <svg aria-hidden="true" className={styles.road} width="120" height="96" viewBox="0 0 120 96"><path d={`M${x(i)} 0C${x(i)} 48 ${x(i + 1)} 48 ${x(i + 1)} 96`} fill="none" stroke={i < at ? color : "var(--ahead)"} strokeWidth="11" /></svg>
-            ) : null}
-            {isNow ? <svg aria-hidden="true" className={styles.bird} viewBox="-40 -54 80 56" style={{ left: x(i) - 40 }}><Bird /></svg> : null}
+          <li key={lesson.id} className={`${isNow ? styles.nowRow : ""} ${done ? styles.doneRow : ""}`}>
+            {isNow ? <FlyingBird className={styles.bird} left="66px" top="73px" enter={[-0.9, -0.5]} /> : null}
             <button type="button" className={styles.row} onClick={() => onOpen(lesson)}>
-              <span className={styles.pinBox} style={{ paddingLeft: x(i) - (isNow ? 33 : 26) }}>
-                <Pin picture={LESSON_PICTURE[lesson.id.replace(/^\w+-/, "")] ?? "flag"} size={isNow ? 66 : 52} color={color} deep={deep} open={done || isNow || count > 0} />
-              </span>
+              <span className={styles.card}><WordCard word={lessonWord(lesson.id)} color={HUES[[0, 1, 2, 3, 4, 3, 2, 1][i % 8]]} state={done ? "done" : isNow ? "now" : "ahead"} /></span>
               <span className={styles.rowText}>
                 <span className={isNow ? styles.now : undefined}>{lesson.title}</span>
                 <span className={styles.rowNote}>
@@ -566,7 +559,7 @@ function LessonScreen({ lesson, index, solved, isSignedIn, userId, name, nextLes
             <button type="button" className={styles.plain} onClick={reset}>Start again</button>
           </div>
           <div className={styles.result} aria-live="polite">
-            {justSolved ? <Fireworks className={styles.burst} colors={["#f0a391", "#e9edf7", "#86b0e4", "#7fcdb5", "#d996bb"]} /> : null}
+            {justSolved ? <WellDone className={styles.burst} /> : null}
             <Result outcome={outcome} what={challenge.kind === "word" ? "a real-life problem" : `exercise ${index + 1}`} name={name} />
             {outcome?.kind === "solved" ? (
               !isLast ? (
