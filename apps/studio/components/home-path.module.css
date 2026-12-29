@@ -5,15 +5,12 @@
 .long { position: relative; container-type: inline-size; max-width: max(860px, calc((100dvh - 440px) * 3.53)); margin: 0 auto; }
 .scene { display: block; width: 100%; height: auto; overflow: visible; }
 .fill { transition: stroke-dashoffset 0.9s ease-in-out; }
-.paper { font-family: "Times New Roman", "Liberation Serif", serif; }
-.paper text { fill: #1c2b4a; }
-.paper > rect { filter: drop-shadow(0 6px 14px rgba(28, 43, 74, 0.2)); }
-/* A solved line is written in from left to right, over its grey place. */
-.paper g > path { transition: opacity 0.5s 0.4s; }
-.paper g > path + text { clip-path: inset(-4px 100% -4px 0); transition: clip-path 1s 0.3s ease-in-out; }
-.paper .written > path { opacity: 0; }
-.paper .written > text { clip-path: inset(-4px 0 -4px 0); }
-.point { transform-box: fill-box; transform-origin: center; transition: transform 0.35s ease-out, opacity 0.2s; }
+.score text { fill: #1c2b4a; }
+.score .big { font-family: var(--font-display); }
+.score .onBlock { fill: #fff; }
+.sheet { filter: drop-shadow(0 6px 14px rgba(28, 43, 74, 0.2)); }
+.block { transform-box: fill-box; transform-origin: bottom; animation: grow 0.6s ease-out; }
+@keyframes grow { from { transform: scaleY(0); } }
 
 .stop { position: absolute; display: flex; flex-direction: column; align-items: center; gap: 8px; width: 11.6cqi; margin-left: -5.8cqi; padding: 1.6cqi 0 0; border: 0; border-radius: 8px; background: linear-gradient(var(--ink), var(--ink)) center top / 2px 1.7cqi no-repeat; color: var(--ink); font: inherit; font-size: clamp(14px, 1.42cqi, 17px); line-height: 1.2; font-weight: 600; cursor: pointer; }
 .stop:disabled { cursor: default; }
@@ -23,7 +20,7 @@
 .stop:hover:not(:disabled) > span:last-child { text-decoration: underline; text-underline-offset: 4px; }
 .number { margin-right: 5px; font-family: var(--font-mono); font-weight: 700; }
 .bird { font-size: 13cqi; }
-.short { display: none; }
+.short, .below { display: none; }
 
 .bench { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 24px 44px; margin-top: 26px; padding: clamp(18px, 2.6vw, 32px); border-radius: 18px; background: var(--sheetPanel); }
 .program { display: flex; flex-direction: column; min-width: 0; border-radius: 12px; overflow: hidden; background: var(--code); color: #fff; font-family: var(--font-mono); font-size: 15px; line-height: 1.7; font-variant-ligatures: none; }
@@ -72,5 +69,6 @@
   .program pre { min-height: 0; padding: 14px 16px; font-size: 13px; }
   .program p { padding: 11px 16px; font-size: 14px; }
   .ask { min-height: 0; }
+  .below { display: block; width: 100%; max-width: 420px; margin: 24px auto 0; overflow: visible; }
 }
-@media (prefers-reduced-motion: reduce) { .fill, .point, .paper g > path, .paper g > path + text { transition: none; } .won { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .fill { transition: none; } .won, .block { animation: none; } }

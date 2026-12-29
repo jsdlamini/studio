@@ -8344,7 +8344,9 @@ export default function ResearchStudioPage() {
         tabIndex={-1}
         onChange={handleFolderUpload}
       />
-      {/* Top bar */}
+      {/* Top bar: where you are, the menus, then the two actions people use all the time.
+          Everything else lives in the menus. */}
+      <div className={isPhone ? "studio-topbar-phone" : "studio-topbar"}>
       {isPhone ? (
         <header className="studio-phonebar">
           <button type="button" className="studio-phonebar-back" onClick={openProjectsBoard} aria-label="Back to projects">
@@ -8365,263 +8367,32 @@ export default function ResearchStudioPage() {
           </button>
         </header>
       ) : (
-      <header className="studio-topbar">
         <div className="studio-topbar-left">
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen((o) => !o)}
-            className="studio-btn studio-btn-ghost studio-mobile-menu-btn sm:hidden"
-            aria-label="Menu"
-            style={{ width: 32, padding: 0 }}
-          >
-            <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <path d="M3 5h14M3 10h14M3 15h14" strokeLinecap="round" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            onClick={openProjectsBoard}
-            className="studio-btn studio-btn-ghost"
-            aria-label="Back to projects board"
-          >
-            <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <button type="button" onClick={openProjectsBoard} className="studio-btn studio-btn-ghost" title="Back to your projects">
+            <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
               <path d="M12 4l-6 6 6 6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <span className="hidden sm:inline">Back</span>
+            Projects
           </button>
-          <span style={{ color: "var(--border-color, #334155)" }} className="hidden sm:inline">|</span>
           <button
             type="button"
             className="studio-topbar-title"
-            title="Rename project"
-            aria-label="Rename project"
+            title={`${projectName} (click to rename)`}
+            aria-label={`Rename project ${projectName}`}
             onClick={() => activeProjectId && void renameSavedProject(activeProjectId)}
-            style={{ background: "none", border: "none", cursor: "pointer", padding: 0, color: "inherit", font: "inherit" }}
           >
             {projectName}
-            <svg viewBox="0 0 20 20" style={{ width: 12, height: 12, marginLeft: 6, opacity: 0.6, verticalAlign: "middle" }} fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M13.5 4.5l2 2L7 15H5v-2l8.5-8.5z" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-          <span className={`studio-topbar-meta ${autoSaveStatus === "saved" ? "studio-status-saved" : autoSaveStatus === "unsaved" ? "studio-status-unsaved" : ""}`}>
-            {autoSaveStatus === "saved" ? `Saved ${autoSaveTimestamp || ""}` : autoSaveStatus === "saving" ? "Saving..." : "Unsaved"}
-          </span>
-        </div>
-        <div className="studio-topbar-right">
-          {isCodeMode ? (
-            <>
-              <span className="studio-hide-phone" style={{ fontSize: 11, fontWeight: 600, color: "var(--text-secondary, #94a3b8)" }}>
-                {editorMode === "python" ? "Python" : "C++"}
-              </span>
-              <button
-                type="button"
-                onClick={() => void compileProject()}
-                disabled={codeRunBusy}
-                className="studio-btn studio-btn-primary studio-run-button"
-                aria-label={codeRunBusy ? "Running code" : "Run code"}
-              >
-                <svg viewBox="0 0 20 20" className="h-4 w-4" fill="currentColor" stroke="none">
-                  <path d="M7 4l9 6-9 6V4z" />
-                </svg>
-                <span className="hidden sm:inline">{codeRunBusy ? "Running..." : "Run"}</span>
-              </button>
-              {editorMode === "python" ? (
-                <button
-                  type="button"
-                  onClick={() => void runFigure()}
-                  disabled={figureBusy}
-                  className="studio-btn studio-btn-secondary studio-hide-phone"
-                  aria-label="Generate figure"
-                  title="Generate a matplotlib figure from this Python code"
-                >
-                  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-                    <path d="M3 3v12a2 2 0 0 0 2 2h12" strokeLinecap="round" />
-                    <path d="M7 11l3-3 3 3 4-4" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                  <span className="hidden sm:inline">{figureBusy ? "Generating..." : "Figure"}</span>
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => {
-                  const ext = editorMode === "python" ? ".py" : ".cpp";
-                  const filename = activeEntry?.path || `program${ext}`;
-                  const blob = new Blob([activeSource], { type: "text/plain;charset=utf-8" });
-                  downloadBlob(blob, filename.split("/").pop() || filename);
-                }}
-                className="studio-btn studio-btn-secondary studio-hide-phone"
-                aria-label="Download source file"
-              >
-                <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-                  <path d="M10 3v9m0 0l-3-3m3 3l3-3M4 14v2h12v-2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                <span className="hidden sm:inline">Download</span>
-              </button>
-            </>
-          ) : (
-            <>
-              {compileBusy ? (
-                <button
-                  type="button"
-                  onClick={() => compileAbortRef.current?.abort()}
-                  className="studio-btn studio-btn-secondary"
-                  aria-label="Stop compile"
-                  title="Stop compile"
-                  style={{ background: "#ef4444", color: "#fff", border: "1px solid #dc2626" }}
-                >
-                  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
-                    <rect x="6" y="6" width="8" height="8" rx="1" />
-                  </svg>
-                  <span className="hidden sm:inline">Stop</span>
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => void compileProject()}
-                disabled={compileBusy}
-                className="studio-btn studio-btn-primary studio-run-button"
-                aria-label={compileBusy ? "Compiling project" : "Compile project"}
-                aria-busy={compileBusy}
-              >
-                {compileBusy ? (
-                  <span className="studio-spinner" aria-hidden="true" />
-                ) : (
-                  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M7 6l7 4-7 4V6z" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                )}
-                <span className="hidden sm:inline">{compileBusy ? "Compiling..." : "Compile"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { cleanBuildNextRef.current = true; void compileProject(); }}
-                disabled={compileBusy}
-                className="studio-btn studio-btn-ghost studio-hide-phone"
-                aria-label="Clean build (discard cached compilation)"
-                title="Clean build — discard cached compilation state"
-                style={{ height: 32, padding: "0 10px" }}
-              >
-                <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-                  <path d="M4 7h12M9 3h2l1 4M6 7l1 9h6l1-9M8.5 11h3" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                <span className="hidden sm:inline">Clean</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void downloadProjectBundle()}
-                className="studio-btn studio-btn-secondary studio-hide-phone"
-                aria-label="Download project bundle"
-              >
-                <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-                  <path d="M10 3v9m0 0l-3-3m3 3l3-3M4 14v2h12v-2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                <span className="hidden sm:inline">Download</span>
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={openCollaborateDialog}
-            className="studio-btn studio-btn-secondary studio-collab-btn"
-            aria-label="Collaborate"
-          >
-            <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM3 17v-1a4 4 0 0 1 4-4h2.5M14 12h4m-2-2v4" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            <span className="hidden sm:inline">Collaborate</span>
           </button>
           <button
             type="button"
+            className={`studio-topbar-meta ${autoSaveStatus === "unsaved" ? "studio-status-unsaved" : ""}`}
+            title={autoSaveStatus === "saved" && autoSaveTimestamp ? `Saved at ${autoSaveTimestamp}. Click to save again.` : "Click to save now"}
             onClick={saveCurrentProject}
-            className="studio-btn studio-btn-secondary studio-hide-phone"
-            aria-label="Save current project"
           >
-            <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <path d="M4 3h10l2 2v12H4V3z" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M7 3v5h6V3M7 14h6" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            <span className="hidden sm:inline">Save</span>
+            {autoSaveStatus === "saved" ? "Saved" : autoSaveStatus === "saving" ? "Saving" : "Unsaved"}
           </button>
-          <a
-            href="/research-studio"
-            className="studio-btn studio-btn-ghost studio-hide-phone"
-            aria-label="Back to Research Studio home"
-            title="Back to Research Studio home"
-            style={{ width: 32, padding: 0, textDecoration: "none" }}
-          >
-            <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <path d="M3 9l7-6 7 6v8a1 1 0 0 1-1 1h-4v-5H8v5H4a1 1 0 0 1-1-1V9z" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </a>
-          {isAdmin ? (
-            <a
-              href="/dashboard"
-              className="studio-btn studio-btn-ghost"
-              aria-label="Admin dashboard"
-              title="Admin dashboard"
-              style={{ textDecoration: "none" }}
-            >
-              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M3 4h4v4H3zM8 4h4v4H8zM13 4h4v4h-4zM3 10h4v4H3zM8 10h4v4H8zM13 10h4v4h-4z" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <span className="hidden sm:inline">Dashboard</span>
-            </a>
-          ) : null}
-          <button
-            type="button"
-            onClick={switchUiTheme}
-            className="studio-btn studio-btn-ghost"
-            aria-label={uiTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-            title={uiTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-            style={{ width: 32, padding: 0 }}
-          >
-            {uiTheme === "dark" ? (
-              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <circle cx="10" cy="10" r="3.2" />
-                <path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M15.7 4.3l-1.4 1.4M5.7 14.3l-1.4 1.4" strokeLinecap="round" />
-              </svg>
-            ) : (
-              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M16 12.2A7 7 0 1 1 7.8 4a5.5 5.5 0 0 0 8.2 8.2z" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setFeedbackOpen(true)}
-            className="studio-btn studio-btn-ghost"
-            aria-label="Send feedback"
-            title="Send feedback"
-            style={{ width: 32, padding: 0 }}
-          >
-            <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <path d="M3 11a8 8 0 1 1 14 0v3a2 2 0 0 1-2 2h-2l-3 3-3-3H5a2 2 0 0 1-2-2v-3z" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M7 9h6M7 12h4" strokeLinecap="round" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowShortcuts((c) => !c)}
-            className="studio-btn studio-btn-ghost studio-hide-phone"
-            aria-label="Keyboard shortcuts"
-            title="Keyboard shortcuts"
-            style={{ width: 32, padding: 0 }}
-          >
-            <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <circle cx="10" cy="10" r="7" />
-              <path d="M10 9v4M10 6.5v.5" strokeLinecap="round" />
-            </svg>
-          </button>
-          <StudioAccount />
         </div>
-      </header>
       )}
-
-      {currentAccessLevel === "read" ? (
-        <div className="studio-readonly-banner">
-          <span>Read-only access — you can view and copy this project, but not edit it.</span>
-        </div>
-      ) : null}
 
       {/* ── Menu Bar ──────────────────────────────── */}
       <div
@@ -8645,12 +8416,15 @@ export default function ResearchStudioPage() {
               { label: <>Open Project</>, action: () => { setOpenMenu(""); openProjectsBoard(); } },
               "-",
               { label: <>Save</>, action: () => { setOpenMenu(""); saveCurrentProject(); } },
-              ...(isPhone ? [
-                { label: "Rename project", action: () => { setOpenMenu(""); if (activeProjectId) void renameSavedProject(activeProjectId); } },
-                { label: "Collaborate", action: () => { setOpenMenu(""); openCollaborateDialog(); } },
-              ] : []),
+              { label: "Rename project", action: () => { setOpenMenu(""); if (activeProjectId) void renameSavedProject(activeProjectId); } },
+              ...(isPhone ? [{ label: "Collaborate", action: () => { setOpenMenu(""); openCollaborateDialog(); } }] : []),
+              ...(isCodeMode && activeEntry ? [{ label: "Download this file", action: () => {
+                setOpenMenu("");
+                downloadBlob(new Blob([activeSource], { type: "text/plain;charset=utf-8" }), activeEntry.path.split("/").pop() || activeEntry.path);
+              } }] : []),
               { label: <>Download ZIP</>, action: () => { setOpenMenu(""); void downloadProjectBundle(); } },
               ...(!isCodeMode ? [
+                { label: "Clean build", action: () => { setOpenMenu(""); cleanBuildNextRef.current = true; void compileProject(); } },
                 "-",
                 { label: <>Export to Word (.docx)</>, action: () => { setOpenMenu(""); void exportDocument("docx"); } },
                 { label: <>Export to Markdown</>, action: () => { setOpenMenu(""); void exportDocument("md"); } },
@@ -8658,7 +8432,7 @@ export default function ResearchStudioPage() {
               "-",
               { label: <>Import a project</>, action: () => { setOpenMenu(""); createNewProject("zip"); } },
               "-",
-              { label: <>Push to GitHub <kbd className="studio-menu-kbd">Ctrl+S</kbd></>, action: () => { setOpenMenu(""); void handlePushButton(); } },
+              { label: <>Push to GitHub</>, action: () => { setOpenMenu(""); void handlePushButton(); } },
               { label: <>Open from GitHub</>, action: () => { setOpenMenu(""); void openFromGithub(); } },
               { label: <>GitHub Settings</>, action: () => { setOpenMenu(""); void githubSettings(); } },
             ]
@@ -8754,23 +8528,23 @@ export default function ResearchStudioPage() {
               } }] as any[] : []),
               { label: "Keyboard Shortcuts", action: () => { setOpenMenu(""); setShowShortcuts(!showShortcuts); } },
               "-",
+              { label: <>Larger text <kbd className="studio-menu-kbd">Ctrl+=</kbd></>, action: () => changeEditorFontSize(1) },
+              { label: <>Smaller text <kbd className="studio-menu-kbd">Ctrl+-</kbd></>, action: () => changeEditorFontSize(-1) },
+              { label: uiTheme === "dark" ? "Light look" : "Dark look", action: () => { setOpenMenu(""); switchUiTheme(); } },
               ...(isPhone ? [
-                { label: "Larger text", action: () => changeEditorFontSize(1) },
-                { label: "Smaller text", action: () => changeEditorFontSize(-1) },
-                { label: uiTheme === "dark" ? "Light look" : "Dark look", action: () => switchUiTheme() },
                 ...(editorMode === "python" ? [{ label: "Make a figure from this code", action: () => void runFigure() }] : []),
-                ...(!isCodeMode ? [{ label: "Clean build", action: () => { cleanBuildNextRef.current = true; void compileProject(); } }] : []),
               ] : isCodeMode ? [{ label: terminalOpen ? "Hide Terminal" : "Terminal", action: () => { setOpenMenu(""); setTerminalOpen((o) => !o); } }] : []),
             ]
           },
           {
             label: "Help", key: "help", items: [
-              ...(isPhone ? [{ label: "Send feedback", action: () => { setOpenMenu(""); setFeedbackOpen(true); } }] : []),
+              { label: "Send feedback", action: () => { setOpenMenu(""); setFeedbackOpen(true); } },
               { label: "FAQ", action: () => { setOpenMenu(""); window.open("/faq", "_blank"); } },
               { label: "Keyboard Shortcuts", action: () => { setOpenMenu(""); setShowShortcuts(true); } },
               "-",
               { label: "Terms of Service", action: () => { setOpenMenu(""); window.open("/terms", "_blank"); } },
               { label: "Privacy Policy", action: () => { setOpenMenu(""); window.open("/privacy", "_blank"); } },
+              ...(isAdmin ? ["-", { label: "Admin dashboard", action: () => { setOpenMenu(""); window.location.assign("/dashboard"); } }] as any[] : []),
             ]
           },
         ].filter(Boolean).map((menu: any) => (
@@ -8802,6 +8576,65 @@ export default function ResearchStudioPage() {
           </div>
         ))}
       </div>
+
+      {isPhone ? null : (
+        <div className="studio-topbar-right">
+          {editorMode === "python" ? (
+            <button
+              type="button"
+              onClick={() => void runFigure()}
+              disabled={figureBusy}
+              className="studio-btn studio-btn-ghost"
+              aria-label={figureBusy ? "Drawing" : "Figure"}
+              title="Make a figure from this Python code"
+            >
+              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <path d="M3 3v12a2 2 0 0 0 2 2h12" strokeLinecap="round" />
+                <path d="M7 11l3-3 3 3 4-4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span>{figureBusy ? "Drawing" : "Figure"}</span>
+            </button>
+          ) : null}
+          <button type="button" onClick={openCollaborateDialog} className="studio-btn studio-btn-ghost" aria-label="Collaborate" title="Work on this project with others">
+            <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM3 17v-1a4 4 0 0 1 4-4h2.5M14 12h4m-2-2v4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span>Collaborate</span>
+          </button>
+          {!isCodeMode && compileBusy ? (
+            <button
+              type="button"
+              // The second click of a double click on Compile must not stop it.
+              onClick={(e) => { if (e.detail < 2) compileAbortRef.current?.abort(); }}
+              className="studio-btn studio-btn-primary studio-run-button"
+              title="Stop compiling"
+              aria-busy="true"
+            >
+              <span className="studio-spinner" aria-hidden="true" />
+              Stop
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void compileProject()}
+              disabled={codeRunBusy}
+              className="studio-btn studio-btn-primary studio-run-button"
+              title={`${isCodeMode ? "Run" : "Compile"} (Ctrl+S)`}
+            >
+              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="currentColor" aria-hidden="true"><path d="M7 4l9 6-9 6V4z" /></svg>
+              {isCodeMode ? (codeRunBusy ? "Running" : "Run") : "Compile"}
+            </button>
+          )}
+          <StudioAccount />
+        </div>
+      )}
+      </div>
+
+      {currentAccessLevel === "read" ? (
+        <div className="studio-readonly-banner">
+          <span>Read-only access — you can view and copy this project, but not edit it.</span>
+        </div>
+      ) : null}
 
       {/* Tab bar */}
       {activeOpenTabs.length > 0 ? (
@@ -9088,10 +8921,6 @@ export default function ResearchStudioPage() {
                 </svg>
               </button>
               <span style={{ width: 1, height: 18, background: "var(--border-color, #334155)", margin: "0 4px" }} />
-              <button type="button" onClick={() => changeEditorFontSize(-1)} className="studio-btn studio-btn-ghost" style={{ height: 26, fontSize: 12, fontWeight: 700, padding: "0 7px" }} title="Decrease font size (Ctrl/Cmd + -)">−</button>
-              <span style={{ fontSize: 11, color: "var(--text-muted, #64748b)", minWidth: 20, textAlign: "center" }}>{editorFontSize}</span>
-              <button type="button" onClick={() => changeEditorFontSize(1)} className="studio-btn studio-btn-ghost" style={{ height: 26, fontSize: 12, fontWeight: 700, padding: "0 7px" }} title="Increase font size (Ctrl/Cmd + =)">+</button>
-              <span style={{ width: 1, height: 18, background: "var(--border-color, #334155)", margin: "0 4px" }} />
               <span style={{ fontSize: 11, color: "var(--text-muted, #64748b)", marginLeft: 8 }}>{activeEntry?.path || "No file selected"}</span>
             </div>
           ) : (
@@ -9131,11 +8960,6 @@ export default function ResearchStudioPage() {
                   <circle cx="9" cy="9" r="4" /><path d="M12.5 12.5L16 16" strokeLinecap="round" />
                 </svg>
               </button>
-              <span style={{ width: 1, height: 18, background: "var(--border-color, #334155)", margin: "0 4px" }} />
-              <button type="button" onClick={() => changeEditorFontSize(-1)} className="studio-btn studio-btn-ghost" style={{ height: 26, fontSize: 12, fontWeight: 700, padding: "0 7px" }} title="Decrease font size (Ctrl/Cmd + -)">−</button>
-              <span style={{ fontSize: 11, color: "var(--text-muted, #64748b)", minWidth: 20, textAlign: "center" }}>{editorFontSize}</span>
-              <button type="button" onClick={() => changeEditorFontSize(1)} className="studio-btn studio-btn-ghost" style={{ height: 26, fontSize: 12, fontWeight: 700, padding: "0 7px" }} title="Increase font size (Ctrl/Cmd + =)">+</button>
-              
             </div>
           )}
 

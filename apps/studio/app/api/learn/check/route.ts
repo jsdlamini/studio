@@ -58,5 +58,5 @@ export async function POST(request: Request) {
   await recordAttempt(userId, key);
   const today = localDay(new Date(), body.tz);
   const award = await awardSolve(userId, key, today);
-  return Response.json({ result: "solved", output, award, stamps: await newStamps(userId), progress: await getProgress(userId, today) });
+  return Response.json({ result: "solved", output, award, stamps: await newStamps(userId), progress: await getProgress(userId, today, body.tz) });
 }

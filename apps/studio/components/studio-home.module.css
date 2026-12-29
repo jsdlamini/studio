@@ -42,16 +42,10 @@
 .bandButton:hover { background: #2f4470; }
 .home .band :is(a, button):focus-visible { outline-color: #1c2b4a; }
 
-.weekRow { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr); gap: 24px 56px; align-items: end; }
+.weekRow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px 56px; align-items: end; }
 .weekRow p { margin: 2px 0 10px; color: var(--soft); font-variant-numeric: tabular-nums; }
 .meter { height: 12px; background: var(--track); overflow: hidden; }
 .meter div { height: 100%; background: #c04a5c; }
-.days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; align-items: end; margin: 0; padding: 0; list-style: none; text-align: center; font-size: 15px; color: var(--soft); }
-.days > li > span:first-child { display: block; margin-bottom: 6px; border-radius: 3px; background: var(--ahead); }
-.days > li:nth-child(3n + 1) > .did { background: #2c8078; }
-.days > li:nth-child(3n + 2) > .did { background: #3f6fb0; }
-.days > li:nth-child(3n) > .did { background: #7d62ad; }
-.now { color: var(--ink); font-weight: 700; }
 
 .section { padding-top: 40px; }
 .section:last-child { padding-bottom: 72px; }
