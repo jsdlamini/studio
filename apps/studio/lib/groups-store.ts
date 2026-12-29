@@ -289,8 +289,8 @@ export async function joinGroup(
 // number for the match to find anything.
 async function migrateMarksBetweenGroups(client: PoolClient, studentNumber: string, fromGroupId: string, toGroupId: string): Promise<void> {
   await client.query(
-    `INSERT INTO wiserfiles_group_sessions (group_id, kind, title, max_marks, sort_order)
-     SELECT $2, f.kind, f.title, f.max_marks, f.sort_order
+    `INSERT INTO wiserfiles_group_sessions (group_id, kind, title, max_marks, max_set, sort_order)
+     SELECT $2, f.kind, f.title, f.max_marks, f.max_set, f.sort_order
      FROM wiserfiles_group_sessions f
      WHERE f.group_id = $1
        AND NOT EXISTS (
@@ -300,13 +300,13 @@ async function migrateMarksBetweenGroups(client: PoolClient, studentNumber: stri
     [fromGroupId, toGroupId]
   );
   await client.query(
-    `INSERT INTO wiserfiles_assessment_marks (session_id, student_id, score)
-     SELECT t.id, m.student_id, m.score
+    `INSERT INTO wiserfiles_assessment_marks (session_id, student_id, score, absent)
+     SELECT t.id, m.student_id, m.score, m.absent
      FROM wiserfiles_assessment_marks m
      JOIN wiserfiles_group_sessions f ON f.id = m.session_id
      JOIN wiserfiles_group_sessions t ON t.group_id = $3 AND t.kind = f.kind AND t.sort_order = f.sort_order
      WHERE f.group_id = $1 AND m.student_id = $2
-     ON CONFLICT (session_id, student_id) DO UPDATE SET score = EXCLUDED.score`,
+     ON CONFLICT (session_id, student_id) DO UPDATE SET score = EXCLUDED.score, absent = EXCLUDED.absent`,
     [fromGroupId, studentNumber, toGroupId]
   );
 }

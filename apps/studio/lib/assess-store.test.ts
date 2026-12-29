@@ -16,7 +16,6 @@ import {
   getAssessmentForClass,
   getRosterWithMarks,
   getStudentScores,
-  resolveClassMarks,
 } from "./assess-store";
 import type { RosterColumn, RosterMarkRow } from "./assess-store";
 
@@ -43,8 +42,8 @@ describe("getStudentScores", () => {
       if (sql.includes("kind IN ('practical', 'test', 'exam')")) {
         return {
           rows: [
-            { id: 11, kind: "practical", title: "Practical 1", max_marks: 10, sort_order: 1 },
-            { id: 21, kind: "test", title: "Test 1", max_marks: 10, sort_order: 1 },
+            { id: 11, kind: "practical", title: "Practical 1", max_marks: 100, sort_order: 1 },
+            { id: 21, kind: "test", title: "Test 1", max_marks: 100, sort_order: 1 },
           ],
           rowCount: 2,
         };
@@ -58,8 +57,8 @@ describe("getStudentScores", () => {
     const scores = await getStudentScores("group-a", "202705214");
 
     expect(scores).toEqual({
-      practicals: [{ id: 11, title: "Practical 1", maxMarks: 10, score: null }],
-      tests: [{ id: 21, title: "Test 1", maxMarks: 10, score: 7 }],
+      practicals: [{ id: 11, title: "Practical 1", maxMarks: 100, score: null }],
+      tests: [{ id: 21, title: "Test 1", maxMarks: 100, score: 7 }],
       test3Capped: null,
       exams: [],
       ca: 4.2,
@@ -104,10 +103,10 @@ describe("getStudentScores", () => {
       if (sql.includes("kind IN ('practical', 'test', 'exam')")) {
         return {
           rows: [
-            { id: 11, kind: "practical", title: "Practical 1", max_marks: 10, sort_order: 1 },
-            { id: 21, kind: "test", title: "Test 1", max_marks: 10, sort_order: 1 },
-            { id: 22, kind: "test", title: "Test 2", max_marks: 10, sort_order: 2 },
-            { id: 23, kind: "test", title: "Test 3", max_marks: 10, sort_order: 3 },
+            { id: 11, kind: "practical", title: "Practical 1", max_marks: 100, sort_order: 1 },
+            { id: 21, kind: "test", title: "Test 1", max_marks: 100, sort_order: 1 },
+            { id: 22, kind: "test", title: "Test 2", max_marks: 100, sort_order: 2 },
+            { id: 23, kind: "test", title: "Test 3", max_marks: 100, sort_order: 3 },
           ],
           rowCount: 4,
         };
@@ -121,10 +120,10 @@ describe("getStudentScores", () => {
     const scores = await getStudentScores("group-a", "202705214");
 
     expect(scores).toEqual({
-      practicals: [{ id: 11, title: "Practical 1", maxMarks: 10, score: null }],
+      practicals: [{ id: 11, title: "Practical 1", maxMarks: 100, score: null }],
       tests: [
-        { id: 21, title: "Test 1", maxMarks: 10, score: null },
-        { id: 23, title: "Test 3", maxMarks: 10, score: null },
+        { id: 21, title: "Test 1", maxMarks: 100, score: null },
+        { id: 23, title: "Test 3", maxMarks: 100, score: null },
       ],
       test3Capped: 0,
       exams: [],
@@ -154,13 +153,13 @@ describe("getStudentScores", () => {
       if (sql.includes("kind IN ('practical', 'test', 'exam')")) {
         return {
           rows: [
-            { id: 11, kind: "practical", title: "Practical 1", max_marks: 10, sort_order: 1 },
-            { id: 12, kind: "practical", title: "Practical 2", max_marks: 10, sort_order: 2 },
-            { id: 13, kind: "practical", title: "Practical 3", max_marks: 10, sort_order: 3 },
-            { id: 14, kind: "practical", title: "Practical 4", max_marks: 10, sort_order: 4 },
-            { id: 21, kind: "test", title: "Test 1", max_marks: 10, sort_order: 1 },
-            { id: 22, kind: "test", title: "Test 2", max_marks: 10, sort_order: 2 },
-            { id: 23, kind: "test", title: "Test 3", max_marks: 10, sort_order: 3 },
+            { id: 11, kind: "practical", title: "Practical 1", max_marks: 100, sort_order: 1 },
+            { id: 12, kind: "practical", title: "Practical 2", max_marks: 100, sort_order: 2 },
+            { id: 13, kind: "practical", title: "Practical 3", max_marks: 100, sort_order: 3 },
+            { id: 14, kind: "practical", title: "Practical 4", max_marks: 100, sort_order: 4 },
+            { id: 21, kind: "test", title: "Test 1", max_marks: 100, sort_order: 1 },
+            { id: 22, kind: "test", title: "Test 2", max_marks: 100, sort_order: 2 },
+            { id: 23, kind: "test", title: "Test 3", max_marks: 100, sort_order: 3 },
           ],
           rowCount: 7,
         };
@@ -216,8 +215,8 @@ describe("getStudentScores", () => {
       if (sql.includes("kind IN ('practical', 'test', 'exam')")) {
         return {
           rows: [
-            { id: 11, kind: "practical", title: "Practical 1", max_marks: 10, sort_order: 1 },
-            { id: 21, kind: "test", title: "Test 1", max_marks: 10, sort_order: 1 },
+            { id: 11, kind: "practical", title: "Practical 1", max_marks: 100, sort_order: 1 },
+            { id: 21, kind: "test", title: "Test 1", max_marks: 100, sort_order: 1 },
           ],
           rowCount: 2,
         };
@@ -257,8 +256,8 @@ describe("getStudentScores", () => {
       if (sql.includes("kind IN ('practical', 'test', 'exam')")) {
         return {
           rows: [
-            { id: 11, kind: "practical", title: "Practical 1", max_marks: 10, sort_order: 1 },
-            { id: 21, kind: "test", title: "Test 1", max_marks: 10, sort_order: 1 },
+            { id: 11, kind: "practical", title: "Practical 1", max_marks: 100, sort_order: 1 },
+            { id: 21, kind: "test", title: "Test 1", max_marks: 100, sort_order: 1 },
             { id: 31, kind: "exam", title: "Exam 1", max_marks: 100, sort_order: 1 },
           ],
           rowCount: 3,
@@ -315,10 +314,10 @@ describe("getStudentScores", () => {
       if (sql.includes("kind IN ('practical', 'test', 'exam')")) {
         return {
           rows: [
-            { id: 11, kind: "practical", title: "Practical 1", max_marks: 10, sort_order: 1 },
-            { id: 21, kind: "test", title: "Test 1", max_marks: 10, sort_order: 1 },
-            { id: 22, kind: "test", title: "Test 2", max_marks: 10, sort_order: 2 },
-            { id: 23, kind: "test", title: "Test 3", max_marks: 10, sort_order: 3 },
+            { id: 11, kind: "practical", title: "Practical 1", max_marks: 100, sort_order: 1 },
+            { id: 21, kind: "test", title: "Test 1", max_marks: 100, sort_order: 1 },
+            { id: 22, kind: "test", title: "Test 2", max_marks: 100, sort_order: 2 },
+            { id: 23, kind: "test", title: "Test 3", max_marks: 100, sort_order: 3 },
           ],
           rowCount: 4,
         };
@@ -348,44 +347,6 @@ describe("encodeClassItemId / decodeClassItemId", () => {
   it("keeps ids distinct across kinds", () => {
     expect(encodeClassItemId("practical", 1)).not.toBe(encodeClassItemId("test", 1));
     expect(encodeClassItemId("test", 1)).not.toBe(encodeClassItemId("exam", 1));
-  });
-});
-
-describe("resolveClassMarks", () => {
-  it("maps each student's mark to their own group's session", () => {
-    const groupByStudent = new Map([
-      ["S001", "group-a"],
-      ["S002", "group-b"],
-    ]);
-    const sessionByKey = new Map([
-      ["group-a:practical:1", 11],
-      ["group-a:test:1", 12],
-      ["group-b:practical:1", 21],
-      ["group-b:test:1", 22],
-    ]);
-    const marks = [
-      { itemId: encodeClassItemId("practical", 1), studentId: "S001", score: 8 },
-      { itemId: encodeClassItemId("practical", 1), studentId: "S002", score: 9 },
-      { itemId: encodeClassItemId("test", 1), studentId: "S001", score: 7 },
-    ];
-    expect(resolveClassMarks(marks, groupByStudent, sessionByKey)).toEqual([
-      { sessionId: 11, studentId: "S001", score: 8 },
-      { sessionId: 21, studentId: "S002", score: 9 },
-      { sessionId: 12, studentId: "S001", score: 7 },
-    ]);
-  });
-
-  it("drops marks for unknown students or missing sessions", () => {
-    const groupByStudent = new Map([["S001", "group-a"]]);
-    const sessionByKey = new Map([["group-a:practical:1", 11]]);
-    const marks = [
-      { itemId: encodeClassItemId("practical", 1), studentId: "S001", score: 5 },
-      { itemId: encodeClassItemId("practical", 1), studentId: "S999", score: 5 },
-      { itemId: encodeClassItemId("exam", 1), studentId: "S001", score: 5 },
-    ];
-    expect(resolveClassMarks(marks, groupByStudent, sessionByKey)).toEqual([
-      { sessionId: 11, studentId: "S001", score: 5 },
-    ]);
   });
 });
 
@@ -618,29 +579,29 @@ describe("getRosterWithMarks", () => {
       if (sql.includes("MAX(s.title) AS title")) {
         return {
           rows: [
-            { kind: "practical", sort_order: 1, title: "Practical 1", max_marks: 10 },
-            { kind: "practical", sort_order: 2, title: "Practical 2", max_marks: 10 },
-            { kind: "practical", sort_order: 3, title: "Practical 3", max_marks: 10 },
-            { kind: "practical", sort_order: 4, title: "Practical 4", max_marks: 10 },
-            { kind: "test", sort_order: 1, title: "Test 1", max_marks: 10 },
-            { kind: "test", sort_order: 2, title: "Test 2", max_marks: 10 },
-            { kind: "test", sort_order: 3, title: "Test 3", max_marks: 10 },
+            { kind: "practical", sort_order: 1, title: "Practical 1", max_marks: 100 },
+            { kind: "practical", sort_order: 2, title: "Practical 2", max_marks: 100 },
+            { kind: "practical", sort_order: 3, title: "Practical 3", max_marks: 100 },
+            { kind: "practical", sort_order: 4, title: "Practical 4", max_marks: 100 },
+            { kind: "test", sort_order: 1, title: "Test 1", max_marks: 100 },
+            { kind: "test", sort_order: 2, title: "Test 2", max_marks: 100 },
+            { kind: "test", sort_order: 3, title: "Test 3", max_marks: 100 },
             { kind: "exam", sort_order: 1, title: "Exam 1", max_marks: 100 },
           ],
           rowCount: 8,
         };
       }
-      if (sql.includes("SELECT group_id, kind, sort_order, id FROM wiserfiles_group_sessions")) {
+      if (sql.includes("SELECT group_id, kind, sort_order, id, max_marks FROM wiserfiles_group_sessions")) {
         return {
           rows: [
-            { group_id: "group-a", kind: "practical", sort_order: 1, id: 101 },
-            { group_id: "group-a", kind: "practical", sort_order: 2, id: 102 },
-            { group_id: "group-a", kind: "practical", sort_order: 3, id: 103 },
-            { group_id: "group-a", kind: "practical", sort_order: 4, id: 104 },
-            { group_id: "group-a", kind: "test", sort_order: 1, id: 201 },
-            { group_id: "group-a", kind: "test", sort_order: 2, id: 202 },
-            { group_id: "group-a", kind: "test", sort_order: 3, id: 203 },
-            { group_id: "group-a", kind: "exam", sort_order: 1, id: 301 },
+            { group_id: "group-a", kind: "practical", sort_order: 1, id: 101, max_marks: 100 },
+            { group_id: "group-a", kind: "practical", sort_order: 2, id: 102, max_marks: 100 },
+            { group_id: "group-a", kind: "practical", sort_order: 3, id: 103, max_marks: 100 },
+            { group_id: "group-a", kind: "practical", sort_order: 4, id: 104, max_marks: 100 },
+            { group_id: "group-a", kind: "test", sort_order: 1, id: 201, max_marks: 100 },
+            { group_id: "group-a", kind: "test", sort_order: 2, id: 202, max_marks: 100 },
+            { group_id: "group-a", kind: "test", sort_order: 3, id: 203, max_marks: 100 },
+            { group_id: "group-a", kind: "exam", sort_order: 1, id: 301, max_marks: 100 },
           ],
           rowCount: 8,
         };

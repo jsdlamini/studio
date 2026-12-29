@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { db, ensureMigrated } from "@/lib/db";
+import { escapeHtml, sendEmail } from "@/lib/email";
 import { allows, getProjectAccess } from "@/lib/project-access";
 
 export const runtime = "nodejs";
@@ -9,56 +10,28 @@ function jsonError(msg: string, status: number) {
   return Response.json({ error: msg }, { status });
 }
 
-function escapeHtml(value: string) {
-  return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
-
 async function sendInviteEmail(to: string, projectName: string, accessLevel: string, inviterName: string, shareId: string) {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) {
-    return { ok: false, detail: "RESEND_API_KEY is not configured." };
-  }
-
-  const fromEmail = process.env.RESEND_FROM_EMAIL || "Studio <invites@spanway.si>";
   const appUrl = process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL || "https://studio.spanway.si";
   const accessLabel = accessLevel === "admin" ? "Admin (full access)" : accessLevel === "write" ? "Write (can edit)" : "Read-only";
   const projectUrl = shareId
     ? `${appUrl}/research-studio?share=${encodeURIComponent(shareId)}`
     : `${appUrl}/research-studio`;
 
-  try {
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: [to],
-        subject: `${inviterName} invited you to collaborate on "${projectName}"`,
-        html: `
-          <div style="font-family: Inter, -apple-system, sans-serif; color: #0f172a; line-height: 1.6">
-            <h2 style="margin: 0 0 12px">You've been invited to collaborate</h2>
-            <p><strong>${escapeHtml(inviterName)}</strong> invited you to <strong>${escapeHtml(projectName)}</strong> with <strong>${accessLabel}</strong> access.</p>
-            <p>Click below to open the project:</p>
-            <p style="margin: 20px 0">
-              <a href="${projectUrl}" style="background:#4ade80;color:#0f172a;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:600">Open ${escapeHtml(projectName)}</a>
-            </p>
-            <p style="color:#64748b;font-size:13px">Sign in with <strong>${escapeHtml(to)}</strong> to access the shared project.</p>
-          </div>
-        `,
-      }),
-    });
-
-    if (!response.ok) {
-      const detail = await response.text();
-      return { ok: false, detail: `Resend ${response.status}: ${detail.slice(0, 500)}` };
-    }
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, detail: error instanceof Error ? error.message : "Email send failed." };
-  }
+  return sendEmail({
+    to,
+    subject: `${inviterName} invited you to collaborate on "${projectName}"`,
+    html: `
+      <div style="font-family: Inter, -apple-system, sans-serif; color: #0f172a; line-height: 1.6">
+        <h2 style="margin: 0 0 12px">You've been invited to collaborate</h2>
+        <p><strong>${escapeHtml(inviterName)}</strong> invited you to <strong>${escapeHtml(projectName)}</strong> with <strong>${accessLabel}</strong> access.</p>
+        <p>Click below to open the project:</p>
+        <p style="margin: 20px 0">
+          <a href="${projectUrl}" style="background:#4ade80;color:#0f172a;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:600">Open ${escapeHtml(projectName)}</a>
+        </p>
+        <p style="color:#64748b;font-size:13px">Sign in with <strong>${escapeHtml(to)}</strong> to access the shared project.</p>
+      </div>
+    `,
+  });
 }
 
 export async function GET(request: Request) {
