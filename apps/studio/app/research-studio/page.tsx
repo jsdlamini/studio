@@ -1367,6 +1367,47 @@ export default function ResearchStudioPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Opening the editor is a step in the browser's history, so a phone's back
+  // button or swipe returns to the projects instead of leaving the Studio.
+  const editorStepRef = useRef(false);
+  useEffect(() => {
+    if (workspaceScreen !== "editor") return;
+    // After Next.js has set up its own history handling.
+    const timer = setTimeout(() => {
+      const url = new URL(window.location.href);
+      // From a link to one project or problem, back is the page with the link.
+      if (url.searchParams.get("view") === "editor" || url.searchParams.has("project") || url.searchParams.has("challenge")) return;
+      url.searchParams.set("view", "editor");
+      url.hash = "";
+      window.history.pushState({}, "", url);
+      editorStepRef.current = true;
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [workspaceScreen]);
+  const followHistory = useEffectEvent((event: PopStateEvent) => {
+    const { pathname, searchParams: query } = new URL(window.location.href);
+    if (pathname !== "/" && pathname !== "/research-studio") return; // Leaving for another page.
+    const view = query.get("view");
+    editorStepRef.current = view === "editor";
+    if ((view === "editor") === (workspaceScreen === "editor")) return;
+    // Both steps are this same page. After a refresh Next.js would load it again
+    // while it is changing, so it only hears of the new address, below.
+    event.stopImmediatePropagation();
+    if (view === "editor") {
+      // Forward again, unless that project has been deleted since.
+      if (savedProjects.some((p) => p.id === activeProjectId)) {
+        setWorkspaceScreen("editor");
+        window.history.replaceState({}, "", window.location.href);
+      } else navigateScreen("projects");
+    } else if (view === "learn") navigateScreen("learn");
+    else showProjectsBoard();
+  });
+  useEffect(() => {
+    const follow = (event: PopStateEvent) => followHistory(event);
+    window.addEventListener("popstate", follow, true);
+    return () => window.removeEventListener("popstate", follow, true);
+  }, []);
+
   // Hide the global site footer while the editor is open to maximise space.
   useEffect(() => {
     if (workspaceScreen === "editor") {
@@ -5376,8 +5417,19 @@ export default function ResearchStudioPage() {
     );
   }
 
-  /** Back from the editor, to the card of the project that was open. */
+  /** Back from the editor. Where opening it added a step to the browser's
+   *  history, take that step back, so the arrow and the phone's own back agree. */
   function openProjectsBoard() {
+    if (editorStepRef.current) window.history.back();
+    else showProjectsBoard();
+  }
+
+  /** The projects, at the card of the project that was open. */
+  function showProjectsBoard() {
+    // A project still on its way would pull the reader back into the editor.
+    loadProjectEpochRef.current += 1;
+    openingRef.current = null;
+    setOpeningProjectId("");
     const from = savedProjects.find((p) => p.id === activeProjectId);
     if (from) {
       // A search or a closed folder would hide the card.
@@ -5390,12 +5442,14 @@ export default function ResearchStudioPage() {
 
   function navigateScreen(screen: "projects" | "editor" | "learn", section = "") {
     setReturnedFrom("");
+    editorStepRef.current = false;
     setWorkspaceScreen(screen);
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
       url.searchParams.set("view", screen);
       // Otherwise a refresh would open that project again, or jump to an old section.
       url.searchParams.delete("project");
+      url.searchParams.delete("challenge");
       url.hash = section;
       window.history.replaceState({}, "", url);
     }
