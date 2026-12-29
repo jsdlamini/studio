@@ -1,6 +1,6 @@
 # Second update of 29 December 2026: instructions for the Pi agent
 
-Deploy the current `main` to the server. **Use only this file.** It covers pull requests 2 to 17, so it works whether or
+Deploy the current `main` to the server. **Use only this file.** It covers pull requests 2 to 19, so it works whether or
 not you already deployed the first update (`docs/UPDATE-2026-12-29.md`, pull requests 2 to 8). If you did not, skip that
 file and do everything here, once.
 
@@ -19,6 +19,8 @@ You already know the local repository, the remote and how you reach the server. 
 | 14, 16 | Your projects shows at once. Adding a picture keeps the project's other pictures | Nothing extra |
 | 15 | New admin dashboard with correct numbers | One new database index |
 | 17 | Two rounds of student warning emails no longer block each other | Nothing extra |
+| 18 | The old PDF tools are gone from the admin dashboard | Nothing extra |
+| 19 | Admins can email the most frequent users about the new addresses | One new table. Sending needs Resend, see step 1 |
 
 - No new setting in `.env` is required. `CROSSREF_MAILTO` is optional: leave it unless the person gives you an address.
 - The app changes the database by itself, on the first request that needs it. There is no migration command to run.
@@ -43,6 +45,10 @@ SELECT count(*) FROM information_schema.columns WHERE table_name = 'wiserfiles_c
 SQL
 ```
 
+- Emails need two settings that should already be in `.env`. This prints only whether the key is there, and the sender:
+  `grep -q '^RESEND_API_KEY=.' .env && echo "key is set"; grep '^RESEND_FROM_EMAIL=' .env`.
+  The sender must be an address at `spanway.si`. No sender line is fine too, because that is the default. If the key is
+  missing or the sender is an old address, tell the person. The rest of the update works without it.
 - In `git` mode, `DEPLOY_GIT_REF` must be `main` or not set. If it is pinned to an old commit, `deploy.sh` deploys that
   commit again.
 - The new image is bigger, because it adds XeLaTeX and LuaLaTeX. If the disk cannot hold a second image of the current
@@ -87,8 +93,8 @@ In the local repository, check what will be deployed:
 
 ```bash
 git fetch origin main
-git merge-base --is-ancestor 4946686 origin/main && echo "all merged"
-git log --first-parent --oneline 4946686..origin/main   # expect nothing, or only changes to this file
+git merge-base --is-ancestor 4fbb436 origin/main && echo "all merged"
+git log --first-parent --oneline 4fbb436..origin/main   # expect nothing, or only changes to this file
 ```
 
 If the last command lists other pull requests, this file does not cover them. Ask the person before you go on.
@@ -119,17 +125,20 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3001/api/health
 # The database changes ran. Expect 404 (no such code). 500 means they failed.
 curl -s -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:3001/api/join?code=UPDATECHECK'
 
-# Expect 5, then 1.
+# Expect 5, then 2.
 docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At' <<'SQL'
 SELECT count(*) FROM information_schema.columns WHERE (table_name, column_name) IN (
   ('wiserfiles_courses', 'photo_at'), ('wiserfiles_courses', 'period'), ('wiserfiles_courses', 'sign_emails'),
   ('wiserfiles_group_sessions', 'max_set'), ('wiserfiles_collab_presence', 'file_path'));
-SELECT count(*) FROM pg_indexes WHERE indexname = 'wiserfiles_analytics_created_idx';
+SELECT count(*) FROM pg_indexes WHERE indexname IN ('wiserfiles_analytics_created_idx', 'wiserfiles_admin_emails_user_idx');
 SQL
 
 # The new Contests page. Expect 200. The old History address goes home. Expect 307.
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3001/contests
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3001/history
+
+# The old PDF tool helper is gone. Expect 404.
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3001/api/smart-intake
 
 # A paper that picks its font, through the sandbox. Expect "x-latex-engine: XeLaTeX", then %PDF.
 curl -s -D - -o /tmp/studio-check.pdf -X POST http://127.0.0.1:3001/api/latex-compile -H 'Content-Type: application/json' \
@@ -167,6 +176,7 @@ Then ask the person to sign in and look at these:
 - In the editor, a project with its own font file makes a PDF, and a C++ program runs in the terminal.
 - **Contests** opens as a page from the top menu.
 - As an admin, `/dashboard` opens on Overview, and its System card shows the database and the code runner working.
+- On the dashboard's People page, **Email your most frequent users** opens.
 
 ## 6. Tell the person
 
@@ -175,6 +185,9 @@ From this update:
 - Visitor and page counts on the dashboard rise, because students who share a campus network are now counted one by one.
 - Pictures that projects lost before this update do not come back. They have to be added again.
 - C++ programs run slower with the memory checks. They can be turned off in the editor's View menu.
+- Some dashboard totals may drop, because visits to the old PDF tools are no longer counted. No records are deleted.
+- The deploy sends no emails to frequent users. The person sends them from the People page: first **Send this one to me**,
+  then the rest once the test arrives. `spanway.si` must be verified in Resend. Do not send any yourself.
 
 If the first update was not in yet (step 1 printed 0), also:
 
