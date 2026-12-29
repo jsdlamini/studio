@@ -32,7 +32,7 @@ export default function CourseMembersPanel({ courseId }: { courseId: number }) {
   const [role, setRole] = useState("student");
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState("");
-  const [otherCourses, setOtherCourses] = useState<{ id: number; code: string; title: string; member_count: number }[]>([]);
+  const [otherCourses, setOtherCourses] = useState<{ id: number; code: string; title: string; timing?: { name: string }; member_count: number }[]>([]);
   const [copyFrom, setCopyFrom] = useState("");
 
   const load = useCallback(async () => {
@@ -65,7 +65,7 @@ export default function CourseMembersPanel({ courseId }: { courseId: number }) {
     const res = await fetch("/api/courses", { cache: "no-store" }).catch(() => null);
     const json = res?.ok ? await res.json().catch(() => null) : null;
     setOtherCourses(
-      ((json?.courses ?? []) as { id: number; code: string; title: string; member_count: number; is_teacher: boolean }[]).filter(
+      ((json?.courses ?? []) as { id: number; code: string; title: string; timing?: { name: string }; member_count: number; is_teacher: boolean }[]).filter(
         (c) => c.is_teacher && c.id !== courseId && c.member_count > 1
       )
     );
@@ -190,7 +190,7 @@ export default function CourseMembersPanel({ courseId }: { courseId: number }) {
                   className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
                 >
                   <option value="">Choose a course</option>
-                  {otherCourses.map((c) => <option key={c.id} value={c.id}>{c.code} {c.title}</option>)}
+                  {otherCourses.map((c) => <option key={c.id} value={c.id}>{c.code} {c.title}{c.timing?.name ? `, ${c.timing.name}` : ""}</option>)}
                 </select>
               </div>
               <Button size="sm" variant="outline" disabled={busy || !copyFrom} onClick={() => void copyStudents()}>Copy students</Button>

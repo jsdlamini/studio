@@ -3,6 +3,7 @@ import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 import { webAddress } from "@/lib/course-notes";
 import { answerQuiz, courseAccess, isStaff, listTeaching, mySessions } from "@/lib/course-teaching";
 import { db } from "@/lib/db";
+import { closedToStudents } from "@/lib/course-period-store";
 import { newStamps } from "@/lib/stamps";
 
 export const runtime = "nodejs";
@@ -41,6 +42,8 @@ export async function POST(request: Request) {
   const access = await courseAccess(userId, courseId);
   if (!access) return jsonError("You are not a member of this course.", 403);
   const id = Number(body.id) || 0;
+  const closed = isStaff(access) ? null : await closedToStudents(courseId);
+  if (closed) return jsonError(closed, 403);
 
   // ── Anyone in the course ──
   if (body.action === "answer-quiz") {

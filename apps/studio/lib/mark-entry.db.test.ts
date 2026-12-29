@@ -3,13 +3,14 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
-const session = vi.hoisted(() => ({ userId: "" }));
+const session = vi.hoisted(() => ({ userId: "", noEmail: [] as string[] }));
 vi.mock("@clerk/nextjs/server", () => ({ auth: async () => ({ userId: session.userId || null }) }));
 vi.mock("@/lib/user-roles", async () => {
   const { db } = await import("./db");
   return {
     getUserRole: async () => "user",
     isCourseTeacher: async (user: string, course: number) => (await db.query(`SELECT 1 FROM wiserfiles_courses WHERE id = $1 AND owner_id = $2`, [course, user])).rows.length > 0,
+    getEmailsForUsers: async (ids: string[]) => new Map(ids.filter((i) => !session.noEmail.includes(i)).map((i) => [i, { email: `${i}@example.com`, name: "" }])),
   };
 });
 
@@ -18,6 +19,9 @@ import { POST as assessRoute } from "@/app/api/groups/assess/route";
 import { getAssessment, getAssessmentForClass, getRosterWithMarks, getStudentScores, saveAssessment, saveAssessmentForClass, setMaxMarks } from "./assess-store";
 import { setAssessmentWindows } from "./assessment-windows";
 import { db, ensureMigrated, MIGRATIONS } from "./db";
+import { emailCourse, setSignEmails } from "./sign-emails";
+import { setStudentMarksVisibility, DEFAULT_STUDENT_MARKS_VISIBILITY } from "./student-marks-visibility";
+import { startCycle } from "./course-period-store";
 import { switchGroup } from "./groups-store";
 
 const id = () => randomUUID().slice(0, 12);
@@ -137,7 +141,7 @@ describe.skipIf(!process.env.DATABASE_URL)("mark entry", () => {
     expect((await read(a)).status).toBe(403);
     const { json } = await read(owner);
     expect(json.total).toBe(2);
-    expect(json.signs.map((s: { student: { studentId: string }; reasons: string[] }) => [s.student.studentId, s.reasons])).toEqual([[a, ["Average 30% so far", "Not handed in: Past"]]]);
+    expect(json.signs.map((s: { student: { studentId: string }; reasons: { text: string }[] }) => [s.student.studentId, s.reasons.map((r) => r.text)])).toEqual([[a, ["Average 30% so far", "Not handed in: Past"]]]);
   });
 
   it("answers the screen with the reason, through the route", async () => {
@@ -152,5 +156,129 @@ describe.skipIf(!process.env.DATABASE_URL)("mark entry", () => {
     expect(await post(owner, { marks })).toEqual({ status: 400, json: { error: `${a}: 780 is above 100.` } });
     expect((await post(owner, { itemId: sheet.tests[0].id, maxMarks: 800 })).status).toBe(200);
     expect((await post(owner, { marks })).status).toBe(200);
+  });
+
+  it("keeps what each test is out of in the next cycle", async () => {
+    const { owner, courseId, sheet } = await setUp();
+    await setMaxMarks({ courseId, groupId: null, itemId: sheet.tests[0].id }, 10);
+    const next = await startCycle(courseId, owner, { name: "Next", opensAt: null, closesAt: null }, { days: 0, keepStaff: false });
+    for (const sql of MIGRATIONS.filter((x) => x.includes("max_set"))) await db.query(sql);
+    expect((await getAssessmentForClass(next)).tests.map((t) => t.maxMarks)).toEqual([10, 100]);
+  });
+
+  describe("emails about warnings", () => {
+    const outbox = () => {
+      const sent: { to: string; subject: string; text?: string }[] = [];
+      let fail = false;
+      return {
+        sent,
+        breakIt: (v: boolean) => { fail = v; },
+        send: async (e: { to: string; subject: string; html: string; text?: string }) => {
+          if (fail) return { ok: false as const, detail: "down" };
+          sent.push(e);
+          return { ok: true as const };
+        },
+      };
+    };
+    const later = (courseId: number) => db.query(`UPDATE wiserfiles_sign_emails SET first_seen = first_seen - INTERVAL '61 minutes' WHERE course_id = $1`, [courseId]);
+
+    it("sends nothing until the lecturer turns it on, then once for each warning after an hour", async () => {
+      const { courseId, students: [a, b], sheet } = await setUp();
+      const box = outbox();
+      await saveAssessmentForClass([mark(sheet.tests[0].id, a, 30), mark(sheet.tests[0].id, b, 80)], courseId);
+      expect(await emailCourse(courseId, box.send, 0)).toBe(0);
+      expect((await db.query(`SELECT 1 FROM wiserfiles_sign_emails WHERE course_id = $1`, [courseId])).rows).toHaveLength(0);
+      await setSignEmails(courseId, true);
+      expect(await emailCourse(courseId, box.send, 0)).toBe(0);
+      await later(courseId);
+      // Two rounds at the same time still send one email.
+      await Promise.all([emailCourse(courseId, box.send, 0), emailCourse(courseId, box.send, 0)]);
+      expect(box.sent.map((e) => e.to)).toEqual([`${a}@example.com`]);
+      expect(box.sent[0].text).toContain("Your average so far is 30%.");
+      await later(courseId);
+      expect(await emailCourse(courseId, box.send, 0)).toBe(0);
+      // A new warning is a new email, about that alone.
+      await saveAssessmentForClass([mark(sheet.tests[1].id, a, null, true)], courseId);
+      await emailCourse(courseId, box.send, 0);
+      await later(courseId);
+      expect(await emailCourse(courseId, box.send, 0)).toBe(1);
+      expect(box.sent[1].text).toContain("absent from Test 2");
+      expect(box.sent[1].text).not.toContain("average");
+    });
+
+    it("says nothing about a mark corrected within the hour", async () => {
+      const { courseId, students: [a], sheet } = await setUp();
+      const box = outbox();
+      await setSignEmails(courseId, true);
+      await saveAssessmentForClass([mark(sheet.tests[0].id, a, 6)], courseId);
+      await emailCourse(courseId, box.send, 0);
+      await saveAssessmentForClass([mark(sheet.tests[0].id, a, 60)], courseId);
+      await later(courseId);
+      expect(await emailCourse(courseId, box.send, 0)).toBe(0);
+      // Corrected, but still low: the hour starts again.
+      await saveAssessmentForClass([mark(sheet.tests[0].id, a, 20)], courseId);
+      await emailCourse(courseId, box.send, 0);
+      await later(courseId);
+      await saveAssessmentForClass([mark(sheet.tests[0].id, a, 40)], courseId);
+      expect(await emailCourse(courseId, box.send, 0)).toBe(0);
+    });
+
+    it("never gives away marks that students can't see yet, or writes about a closed course", async () => {
+      const { courseId, students: [a], sheet } = await setUp();
+      const box = outbox();
+      await setSignEmails(courseId, true);
+      await saveAssessmentForClass([mark(sheet.tests[0].id, a, 30)], courseId);
+      const round = async () => { await emailCourse(courseId, box.send, 0); await later(courseId); return emailCourse(courseId, box.send, 0); };
+      try {
+        await setStudentMarksVisibility({ ...DEFAULT_STUDENT_MARKS_VISIBILITY, hiddenSessions: [{ kind: "test", order: 1 }] });
+        expect(await round()).toBe(0);
+        await setStudentMarksVisibility({ ...DEFAULT_STUDENT_MARKS_VISIBILITY, hiddenCa: true });
+        expect(await round()).toBe(0);
+      } finally {
+        await setStudentMarksVisibility(DEFAULT_STUDENT_MARKS_VISIBILITY);
+      }
+      await db.query(`UPDATE wiserfiles_courses SET closes_at = NOW() - INTERVAL '1 day' WHERE id = $1`, [courseId]);
+      expect(await round()).toBe(0);
+      await db.query(`UPDATE wiserfiles_courses SET closes_at = NULL WHERE id = $1`, [courseId]);
+      expect(await round()).toBe(1);
+    });
+
+    it("tries again after a failure, gives up in the end, and forgets what waits when turned off", async () => {
+      const { courseId, students: [a, b], sheet } = await setUp();
+      session.noEmail = [b];
+      const box = outbox();
+      await setSignEmails(courseId, true);
+      await saveAssessmentForClass([mark(sheet.tests[0].id, a, 30), mark(sheet.tests[0].id, b, 30)], courseId);
+      await emailCourse(courseId, box.send, 0);
+      await later(courseId);
+      box.breakIt(true);
+      expect(await emailCourse(courseId, box.send, 0)).toBe(0);
+      box.breakIt(false);
+      expect(await emailCourse(courseId, box.send, 0)).toBe(1);
+      for (let i = 0; i < 6; i += 1) await emailCourse(courseId, box.send, 0);
+      expect((await db.query(`SELECT tries, sent_at FROM wiserfiles_sign_emails WHERE course_id = $1 AND user_id = $2`, [courseId, b])).rows).toEqual([{ tries: 5, sent_at: null }]);
+      await setSignEmails(courseId, false);
+      expect((await db.query(`SELECT user_id FROM wiserfiles_sign_emails WHERE course_id = $1`, [courseId])).rows).toEqual([{ user_id: a }]);
+      session.noEmail = [];
+    });
+
+    it("emails at most 10 students a day, those with the most warnings first, and the rest the next day", async () => {
+      const { courseId, groups: [g], sheet } = await setUp();
+      const many = Array.from({ length: 13 }, id);
+      for (const s of many) await db.query(`INSERT INTO wiserfiles_group_members (user_id, group_id, name, surname, student_id, joined_at) VALUES ($1, $2, 'N', 'M', $1, NOW())`, [s, g]);
+      const box = outbox();
+      await setSignEmails(courseId, true);
+      const worst = many[12];
+      await saveAssessmentForClass([...many.map((s) => mark(sheet.tests[0].id, s, 30)), mark(sheet.tests[1].id, worst, null, true)], courseId);
+      await emailCourse(courseId, box.send, 0);
+      await later(courseId);
+      await Promise.all([emailCourse(courseId, box.send, 0), emailCourse(courseId, box.send, 0)]);
+      expect(box.sent).toHaveLength(10);
+      expect(box.sent[0].to).toBe(`${worst}@example.com`);
+      expect(await emailCourse(courseId, box.send, 0)).toBe(0);
+      await db.query(`UPDATE wiserfiles_sign_emails SET sent_at = sent_at - INTERVAL '25 hours' WHERE course_id = $1`, [courseId]);
+      expect(await emailCourse(courseId, box.send, 0)).toBe(3);
+      expect(new Set(box.sent.map((e) => e.to)).size).toBe(13);
+    });
   });
 });

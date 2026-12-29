@@ -2,7 +2,7 @@ import { auth } from "@clerk/nextjs/server";
 import { cp } from "node:fs/promises";
 import { join } from "node:path";
 import { db, ensureMigrated } from "@/lib/db";
-import { isCourseTeacher } from "@/lib/user-roles";
+import { isCourseMember, isCourseTeacher } from "@/lib/user-roles";
 import {
   forkResearchProjectForUser,
   listResearchProjectsForCourse,
@@ -21,19 +21,6 @@ function jsonError(msg: string, status: number) {
 function sanitizeRelPath(value: string): string {
   const parts = value.replace(/\\/g, "/").split("/").filter((p) => p && p !== "." && p !== "..");
   return parts.join("/");
-}
-
-// A course's membership container is its single cohort. Mirror the active
-// membership check used by GET /api/courses and the materials route.
-async function isActiveMember(userId: string, courseId: number): Promise<boolean> {
-  const member = await db.query(
-    `SELECT 1 FROM wiserfiles_enrollments e
-     JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
-     WHERE c.course_id = $1 AND e.user_id = $2 AND e.status = 'active'
-     LIMIT 1`,
-    [courseId, userId]
-  );
-  return member.rows.length > 0;
 }
 
 function starterSummary(project: StoredResearchProjectWithOwner, viewerId: string) {
@@ -107,7 +94,7 @@ export async function GET(request: Request) {
   if (!course.rows.length) return jsonError("Course not found.", 404);
 
   const isTeacher = await isCourseTeacher(userId, courseId);
-  if (!isTeacher && !(await isActiveMember(userId, courseId))) {
+  if (!isTeacher && !(await isCourseMember(userId, courseId))) {
     return jsonError("You are not a member of this course.", 403);
   }
 
@@ -137,7 +124,7 @@ export async function POST(request: Request) {
   if (!course.rows.length) return jsonError("Course not found.", 404);
 
   const isTeacher = await isCourseTeacher(userId, courseId);
-  if (!isTeacher && !(await isActiveMember(userId, courseId))) {
+  if (!isTeacher && !(await isCourseMember(userId, courseId))) {
     return jsonError("You are not a member of this course.", 403);
   }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { averageSoFar, checkPaste, doubtfulMarks, doubtfulMaximums, filterStudents, findStudents, missingMarks, readMark, readPaste, unusualMark, type Mark, type Sheet } from "./mark-check";
-import { earlySigns } from "./early-signs";
+import { earlySigns, signEmail } from "./early-signs";
 
 const student = (name: string, surname: string, studentId: string) => ({ userId: `u-${studentId}`, name, surname, studentId, programme: "" });
 const nomcebo = student("Nomcebo", "Dlamini", "202304417");
@@ -85,6 +85,11 @@ describe("safety check", () => {
     expect(doubtfulMaximums(s)).toEqual([{ item: test1, highest: 9 }]);
     expect(doubtfulMaximums({ ...s, tests: [{ ...test1, maxMarks: 10 }] })).toEqual([]);
   });
+  it("does not suggest changing marks when it is the maximum that is wrong", () => {
+    const five = Array.from({ length: 5 }, (_, i) => student("S", String(i), `90${i}`));
+    const s = sheet(five.flatMap((x, i) => [m(1, x, 5 + i), m(2, x, 70), m(11, x, 14)]), { students: five });
+    expect(doubtfulMarks(s)).toEqual([]);
+  });
   it("names who is missing once most of the class is marked", () => {
     expect(missingMarks(sheet([m(1, nomcebo, 50), m(1, bongani, null, true)]))).toEqual([{ item: test1, students: [thandeka] }]);
     expect(missingMarks(sheet([m(1, nomcebo, 50)]))).toEqual([]);
@@ -100,11 +105,17 @@ describe("averageSoFar and early signs", () => {
     expect(averageSoFar(sheet([m(1, nomcebo, 70), m(2, nomcebo, null, true)]), nomcebo.studentId)).toBe(35);
   });
   it("gives each reason, most reasons first, and leaves out students doing fine", () => {
-    const signs = earlySigns(sheet([m(1, nomcebo, 75), m(2, nomcebo, 41), m(1, thandeka, 80), m(2, thandeka, 82), m(1, bongani, 40), m(2, bongani, null, true)]), [{ title: "Loops", userIds: [bongani.userId] }]);
-    expect(signs.map((s) => [s.student.surname, s.reasons])).toEqual([
+    const signs = earlySigns(sheet([m(1, nomcebo, 75), m(2, nomcebo, 41), m(1, thandeka, 80), m(2, thandeka, 82), m(1, bongani, 40), m(2, bongani, null, true)]), [{ id: 5, title: "Loops", canStillHandIn: true, userIds: [bongani.userId] }]);
+    expect(signs.map((s) => [s.student.surname, s.reasons.map((r) => r.text)])).toEqual([
       ["Mamba", ["Average 20% so far", "Absent from Test 2", "Not handed in: Loops"]],
       ["Dlamini", ["Dropped from 75% to 41% in Test 2"]],
     ]);
+  });
+  it("words the student's email kindly, with no marks in the subject", () => {
+    const [sign] = earlySigns(sheet([m(1, nomcebo, 75), m(2, nomcebo, 41)]), [{ id: 5, title: "Loops", canStillHandIn: false, userIds: [nomcebo.userId] }]);
+    const email = signEmail({ code: "CSC213", title: "Programming" }, "Nomcebo", sign.reasons.map((r) => r.message));
+    expect(email.subject).toBe("CSC213: a note about your progress");
+    expect(email.messages).toEqual(["Your score dropped from 75% to 41% in Test 2.", "You didn’t hand in “Loops” on time, and you risk losing those marks."]);
   });
   it("says nothing before there is anything to go by", () => {
     expect(earlySigns(sheet([]), [])).toEqual([]);

@@ -18,6 +18,7 @@ vi.mock("@/lib/db", () => ({
 
 vi.mock("@/lib/user-roles", () => ({
   isCourseTeacher: isCourseTeacherMock,
+  isCourseMember: async () => (await dbQueryMock()).rows.length > 0,
 }));
 
 vi.mock("@/lib/research-project-store", () => ({

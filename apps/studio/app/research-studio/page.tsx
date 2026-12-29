@@ -3644,7 +3644,7 @@ export default function ResearchStudioPage() {
   const [newProjectError, setNewProjectError] = useState("");
   const [newProjectCourseId, setNewProjectCourseId] = useState<number | null>(null);
   const [projectCourseId, setProjectCourseId] = useState<number | null>(null);
-  const [myCourses, setMyCourses] = useState<Array<{ id: number; code: string; title: string; institution: string }>>([]);
+  const [myCourses, setMyCourses] = useState<Array<{ id: number; code: string; title: string; timing?: { name: string }; institution: string }>>([]);
 
   // Pre-tag a new project to a course and open the dialog when arriving via
   // ?newProject=1&courseId=<id> (the course panel's "Add starter project").
@@ -5243,7 +5243,7 @@ export default function ResearchStudioPage() {
               >
                 <option value="">Unassigned</option>
                 {myCourses.map((c) => (
-                  <option key={c.id} value={c.id}>{c.code} · {c.title}</option>
+                  <option key={c.id} value={c.id}>{c.code} · {c.title}{c.timing?.name ? `, ${c.timing.name}` : ""}</option>
                 ))}
               </select>
               <p className="text-xs text-muted-foreground">Tag this project to one of your courses.</p>

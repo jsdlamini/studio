@@ -116,6 +116,10 @@ export const ASSISTANT_GROUP_STAFF_BACKFILL = `
   WHERE e.role = 'assistant' AND e.status = 'active'
   ON CONFLICT (group_id, user_id) DO NOTHING`;
 
+/** For queries that join an enrollment `e` to its course `co`: staff can prepare
+ *  a course before it opens, and students see it from its first day. */
+export const VISIBLE_TO_MEMBER = `(e.role <> 'student' OR co.opens_at IS NULL OR co.opens_at <= NOW())`;
+
 export const MIGRATIONS: string[] = [
   `CREATE TABLE IF NOT EXISTS wiserfiles_research_projects (
     user_id TEXT NOT NULL,
@@ -502,14 +506,20 @@ export const MIGRATIONS: string[] = [
   // duplicate-safe: re-runs on each deploy and inserts any missing members
   // without overwriting existing enrollments or inventing Clerk user ids.
   `INSERT INTO wiserfiles_courses (code, title, institution, owner_id)
-   VALUES ('CSC111', 'Introduction to Computer Science', 'UNESWA', 'system')
-   ON CONFLICT (code, institution) DO NOTHING`,
+   SELECT 'CSC111', 'Introduction to Computer Science', 'UNESWA', 'system'
+   WHERE NOT EXISTS (SELECT 1 FROM wiserfiles_courses WHERE code = 'CSC111' AND institution = 'UNESWA')`,
 
   `INSERT INTO wiserfiles_cohorts (name, join_code, slug, course_id, created_by)
    SELECT 'CSC111', NULL, 'csc111', c.id, 'system'
    FROM wiserfiles_courses c
    WHERE c.code = 'CSC111' AND c.institution = 'UNESWA'
-     AND NOT EXISTS (SELECT 1 FROM wiserfiles_cohorts WHERE slug = 'csc111')`,
+     AND NOT EXISTS (SELECT 1 FROM wiserfiles_cohorts WHERE slug = 'csc111')
+   ORDER BY c.id LIMIT 1`,
+
+  // A group belongs to one course. Added before the seed below, which needs to
+  // tell this course's groups from every other course's. Null only for groups
+  // from before courses existed; those are backfilled further down.
+  `ALTER TABLE wiserfiles_groups ADD COLUMN IF NOT EXISTS course_id INTEGER REFERENCES wiserfiles_courses(id) ON DELETE CASCADE`,
 
   // Map each group member's student number to their Clerk user id via the
   // existing enrollment roster first, else fall back to the group member's own
@@ -524,7 +534,9 @@ export const MIGRATIONS: string[] = [
           ch.id, 'student', 'active', gm.student_id
    FROM wiserfiles_group_members gm
    JOIN wiserfiles_cohorts ch ON ch.slug = 'csc111'
+   JOIN wiserfiles_groups g ON g.id = gm.group_id
    WHERE gm.user_id IS NOT NULL AND gm.user_id <> ''
+     AND (g.course_id IS NULL OR g.course_id = ch.course_id)
    ON CONFLICT (user_id, cohort_id) DO NOTHING`,
 
   // Enrol assistants as assessors (they assess but do not create/manage).
@@ -541,14 +553,12 @@ export const MIGRATIONS: string[] = [
    SELECT ch.id, gm.student_id
    FROM wiserfiles_group_members gm
    JOIN wiserfiles_cohorts ch ON ch.slug = 'csc111'
+   JOIN wiserfiles_groups g ON g.id = gm.group_id
    WHERE (gm.user_id IS NULL OR gm.user_id = '') AND gm.student_id <> ''
+     AND (g.course_id IS NULL OR g.course_id = ch.course_id)
    ON CONFLICT (cohort_id, student_id) DO NOTHING`,
 
   // ── Phase 3: practical groups are sub-groupings within a course ──
-  // A group belongs to exactly one course (nullable only for pre-migration
-  // rows, which are backfilled below).
-  `ALTER TABLE wiserfiles_groups ADD COLUMN IF NOT EXISTS course_id INTEGER REFERENCES wiserfiles_courses(id) ON DELETE CASCADE`,
-
   // Staff assignment: an assistant or lecturer is assigned to one or more
   // groups to teach/assess. Admin bypasses this (assesses everything).
   `CREATE TABLE IF NOT EXISTS wiserfiles_group_staff (
@@ -562,7 +572,7 @@ export const MIGRATIONS: string[] = [
   // Backfill the existing (previously global) practical groups under CSC111,
   // resolved by code so the course id can differ between environments.
   `UPDATE wiserfiles_groups
-   SET course_id = (SELECT id FROM wiserfiles_courses WHERE code = 'CSC111' AND institution = 'UNESWA' LIMIT 1)
+   SET course_id = (SELECT id FROM wiserfiles_courses WHERE code = 'CSC111' AND institution = 'UNESWA' ORDER BY id LIMIT 1)
    WHERE course_id IS NULL`,
 
   // Enrol any assistant-enrolled-in-a-course-cohort into every group of that
@@ -770,6 +780,35 @@ export const MIGRATIONS: string[] = [
     stamp TEXT NOT NULL,
     earned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (user_id, stamp)
+  )`,
+
+  // ── When a course runs ──────────────────────────────────────────
+  // No dates: always open. A new cycle is a new course row that points at the
+  // last one, so earlier students, work and marks are never touched. The same
+  // code may be used once for each period, the name of a cycle.
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS period TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS opens_at TIMESTAMPTZ`,
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS closes_at TIMESTAMPTZ`,
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS previous_id INTEGER REFERENCES wiserfiles_courses(id) ON DELETE SET NULL`,
+  // When the earlier cycle was due to close before this one took over, so that
+  // deleting this one before it opens puts that back.
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS previous_closes_at TIMESTAMPTZ`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS wiserfiles_courses_code_period_key ON wiserfiles_courses (code, institution, period)`,
+  `ALTER TABLE wiserfiles_courses DROP CONSTRAINT IF EXISTS wiserfiles_courses_code_institution_key`,
+
+  // ── Emails about early warning signs ────────────────────────────
+  // Off until the lecturer turns them on. A row for each warning, so that a
+  // student hears about it once, and not at all if the mark is corrected first.
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS sign_emails BOOLEAN NOT NULL DEFAULT FALSE`,
+  `CREATE TABLE IF NOT EXISTS wiserfiles_sign_emails (
+    course_id INTEGER NOT NULL REFERENCES wiserfiles_courses(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    sign TEXT NOT NULL,
+    message TEXT NOT NULL,
+    first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    tries INTEGER NOT NULL DEFAULT 0,
+    sent_at TIMESTAMPTZ,
+    PRIMARY KEY (course_id, user_id, sign)
   )`,
 ];
 

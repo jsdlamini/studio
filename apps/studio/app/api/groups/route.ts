@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { getUserRole, isCourseMember, isCourseTeacher, resolveUserIdByEmail, getEmailForUser } from "@/lib/user-roles";
+import { closedToStudents } from "@/lib/course-period-store";
 import {
   listGroups,
   joinGroup,
@@ -27,6 +28,9 @@ import {
   acceptGroupRequests,
   declineGroupRequest,
 } from "@/lib/groups-store";
+
+/** A closed course keeps its groups as they are. */
+const studentsStopped = async (courseId: number, isTeacher: boolean) => (isTeacher ? null : closedToStudents(courseId));
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -221,6 +225,8 @@ export async function POST(request: Request) {
     if (courseId == null) return jsonError("courseId is required.", 400);
     const isTeacher = await isCourseTeacher(userId, courseId);
     if (!isTeacher && !(await isCourseMember(userId, courseId))) return jsonError("Join this course before choosing a group.", 403);
+    const stopped = await studentsStopped(courseId, isTeacher);
+    if (stopped) return jsonError(stopped, 403);
     const details = {
       name: typeof body.name === "string" ? body.name : "",
       surname: typeof body.surname === "string" ? body.surname : "",
@@ -240,7 +246,10 @@ export async function POST(request: Request) {
     if (typeof body.toGroupId !== "string") return jsonError("Target group required.", 400);
     if (courseId == null) return jsonError("courseId is required.", 400);
     if (!(await isCourseMember(userId, courseId))) return jsonError("Join this course before choosing a group.", 403);
-    if (!(await isCourseTeacher(userId, courseId)) && (await getGroupPolicy(courseId)) === "approve") {
+    const isTeacher = await isCourseTeacher(userId, courseId);
+    const stopped = await studentsStopped(courseId, isTeacher);
+    if (stopped) return jsonError(stopped, 403);
+    if (!isTeacher && (await getGroupPolicy(courseId)) === "approve") {
       // Only someone already in a group can move; a first choice needs their details.
       const mine = (await listGroups(userId, courseId)).some((g) => g.id === groupId && g.joined);
       if (!mine) return jsonError("You are not a member of that group.", 409);

@@ -12,10 +12,17 @@ export type Assignment = {
   dueAt: string | null;
   allowLate: boolean;
   partMarks: boolean;
+  /** When the course itself closes, which ends every assignment. */
+  courseClosesAt: string | null;
 };
 
 const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
-const COLUMNS = `ps.id, ps.course_id, ps.title, ps.opens_at, ps.due_at, ps.allow_late, ps.part_marks`;
+const COLUMNS = `ps.id, ps.course_id, ps.title, ps.opens_at, ps.due_at, ps.allow_late, ps.part_marks,
+  (SELECT co.closes_at FROM wiserfiles_courses co WHERE co.id = ps.course_id) AS course_closes_at`;
+
+/** Where an assignment stands, counting the course's own last day. */
+export const assignmentState = (a: Assignment, now: number) =>
+  a.courseClosesAt && now >= Date.parse(a.courseClosesAt) ? "closed" as const : windowState(a, now);
 
 function toAssignment(r: Record<string, unknown>): Assignment {
   return {
@@ -26,6 +33,7 @@ function toAssignment(r: Record<string, unknown>): Assignment {
     dueAt: iso(r.due_at),
     allowLate: Boolean(r.allow_late),
     partMarks: Boolean(r.part_marks),
+    courseClosesAt: iso(r.course_closes_at),
   };
 }
 
@@ -151,7 +159,7 @@ export async function listAssignments(courseIds: number[], userId: string, inclu
   );
   return r.rows.map((x) => {
     const a = toAssignment(x);
-    return { ...a, total: Number(x.total), solved: Number(x.solved), state: windowState(a, Date.now()) };
+    return { ...a, total: Number(x.total), solved: Number(x.solved), state: assignmentState(a, Date.now()) };
   });
 }
 

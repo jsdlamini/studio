@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { copyFile, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { hideAnswers, quizzesIn, type Quiz } from "@/lib/course-notes";
-import { db, ensureMigrated } from "@/lib/db";
+import { db, ensureMigrated, VISIBLE_TO_MEMBER } from "@/lib/db";
 import { getEmailsForUsers, isCourseTeacher } from "@/lib/user-roles";
 
 const FILES_ROOT = join(process.env.PROJECT_ASSETS_DIR || "/app/data/assets", "course-files");
@@ -21,8 +21,8 @@ export async function courseAccess(userId: string, courseId: number): Promise<Co
   if (!course.rows.length) return null;
   if (await isCourseTeacher(userId, courseId)) return "teacher";
   const member = await db.query(
-    `SELECT e.role FROM wiserfiles_enrollments e JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
-     WHERE c.course_id = $1 AND e.user_id = $2 AND e.status = 'active' ORDER BY (e.role = 'assistant') DESC LIMIT 1`,
+    `SELECT e.role FROM wiserfiles_enrollments e JOIN wiserfiles_cohorts c ON c.id = e.cohort_id JOIN wiserfiles_courses co ON co.id = c.course_id
+     WHERE c.course_id = $1 AND e.user_id = $2 AND e.status = 'active' AND ${VISIBLE_TO_MEMBER} ORDER BY (e.role = 'assistant') DESC LIMIT 1`,
     [courseId, userId]
   );
   return member.rows.length ? (member.rows[0].role === "assistant" ? "assistant" : "student") : null;
@@ -97,24 +97,28 @@ export async function answerQuiz(courseId: number, userId: string, materialId: n
   return { correct: quiz.correct, chosen: Number(kept.rows[0].choice) };
 }
 
-/** Copies every note, link and file into another course, as drafts. */
-export async function copyMaterials(fromCourseId: number, toCourseId: number, userId: string): Promise<number> {
-  const rows = (await db.query(
-    `SELECT id, kind, title, body, topic, file_name, file_size FROM wiserfiles_course_materials WHERE course_id = $1 ORDER BY created_at, id`,
+/** Copies every note, link and file into another course: as drafts, unless the
+ *  whole course is copied and each keeps its own setting. */
+export async function copyMaterials(
+  fromCourseId: number, toCourseId: number, userId: string,
+  { client = db, keepDrafts = false }: { client?: { query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, any>[] }> }; keepDrafts?: boolean } = {} // eslint-disable-line @typescript-eslint/no-explicit-any
+): Promise<number> {
+  const rows = (await client.query(
+    `SELECT id, kind, title, body, topic, is_draft, file_name, file_size FROM wiserfiles_course_materials WHERE course_id = $1 ORDER BY created_at, id`,
     [fromCourseId]
   )).rows;
   let copied = 0;
   for (const r of rows) {
-    const made = await db.query(
+    const made = await client.query(
       `INSERT INTO wiserfiles_course_materials (course_id, author_id, kind, title, body, topic, is_draft, file_name, file_size, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8, clock_timestamp()) RETURNING id`,
-      [toCourseId, userId, r.kind, r.title, r.body, r.topic, r.file_name, r.file_size]
+       VALUES ($1, $2, $3, $4, $5, $6, $9, $7, $8, clock_timestamp()) RETURNING id`,
+      [toCourseId, userId, r.kind, r.title, r.body, r.topic, r.file_name, r.file_size, !keepDrafts || r.is_draft]
     );
     if (r.kind === "file") {
       await mkdir(courseFolder(toCourseId), { recursive: true });
       const done = await copyFile(materialFile(fromCourseId, r.id), materialFile(toCourseId, made.rows[0].id)).then(() => true, () => false);
       if (!done) {
-        await db.query(`DELETE FROM wiserfiles_course_materials WHERE id = $1`, [made.rows[0].id]);
+        await client.query(`DELETE FROM wiserfiles_course_materials WHERE id = $1`, [made.rows[0].id]);
         continue;
       }
     }
@@ -181,8 +185,9 @@ export async function mySessions(userId: string): Promise<(Session & { courseId:
   await ensureMigrated();
   const r = await db.query(
     `SELECT s.*, c.code FROM wiserfiles_course_sessions s JOIN wiserfiles_courses c ON c.id = s.course_id
-     WHERE c.owner_id = $1 OR EXISTS (SELECT 1 FROM wiserfiles_enrollments e JOIN wiserfiles_cohorts ch ON ch.id = e.cohort_id
-       WHERE ch.course_id = c.id AND e.user_id = $1 AND e.status = 'active')`,
+     WHERE (c.closes_at IS NULL OR c.closes_at > NOW()) AND (c.opens_at IS NULL OR c.opens_at <= NOW())
+       AND (c.owner_id = $1 OR EXISTS (SELECT 1 FROM wiserfiles_enrollments e JOIN wiserfiles_cohorts ch ON ch.id = e.cohort_id
+         WHERE ch.course_id = c.id AND e.user_id = $1 AND e.status = 'active'))`,
     [userId]
   );
   return r.rows.map((x) => ({ ...toSession(x), courseId: Number(x.course_id), courseCode: String(x.code) }));
