@@ -30,12 +30,11 @@ type Props = {
   onNewProject: () => void;
   /** Open Learn; with resume, straight into the next exercise. */
   onLearn: (resume: boolean) => void;
-  onContests: () => void;
   /** The projects section. */
   children: ReactNode;
 };
 
-export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProject, onLearn, onContests, children }: Props) {
+export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProject, onLearn, children }: Props) {
   const { user } = useUser();
   const [greeting, setGreeting] = useState("Welcome");
   const [progress, setProgress] = useState<LearnProgress | null>(null);
@@ -100,7 +99,7 @@ export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProj
             {show.learn ? <button type="button" onClick={() => onLearn(false)}>Learn</button> : null}
             <a href="#courses">Courses</a>
             <a href="#projects">Projects</a>
-            {show.contests ? <button type="button" onClick={onContests}>Contests</button> : null}
+            {show.contests ? <a href="/contests">Contests</a> : null}
             {isSignedIn && !teacher ? <a href="/stamps">Stamps</a> : null}
             {isAdmin ? <a href="/dashboard">Dashboard</a> : null}
           </nav>

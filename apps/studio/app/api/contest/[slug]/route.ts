@@ -20,7 +20,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
 
   const contest = await db.query(
     `SELECT c.id, c.name, c.slug, c.description, c.starts_at, c.ends_at, c.scoring_mode, c.is_public, c.prizes, c.join_code, c.created_by, c.freeze_at, c.team_mode,
-            (SELECT COUNT(*)::int FROM wiserfiles_enrollments e WHERE e.cohort_id = c.id AND e.status = 'active') AS member_count
+            (SELECT COUNT(*)::int FROM wiserfiles_enrollments e WHERE e.cohort_id = c.id AND e.status = 'active' AND e.role = 'student') AS member_count
      FROM wiserfiles_cohorts c WHERE c.slug = $1`,
     [slug]
   );
@@ -70,7 +70,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
   const scoringMode = row.scoring_mode || "solve";
   const teamMode = Boolean(row.team_mode);
   const freezeAt = row.freeze_at || null;
-  const frozen = freezeAt ? new Date(freezeAt).getTime() < Date.now() : false;
+  const ended = row.ends_at ? new Date(row.ends_at).getTime() < Date.now() : false;
+  // A frozen board opens up again when the contest ends.
+  const frozen = freezeAt ? !ended && new Date(freezeAt).getTime() < Date.now() : false;
 
   const board = teamMode
     ? (scoringMode === "icpc"

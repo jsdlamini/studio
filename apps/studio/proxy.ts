@@ -10,6 +10,11 @@ const PUBLIC_PATHS = [
 export default clerkMiddleware(async (_auth, req) => {
   const path = req.nextUrl.pathname;
 
+  // Contests used to open over the front page. Old links go to the page itself.
+  if ((path === "/" || path === "/research-studio") && req.nextUrl.searchParams.get("view") === "contests") {
+    return NextResponse.redirect(new URL("/contests", req.url));
+  }
+
   // The studio homepage lives at `/` itself. Rewrite `/` to the Research
   // Studio route so the address bar stays `/` while the `/research-studio`
   // content is served — for both signed-in and signed-out visitors. The

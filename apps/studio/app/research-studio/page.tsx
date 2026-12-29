@@ -13,6 +13,7 @@ import dynamic from "next/dynamic";
 import { getTemplateBySlug, RESEARCH_TEMPLATES, type ResearchTemplate } from "@/lib/research-templates";
 import { textChange, resolveEditorTheme, type EditorLanguage, type EditorThemeChoice, LatexEditor, EDITOR_THEMES, type EditorThemeId, type EditorFindRange } from "@/components/latex-editor";
 import { explainError } from "@/lib/error-help";
+import { practicePlace, problemTitle } from "@/lib/contest-text";
 import { latexProblems, runProblems, type Problem } from "@/lib/problems";
 import { applyDraft, readDraft, writeDraft } from "@/lib/editor-draft";
 import { mergeText } from "@/lib/text-merge";
@@ -61,9 +62,8 @@ import type { PdfHighlight } from "@/components/pdf-preview";
 const PdfPreview = dynamic(() => import("@/components/pdf-preview"), { ssr: false });
 
 // Lazy-load other heavy, on-demand dependencies so they stay out of the
-// initial studio bundle (dialogs, equations, markdown, QR codes, confetti).
+// initial studio bundle (dialogs, equations, markdown, confetti).
 const ReactMarkdown = dynamic(() => import("react-markdown"), { ssr: false });
-const QRCodeSVG = dynamic(() => import("qrcode.react").then((m) => m.QRCodeSVG), { ssr: false });
 
 let swalModulePromise: Promise<any> | null = null;
 function getSwalModule(): Promise<any> {
@@ -1115,9 +1115,6 @@ export default function ResearchStudioPage() {
       const urlView = new URLSearchParams(window.location.search).get("view");
       if (urlView === "learn" || urlView === "projects") return urlView;
       if (urlView === "editor") return "editor";
-      // "contests" opens the Challenges dialog on the projects screen rather
-      // than forcing the editor open.
-      if (urlView === "contests") return "projects";
       const saved = localStorage.getItem("wiserfiles-workspace");
       return saved ? (JSON.parse(saved) as "projects" | "editor" | "learn") : initialState.workspaceScreen;
     } catch { return initialState.workspaceScreen; }
@@ -1208,6 +1205,9 @@ export default function ResearchStudioPage() {
   }, [githubResult]);
 
   // Deep link: open a specific challenge in the editor (?challenge=<slug>).
+  // It waits for the account's projects, which would otherwise replace it.
+  const [linkedChallenge, setLinkedChallenge] = useState<(typeof challenges)[number] | null>(null);
+  const [projectsReady, setProjectsReady] = useState(false);
   useEffect(() => {
     if (!challengeParam) return;
     let cancelled = false;
@@ -1215,21 +1215,29 @@ export default function ResearchStudioPage() {
       try {
         const res = await fetch("/api/challenges");
         const data = (await res.json().catch(() => null)) as { challenges?: typeof challenges } | null;
+        if (cancelled) return;
         const list = data?.challenges || [];
         const ch = list.find((c) => c.slug === challengeParam);
-        if (cancelled) return;
         if (ch) {
           setWorkspaceScreen("editor");
           setChallenges(list);
-          void solveChallenge(ch);
+          setLinkedChallenge(ch);
         } else {
-          setCompileNotice(`Challenge "${challengeParam}" not found.`);
+          showToast(res.status === 401 ? "Sign in to open this problem." : "This problem could not be found.", "error");
         }
-      } catch { /* ignore */ }
+      } catch {
+        if (!cancelled) showToast("The problem could not be loaded. Check your connection and try again.", "error");
+      }
     })();
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [challengeParam]);
+  useEffect(() => {
+    if (!linkedChallenge || !projectsReady) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLinkedChallenge(null);
+    solveChallenge(linkedChallenge);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedChallenge, projectsReady]);
 
   // Load shared project on mount
   useEffect(() => {
@@ -1334,14 +1342,6 @@ export default function ResearchStudioPage() {
   useEffect(() => {
     try { localStorage.setItem("wiserfiles-workspace", JSON.stringify(workspaceScreen)); } catch {}
   }, [workspaceScreen]);
-
-  // Open the contests panel when the page is opened with ?view=contests.
-  useEffect(() => {
-    if (searchParams.get("view") === "contests") {
-      void openChallengesPanel("cohorts");
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // Land straight on the practical-group choices when shared via
   // ?groups=open (e.g. /research-studio?view=projects&groups=open).
@@ -3257,6 +3257,7 @@ export default function ResearchStudioPage() {
 
         if (!projects.length) {
           setCompileNotice("Create a project to start syncing this workspace to your account.");
+          setProjectsReady(true);
           return;
         }
 
@@ -3270,6 +3271,7 @@ export default function ResearchStudioPage() {
         );
 
         applySyncedProjects(hydratedProjects, "Projects synced from your account.");
+        setProjectsReady(true);
 
         const active = hydratedProjects.find((p) => p.id === targetId);
         if (active) warnOnUnrecoverableAssets(active.entries, "Synced project.");
@@ -3277,6 +3279,7 @@ export default function ResearchStudioPage() {
         const message = error instanceof Error ? error.message : "Could not sync your account projects.";
         if (isAccountSyncUnavailableMessage(message)) {
           setAccountSyncUnavailable(true);
+          setProjectsReady(true);
           setCompileNotice("Account storage unavailable on this deployment.");
           return;
         }
@@ -3289,6 +3292,8 @@ export default function ResearchStudioPage() {
           retryTimer = setTimeout(() => {
             if (!cancelled) void hydrateFromServer();
           }, 2000 * retryAttempts);
+        } else if (!cancelled) {
+          setProjectsReady(true);
         }
       }
     }
@@ -3837,7 +3842,7 @@ export default function ResearchStudioPage() {
   const [pushProgress, setPushProgress] = useState<number | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [challengesOpen, setChallengesOpen] = useState(false);
-  const [challengeTab, setChallengeTab] = useState<"challenges" | "cohorts" | "leaderboard" | "progress">("challenges");
+  const [challengeTab, setChallengeTab] = useState<"challenges" | "leaderboard">("challenges");
   const [challenges, setChallenges] = useState<Array<{ id: number; slug: string; language: string; difficulty: string; points: number; statement_md: string; starter_code: string; test_mode: string; sample_input: string; hints: string[]; hint_cost: number }>>([]);
   const [activeChallenge, setActiveChallenge] = useState<{ id: number; slug: string; language: string; statement_md: string; test_mode: string; sample_input: string; hints: string[]; hint_cost: number } | null>(null);
   const [hintText, setHintText] = useState("");
@@ -3858,7 +3863,6 @@ export default function ResearchStudioPage() {
   const [studentIdLocked, setStudentIdLocked] = useState(false);
   const [optInBusy, setOptInBusy] = useState(false);
   const [joinCode, setJoinCode] = useState("");
-  const [progressData, setProgressData] = useState<{ challenges: Array<{ id: number; slug: string; language: string }>; members: Array<{ userId: string; displayName: string; statuses: string[] }> } | null>(null);
   const [contestsData, setContestsData] = useState<{ contests: Array<{ id: number; name: string; join_code: string; slug: string | null; description: string; starts_at: string | null; ends_at: string | null; freeze_at: string | null; scoring_mode: string; is_public: boolean; team_mode: boolean; prizes: Array<{ place: number; label: string }> | null; member_count: number; challenge_count: number; created_by: string }>; myCohortId: number; enrollments: Array<{ cohort_id: number; role: string; status: string; student_id: string | null }> } | null>(null);
 
   // Load contest + leaderboard context while a challenge is being worked on.
@@ -3877,23 +3881,6 @@ export default function ResearchStudioPage() {
     () => leaderboard?.entries.find((e) => e.userId === userId)?.points ?? 0,
     [leaderboard, userId]
   );
-  const [newContestName, setNewContestName] = useState("");
-  const [newContestDesc, setNewContestDesc] = useState("");
-  const [newContestStartsAt, setNewContestStartsAt] = useState("");
-  const [newContestEndsAt, setNewContestEndsAt] = useState("");
-  const [newContestScoring, setNewContestScoring] = useState<"solve" | "icpc">("solve");
-  const [newContestPublic, setNewContestPublic] = useState(false);
-  const [newContestTeamMode, setNewContestTeamMode] = useState(false);
-  const [showHostForm, setShowHostForm] = useState(false);
-  const [teamName, setTeamName] = useState("");
-  const [teamCode, setTeamCode] = useState("");
-  const [teamBusy, setTeamBusy] = useState(false);
-  const [newContestPrizes, setNewContestPrizes] = useState("");
-  const [cohortBusy, setCohortBusy] = useState(false);
-  const [manageContest, setManageContest] = useState<{ id: number; slug: string | null; name: string } | null>(null);
-  const [manageSlugs, setManageSlugs] = useState<Set<string>>(new Set());
-  const [manageBusy, setManageBusy] = useState(false);
-
   async function githubSettings() {
     if (!userId) return;
     setGithubTokenInput("");
@@ -4099,7 +4086,7 @@ export default function ResearchStudioPage() {
     }
   }
 
-  async function openChallengesPanel(tab: "challenges" | "cohorts" | "leaderboard" | "progress" = "challenges") {
+  async function openChallengesPanel(tab: "challenges" | "leaderboard" = "challenges") {
     setChallengesOpen(true);
     setChallengeTab(tab);
     void loadLeaderboard();
@@ -4113,21 +4100,40 @@ export default function ResearchStudioPage() {
     }
   }
 
-  async function solveChallenge(ch: { id: number; slug: string; language: string; statement_md: string; starter_code: string; test_mode: string; sample_input: string; hints: string[]; hint_cost: number }) {
-    const unit = ch.test_mode === "pytest" || ch.test_mode === "doctest";
-    const path = unit ? (ch.language === "python" ? "solution.py" : "solution.cpp") : ch.language === "python" ? "main.py" : "main.cpp";
-    const entry = { path, kind: "file" as const, content: ch.starter_code };
-    setProjectEntries((prev) => (prev.some((e) => e.path === path) ? prev.map((e) => (e.path === path ? entry : e)) : [...prev, entry]));
+  // Each problem is a file in one practice project per language, so opening one
+  // never touches the person's own projects, and earlier answers are kept.
+  function solveChallenge(ch: { id: number; slug: string; language: string; statement_md: string; starter_code: string; test_mode: string; sample_input: string; hints: string[]; hint_cost: number }) {
+    const { project, path } = practicePlace(ch.slug, ch.language);
+    const starter: ProjectEntry = { path, kind: "file", content: ch.starter_code };
+    const withFile = (entries: ProjectEntry[]) => (entries.some((e) => e.path === path) ? entries : [...entries, starter]);
+    const isOpen = projectName === project && Boolean(activeProjectId);
+    const saved = isOpen ? null : savedProjectSnapshots.find((p) => p.name === project);
+    if (!isOpen) {
+      if (draftTimerRef.current) flushDraft();
+      const snapshot: SavedProjectData = saved ?? {
+        id: makeProjectId(),
+        name: project,
+        entries: [starter],
+        selectedPath: path,
+        lastCompileAt: "Not compiled yet",
+        updatedAt: new Date().toISOString(),
+        editorMode: ch.language === "python" ? "python" : "cpp",
+      };
+      if (!saved) {
+        persistProjectSnapshot(snapshot);
+        queueServerProjectSync(snapshot);
+      }
+      openSavedProject(snapshot);
+    }
+    setProjectEntries(withFile);
     setSelectedPath(path);
     setEditorMode(ch.language === "python" ? "python" : "cpp");
     setActiveChallenge({ id: ch.id, slug: ch.slug, language: ch.language, statement_md: ch.statement_md, test_mode: ch.test_mode, sample_input: ch.sample_input, hints: ch.hints, hint_cost: ch.hint_cost });
     setChallengeResults(null);
     setHintText("");
     setChallengesOpen(false);
-    // Starting a challenge needs the editor; switching here keeps the dialog
-    // viewable from the projects screen until the user commits.
     setWorkspaceScreen("editor");
-    setCompileNotice(`Challenge loaded: ${ch.slug}. Edit your code, then click "Submit for grading" to earn points.`);
+    setCompileNotice(`Problem opened: ${problemTitle(ch.slug)}. Edit your code, then click "Submit for grading" to earn points.`);
   }
 
   async function revealHint() {
@@ -4154,9 +4160,11 @@ export default function ResearchStudioPage() {
     setChallengeBusy(true);
     setChallengeResults(null);
     try {
-      const files = projectEntries.filter((e) => e.kind === "file").map((e) => ({ path: e.path, content: e.content }));
       const unit = activeChallenge.test_mode === "pytest" || activeChallenge.test_mode === "doctest";
       const mainPath = unit ? (activeChallenge.language === "python" ? "solution.py" : "solution.cpp") : activeChallenge.language === "python" ? "main.py" : "main.cpp";
+      const answer = projectEntries.find((e) => e.kind === "file" && e.path === practicePlace(activeChallenge.slug, activeChallenge.language).path);
+      if (!answer) throw new Error("This problem's file is no longer in the open project. Open the problem again.");
+      const files = [{ path: mainPath, content: answer.content }];
       const res = await fetch("/api/challenges/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -4270,166 +4278,6 @@ export default function ResearchStudioPage() {
       const data = (await res.json().catch(() => null)) as typeof contestsData | null;
       setContestsData(data);
     } catch { /* ignore */ }
-  }
-
-  async function createContest() {
-    const name = newContestName.trim();
-    if (!name) {
-      setCompileNotice("Enter a contest name.");
-      return;
-    }
-    setCohortBusy(true);
-    try {
-      const prizes = newContestPrizes
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .map((line, i) => ({ place: i + 1, label: line }));
-      const res = await fetch("/api/cohorts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "create",
-          name,
-          description: newContestDesc.trim(),
-          startsAt: newContestStartsAt || null,
-          endsAt: newContestEndsAt || null,
-          scoringMode: newContestScoring,
-          isPublic: newContestPublic,
-          teamMode: newContestTeamMode,
-          prizes,
-        }),
-      });
-      const data = (await res.json().catch(() => null)) as { contest?: { name: string; join_code: string; slug: string }; error?: string } | null;
-      if (data?.error) {
-        setCompileNotice(data.error);
-        return;
-      }
-      setNewContestName("");
-      setNewContestDesc("");
-      setNewContestStartsAt("");
-      setNewContestEndsAt("");
-      setNewContestPrizes("");
-      setCompileNotice(`Contest created — invite code ${data?.contest?.join_code}.`);
-      trackStudioEvent("contest-create", name);
-      await loadContests();
-    } catch {
-      setCompileNotice("Could not create contest.");
-    } finally {
-      setCohortBusy(false);
-    }
-  }
-
-  async function openManageContest(c: { id: number; slug: string | null; name: string }) {
-    setManageContest(c);
-    setManageSlugs(new Set());
-    // Make sure the global challenge list is loaded for the picker.
-    if (!challenges.length) {
-      try {
-        const res = await fetch("/api/challenges");
-        const data = (await res.json().catch(() => null)) as { challenges?: typeof challenges } | null;
-        if (data?.challenges) setChallenges(data.challenges);
-      } catch { /* ignore */ }
-    }
-    if (c.slug) {
-      try {
-        const res = await fetch(`/api/contest/${c.slug}`);
-        const data = (await res.json().catch(() => null)) as { challenges?: Array<{ slug: string }> } | null;
-        if (data?.challenges) setManageSlugs(new Set(data.challenges.map((ch) => ch.slug)));
-      } catch { /* ignore */ }
-    }
-  }
-
-  function toggleManageSlug(slug: string) {
-    setManageSlugs((prev) => {
-      const next = new Set(prev);
-      if (next.has(slug)) next.delete(slug);
-      else next.add(slug);
-      return next;
-    });
-  }
-
-  async function updateContestField(contestId: number, fields: Record<string, unknown>) {
-    try {
-      const res = await fetch("/api/cohorts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "update", contestId, ...fields }),
-      });
-      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
-      if (data?.error) showToast(data.error, "error");
-      else showToast(fields.endsAt ? "Contest closed." : fields.freezeAt ? "Leaderboard frozen." : "Contest updated.", "success");
-      await loadContests();
-    } catch {
-      showToast("Could not update contest.", "error");
-    }
-  }
-
-  async function saveContestProblems() {
-    if (!manageContest) return;
-    setManageBusy(true);
-    try {
-      await fetch("/api/cohorts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "setChallenges", contestId: manageContest.id, challengeSlugs: [...manageSlugs] }),
-      });
-      setCompileNotice("Problems updated.");
-      setManageContest(null);
-      await loadContests();
-    } catch {
-      showToast("Could not update problems.", "error");
-    } finally {
-      setManageBusy(false);
-    }
-  }
-
-  async function createTeam(contestId: number) {
-    const name = teamName.trim();
-    if (!name) { setCompileNotice("Enter a team name."); return; }
-    setTeamBusy(true);
-    try {
-      const res = await fetch("/api/teams", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "create", contestId, name }) });
-      const data = (await res.json().catch(() => null)) as { team?: { name: string; join_code: string }; error?: string } | null;
-      if (data?.error) setCompileNotice(data.error);
-      else { setTeamName(""); setCompileNotice(`Team created — share team code ${data?.team?.join_code}.`); }
-    } catch { setCompileNotice("Could not create team."); }
-    finally { setTeamBusy(false); }
-  }
-
-  async function joinTeam(contestId: number) {
-    const code = teamCode.trim();
-    if (!code) return;
-    setTeamBusy(true);
-    try {
-      const res = await fetch("/api/teams", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "join", contestId, joinCode: code }) });
-      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
-      if (data?.error) setCompileNotice(data.error);
-      else { setTeamCode(""); setCompileNotice("Team joined."); }
-    } catch { setCompileNotice("Could not join team."); }
-    finally { setTeamBusy(false); }
-  }
-
-  async function loadProgress() {
-    try {
-      const me = await fetch("/api/cohorts");
-      const myCohorts = (await me.json().catch(() => null)) as { myCohortId?: number } | null;
-      const cohortId = myCohorts?.myCohortId;
-      if (!cohortId) {
-        setProgressData(null);
-        setCompileNotice("You're not in a contest yet.");
-        return;
-      }
-      const res = await fetch(`/api/cohorts/progress?cohortId=${cohortId}`);
-      const data = (await res.json().catch(() => null)) as { error?: string; challenges: Array<{ id: number; slug: string; language: string }>; members: Array<{ userId: string; displayName: string; statuses: string[] }> } | null;
-      if (data?.error) {
-        setCompileNotice(data.error);
-        return;
-      }
-      setProgressData(data);
-    } catch {
-      setCompileNotice("Could not load progress.");
-    }
   }
 
   async function pushToGithub() {
@@ -4820,7 +4668,10 @@ export default function ResearchStudioPage() {
       setCompileNotice("Could not load this project. It may be corrupted or removed.");
       return;
     }
+    openSavedProject(saved);
+  }
 
+  function openSavedProject(saved: SavedProjectData) {
     if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
 
     const epoch = ++loadProjectEpochRef.current;
@@ -5471,17 +5322,6 @@ export default function ResearchStudioPage() {
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
       url.searchParams.set("view", screen);
-      window.history.replaceState({}, "", url);
-    }
-  }
-
-  function navigateContests() {
-    // Open the Challenges/Contests dialog on the current screen — do not force
-    // the editor open; the user may just close the dialog.
-    void openChallengesPanel("cohorts");
-    if (typeof window !== "undefined") {
-      const url = new URL(window.location.href);
-      url.searchParams.set("view", "contests");
       window.history.replaceState({}, "", url);
     }
   }
@@ -7243,7 +7083,7 @@ export default function ResearchStudioPage() {
               {activeChallenge ? (
                 <>
                   <DialogHeader>
-                    <DialogTitle>{activeChallenge.slug}</DialogTitle>
+                    <DialogTitle>{problemTitle(activeChallenge.slug)}</DialogTitle>
                     <DialogDescription>{activeChallenge.language.toUpperCase()} challenge</DialogDescription>
                   </DialogHeader>
                   <div className="max-h-64 overflow-y-auto rounded-lg border p-3 text-sm challenge-markdown">
@@ -7294,9 +7134,8 @@ export default function ResearchStudioPage() {
                   </DialogHeader>
                   <div className="mb-3 flex gap-1.5">
                     <Button variant={challengeTab === "challenges" ? "default" : "outline"} size="sm" onClick={() => setChallengeTab("challenges")}>Challenges</Button>
-                    <Button variant={challengeTab === "cohorts" ? "default" : "outline"} size="sm" onClick={() => { setChallengeTab("cohorts"); void loadContests(); }}>Contests</Button>
                     <Button variant={challengeTab === "leaderboard" ? "default" : "outline"} size="sm" onClick={() => { setChallengeTab("leaderboard"); void loadLeaderboard(); }}>Leaderboard</Button>
-                    <Button variant={challengeTab === "progress" ? "default" : "outline"} size="sm" onClick={() => { setChallengeTab("progress"); void loadProgress(); }}>Results</Button>
+                    <Button variant="outline" size="sm" render={<a href="/contests" target="_blank" rel="noreferrer" />} nativeButton={false}>Contests</Button>
                   </div>
     
                   {challengeTab === "challenges" ? (
@@ -7322,7 +7161,7 @@ export default function ResearchStudioPage() {
                             >
                               <span className="flex items-center gap-2">
                                 <span className="w-5 shrink-0 text-xs text-muted-foreground">{i + 1}</span>
-                                <span className="font-semibold">{ch.slug}</span>
+                                <span className="font-semibold">{problemTitle(ch.slug)}</span>
                               </span>
                               <span className="flex items-center gap-2 text-xs text-muted-foreground">
                                 <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${difficultyBadgeClass(ch.difficulty)}`}>{ch.difficulty}</span>
@@ -7332,124 +7171,7 @@ export default function ResearchStudioPage() {
                           ))
                       )}
                     </div>
-                  ) : challengeTab === "cohorts" ? (
-                    <div className="space-y-3">
-                      <div className="rounded-lg border border-border p-3">
-                        <p className="text-sm font-semibold">Join a contest</p>
-                        <div className="mt-1.5 flex gap-2">
-                          <input value={joinCode} onChange={(e) => setJoinCode(e.target.value)} placeholder="Invite code from the host" className="h-9 flex-1 rounded-md border bg-background px-2 text-sm" />
-                          <Button size="sm" onClick={() => void joinContest()}>Join</Button>
-                        </div>
-                      </div>
-    
-                      <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-semibold">
-                        <input type="checkbox" checked={showHostForm} onChange={(e) => setShowHostForm(e.target.checked)} /> Host a contest
-                      </label>
-                      {showHostForm ? (
-                        <div className="rounded-lg border border-border p-3">
-                          <p className="text-sm font-semibold">Host a contest</p>
-                          <div className="mt-1.5 space-y-2">
-                            <input value={newContestName} onChange={(e) => setNewContestName(e.target.value)} placeholder="Contest name — e.g. Friday Night Sprint" className="h-9 w-full rounded-md border bg-background px-2 text-sm" />
-                            <input value={newContestDesc} onChange={(e) => setNewContestDesc(e.target.value)} placeholder="Description (optional)" className="h-9 w-full rounded-md border bg-background px-2 text-sm" />
-                            <div className="flex gap-2">
-                              <input type="datetime-local" value={newContestStartsAt} onChange={(e) => setNewContestStartsAt(e.target.value)} className="h-9 flex-1 rounded-md border bg-background px-2 text-sm" aria-label="Starts at" />
-                              <input type="datetime-local" value={newContestEndsAt} onChange={(e) => setNewContestEndsAt(e.target.value)} className="h-9 flex-1 rounded-md border bg-background px-2 text-sm" aria-label="Ends at" />
-                            </div>
-                            <div className="flex flex-wrap items-center gap-4">
-                              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                                <input type="checkbox" checked={newContestPublic} onChange={(e) => setNewContestPublic(e.target.checked)} /> Public page
-                              </label>
-                              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                                <input type="checkbox" checked={newContestTeamMode} onChange={(e) => setNewContestTeamMode(e.target.checked)} /> Team contest
-                              </label>
-                              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                                Scoring
-                                <select value={newContestScoring} onChange={(e) => setNewContestScoring(e.target.value as "solve" | "icpc")} className="h-8 rounded-md border bg-background px-1 text-xs">
-                                  <option value="solve">Most points</option>
-                                  <option value="icpc">ICPC (penalty)</option>
-                                </select>
-                              </label>
-                            </div>
-                            <textarea value={newContestPrizes} onChange={(e) => setNewContestPrizes(e.target.value)} placeholder={"Prizes — one per line\ne.g. 1st place — $100\n2nd place — $50"} rows={3} className="w-full rounded-md border bg-background px-2 py-1 text-sm" />
-                            <Button size="sm" onClick={() => void createContest()} disabled={cohortBusy}>{cohortBusy ? "Creating…" : "Create contest"}</Button>
-                          </div>
-                        </div>
-                      ) : null}
-    
-                      <div className="max-h-64 space-y-1.5 overflow-y-auto">
-                        {!contestsData ? (
-                          <p className="text-sm text-muted-foreground">Loading…</p>
-                        ) : contestsData.contests.length === 0 ? (
-                          <p className="text-sm text-muted-foreground">No contests yet — host one or join with a code.</p>
-                        ) : (
-                          contestsData.contests.map((c) => {
-                            const mine = contestsData.enrollments.some((e) => e.cohort_id === c.id);
-                            return (
-                              <div key={c.id} className="rounded-lg border px-3 py-2 text-sm">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="font-semibold">{c.name}</span>
-                                  <span className="flex items-center gap-2">
-                                    {c.join_code ? <span className="font-mono text-xs text-muted-foreground">{c.join_code}</span> : null}
-                                    {c.slug && c.join_code ? (
-                                      <QRCodeSVG value={`${(process.env.NEXT_PUBLIC_SITE_URL || "").replace(/\/$/, "")}/contest/${c.slug}?code=${c.join_code}`} size={72} bgColor="#ffffff" fgColor="#000000" title="Scan to join" />
-                                    ) : null}
-                                  </span>
-                                </div>
-                                <div className="text-xs text-muted-foreground">
-                                  {c.challenge_count} problem{c.challenge_count === 1 ? "" : "s"} · {c.member_count} competitor{c.member_count === 1 ? "" : "s"}
-                                  {c.team_mode ? " · team contest" : ""}
-                                  {mine ? " · you're in" : ""}
-                                  {c.starts_at ? ` · ${new Date(c.starts_at).toLocaleString()}` : ""}
-                                  {c.ends_at && new Date(c.ends_at).getTime() < Date.now() ? <span className="text-rose-500"> · closed</span> : null}
-                                  {c.freeze_at && new Date(c.freeze_at).getTime() < Date.now() ? <span className="text-amber-500"> · frozen</span> : null}
-                                </div>
-                                {c.prizes && c.prizes.length ? (
-                                  <div className="mt-1 text-xs text-amber-500">{c.prizes.map((p) => p.label).join(" · ")}</div>
-                                ) : null}
-                                {c.team_mode && mine ? (
-                                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                                    <input value={teamName} onChange={(e) => setTeamName(e.target.value)} placeholder="Team name" className="h-7 w-28 rounded-md border bg-background px-2 text-xs" />
-                                    <Button size="sm" variant="outline" onClick={() => void createTeam(c.id)} disabled={teamBusy}>Create team</Button>
-                                    <input value={teamCode} onChange={(e) => setTeamCode(e.target.value)} placeholder="Team code" className="h-7 w-24 rounded-md border bg-background px-2 text-xs" />
-                                    <Button size="sm" variant="outline" onClick={() => void joinTeam(c.id)} disabled={teamBusy}>Join</Button>
-                                  </div>
-                                ) : null}
-                                {c.slug && c.is_public ? (
-                                  <a href={`/contest/${c.slug}`} target="_blank" rel="noreferrer" className="mt-1 inline-block text-xs text-blue-500 hover:underline">Public page ↗</a>
-                                ) : null}
-                                {c.created_by === userId ? (
-                                  <div className="mt-2 flex flex-wrap gap-1.5">
-                                    <Button size="sm" variant="outline" onClick={() => void updateContestField(c.id, { endsAt: new Date().toISOString() })}>Close now</Button>
-                                    <Button size="sm" variant="outline" onClick={() => void updateContestField(c.id, { freezeAt: new Date().toISOString() })}>Freeze</Button>
-                                    <Button size="sm" variant="outline" onClick={() => void openManageContest(c)}>Problems</Button>
-                                  </div>
-                                ) : null}
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
-                      {manageContest ? (
-                        <div className="rounded-lg border p-3">
-                          <p className="text-sm font-semibold">Problems — {manageContest.name}</p>
-                          <p className="text-xs text-muted-foreground">Check the problems in this contest. Unchecked problems won't count toward its leaderboard.</p>
-                          <div className="mt-2 max-h-48 space-y-1 overflow-y-auto">
-                            {challenges.map((ch) => (
-                              <label key={ch.id} className="flex items-center gap-2 rounded px-1 py-0.5 text-xs hover:bg-muted">
-                                <input type="checkbox" checked={manageSlugs.has(ch.slug)} onChange={() => toggleManageSlug(ch.slug)} />
-                                <span>{ch.slug}</span>
-                                <span className="text-muted-foreground">{ch.language} · {ch.difficulty} · {ch.points} pts</span>
-                              </label>
-                            ))}
-                          </div>
-                          <div className="mt-2 flex gap-2">
-                            <Button size="sm" onClick={() => void saveContestProblems()} disabled={manageBusy}>{manageBusy ? "Saving…" : "Save problems"}</Button>
-                            <Button size="sm" variant="outline" onClick={() => setManageContest(null)}>Cancel</Button>
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : challengeTab === "leaderboard" ? (
+                  ) : (
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <input
@@ -7521,37 +7243,6 @@ export default function ResearchStudioPage() {
                         )}
                       </div>
                     </div>
-                  ) : (
-                    <div className="max-h-96 overflow-auto">
-                      {!progressData ? (
-                        <p className="text-sm text-muted-foreground">Loading…</p>
-                      ) : progressData.members.length === 0 ? (
-                        <p className="text-sm text-muted-foreground">No competitors in your contest yet. Only the host can see this.</p>
-                      ) : (
-                        <table className="w-full border-collapse text-xs">
-                          <thead>
-                            <tr className="border-b text-left text-muted-foreground">
-                              <th className="py-1 pr-2">Competitor</th>
-                              {progressData.challenges.map((c) => (
-                                <th key={c.id} className="py-1 pr-2" title={c.slug}>{c.slug.replace(/^(py|cpp)-/, "")}</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {progressData.members.map((m) => (
-                              <tr key={m.userId} className="border-b">
-                                <td className="py-1 pr-2">{m.displayName}</td>
-                                {m.statuses.map((s, i) => (
-                                  <td key={i} className="py-1 pr-2 text-center" title={s}>
-                                    {s === "solved" ? "✓" : s === "attempted" ? "•" : "·"}
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      )}
-                    </div>
                   )}
                   </>
                   )}
@@ -7594,7 +7285,6 @@ export default function ResearchStudioPage() {
           }}
           onNewProject={() => createNewProject()}
           onLearn={(resume) => { setLearnResume(resume); navigateScreen("learn"); }}
-          onContests={navigateContests}
         >
         <section id="projects" className={homeStyles.section}>
         {/* Shared project banner */}
@@ -7883,7 +7573,6 @@ export default function ResearchStudioPage() {
         )}
         </section>
         </StudioHome>
-        {challengesDialog}
         {renderNewProjectDialog()}
         {groupsOpen ? (
           <Dialog open onOpenChange={(open) => { if (!open) setGroupsOpen(false); }}>
@@ -8813,10 +8502,9 @@ export default function ResearchStudioPage() {
           ...(isCodeMode ? [{
             label: "Challenges", key: "challenges", items: [
               { label: "Open Challenges", action: () => { setOpenMenu(""); void openChallengesPanel(); } },
-              { label: "Contests (join / create)", action: () => { setOpenMenu(""); void openChallengesPanel("cohorts"); } },
+              { label: "Contests", action: () => { setOpenMenu(""); window.open("/contests", "_blank"); } },
               "-",
               { label: "Leaderboard", action: () => { setOpenMenu(""); void openChallengesPanel("leaderboard"); } },
-              { label: "Results (host)", action: () => { setOpenMenu(""); void openChallengesPanel("progress"); } },
             ]
           }] as any[] : []),
           {
@@ -9247,15 +8935,15 @@ export default function ResearchStudioPage() {
 
           {/* Challenge mode banner — three-pane: statement left, controls/results right, editor below */}
           {isCodeMode && activeChallenge ? (
-            <div className="studio-challenge" style={{ borderBottom: "1px solid var(--border-color, #334155)", background: "var(--background-elevated, rgba(30, 41, 59, 0.5))", padding: "8px 12px", fontSize: 12, display: "flex", gap: 12, alignItems: "flex-start" }}>
+            <div className="studio-challenge" style={{ borderBottom: "1px solid var(--border-color, #334155)", background: "var(--surface-soft)", padding: "8px 12px", fontSize: 12, display: "flex", gap: 12, alignItems: "flex-start" }}>
               <div style={{ flex: "0 0 36%", maxHeight: 260, overflowY: "auto", paddingRight: 10, borderRight: "1px solid var(--border-color, #334155)" }}>
-                <p style={{ margin: "0 0 4px", fontWeight: 700, fontSize: 11, color: "#cbd5e1" }}>Problem — {activeChallenge.slug}</p>
+                <p style={{ margin: "0 0 4px", fontWeight: 700, fontSize: 11, color: "var(--text-secondary)" }}>{activeChallenge.language === "cpp" ? "C++" : "Python"} problem</p>
                 <div className="challenge-markdown"><ReactMarkdown>{activeChallenge.statement_md}</ReactMarkdown></div>
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <span style={{ fontWeight: 700, color: "var(--text-primary, #e2e8f0)" }}>{activeChallenge.slug}</span>
-                  <span style={{ fontSize: 11, color: "#cbd5e1" }}>{activeChallenge.language.toUpperCase()} · {activeChallenge.test_mode === "io" ? "input/output" : activeChallenge.test_mode} grading</span>
+                  <span style={{ fontWeight: 700, color: "var(--text-primary, #e2e8f0)" }}>{problemTitle(activeChallenge.slug)}</span>
+                  <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>{activeChallenge.language.toUpperCase()} · {activeChallenge.test_mode === "io" ? "input/output" : activeChallenge.test_mode} grading</span>
                   <button type="button" onClick={() => void runChallengeTests()} disabled={challengeBusy} className="studio-btn studio-btn-primary" style={{ height: 24, fontSize: 11, padding: "0 10px", background: "#4ade80", color: "#000" }}>
                     {challengeBusy ? "Grading…" : "Submit for grading"}
                   </button>
@@ -9269,15 +8957,14 @@ export default function ResearchStudioPage() {
                   ) : null}
                   <button type="button" onClick={() => { setActiveChallenge(null); setChallengeResults(null); }} className="studio-btn studio-btn-ghost" style={{ height: 24, fontSize: 11, padding: "0 8px", marginLeft: "auto" }}>Exit challenge</button>
                 </div>
-                <div style={{ margin: "6px 0 0", display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center", fontSize: 11, color: "#cbd5e1" }}>
+                <div style={{ margin: "6px 0 0", display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center", fontSize: 11, color: "var(--text-secondary)" }}>
                   {myContest ? (
                     <button
                       type="button"
                       onClick={() => {
-                        if (myContest.slug && myContest.is_public) window.open(`/contest/${myContest.slug}`, "_blank");
-                        else { setChallengesOpen(true); setChallengeTab("cohorts"); }
+                        window.open(myContest.slug ? `/contest/${myContest.slug}` : "/contests", "_blank");
                       }}
-                      style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#60a5fa", fontSize: 11 }}
+                      style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "var(--accent-color)", fontSize: 11 }}
                     >
                       Contest: {myContest.name}
                     </button>
@@ -9285,34 +8972,34 @@ export default function ResearchStudioPage() {
                   <button
                     type="button"
                     onClick={() => { setChallengesOpen(true); setChallengeTab("leaderboard"); }}
-                    style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#60a5fa", fontSize: 11 }}
+                    style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "var(--accent-color)", fontSize: 11 }}
                   >
                     Leaderboard
                   </button>
-                  <span>Your points: <strong style={{ color: "#e2e8f0" }}>{myPoints}</strong></span>
+                  <span>Your points: <strong style={{ color: "var(--text-primary)" }}>{myPoints}</strong></span>
                 </div>
                 {hintText ? (
-                  <p style={{ margin: "6px 0 0", fontSize: 11, color: "#f59e0b" }}>{hintText}</p>
+                  <p style={{ margin: "6px 0 0", fontSize: 11, color: "var(--warning-color)" }}>{hintText}</p>
                 ) : null}
-                <p style={{ margin: "4px 0 0", fontSize: 11, color: "#cbd5e1" }}>
+                <p style={{ margin: "4px 0 0", fontSize: 11, color: "var(--text-secondary)" }}>
                   Edit the starter code in the editor, then submit. Passing every hidden test awards points and ranks you on the leaderboard.
                 </p>
                 {challengeResults ? (
                   <div style={{ marginTop: 6 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span style={{ fontWeight: 600, color: challengeResults.passed ? "#4ade80" : "#f87171" }}>
+                      <span style={{ fontWeight: 600, color: challengeResults.passed ? "var(--success)" : "var(--danger-color)" }}>
                         {challengeResults.passed
                           ? `✓ Passed all ${challengeResults.total} test${challengeResults.total === 1 ? "" : "s"}${challengeResults.firstSolve ? " — first solve, points awarded!" : " — check the leaderboard."}`
                           : `✗ ${challengeResults.results.filter((r) => r.ok).length}/${challengeResults.total} test${challengeResults.total === 1 ? "" : "s"} passing`}
                       </span>
-                      <button type="button" onClick={() => setChallengeResults(null)} className="studio-btn studio-btn-ghost" style={{ height: 20, fontSize: 10, padding: "0 6px", marginLeft: "auto", color: "#cbd5e1" }}>Clear results</button>
+                      <button type="button" onClick={() => setChallengeResults(null)} className="studio-btn studio-btn-ghost" style={{ height: 20, fontSize: 10, padding: "0 6px", marginLeft: "auto", color: "var(--text-secondary)" }}>Clear results</button>
                     </div>
                     {challengeResults.results.map((r, i) => (
-                      <div key={i} style={{ marginTop: 4, padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border-color, #334155)", fontSize: 11, color: "#e2e8f0" }}>
+                      <div key={i} style={{ marginTop: 4, padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border-color, #334155)", fontSize: 11, color: "var(--text-primary)" }}>
                         <span style={{ fontWeight: 600 }}>Test {i + 1}: {r.ok ? "✓ pass" : "✗ fail"}</span>
                         {!r.ok ? (
                           <>
-                            {r.input ? <div style={{ color: "#cbd5e1" }}>input: {r.input}</div> : null}
+                            {r.input ? <div style={{ color: "var(--text-secondary)" }}>input: {r.input}</div> : null}
                             <ChallengeFailure result={r} language={activeChallenge.language} />
                           </>
                         ) : null}

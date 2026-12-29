@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { useAuth } from "@clerk/nextjs";
 import { Button } from "@wiserfiles/ui/button";
 import ReactMarkdown from "react-markdown";
+import { problemTitle } from "@/lib/contest-text";
 
 type ContestData = {
   contest: {
@@ -115,8 +117,9 @@ export default function ContestPage() {
   const { contest } = data;
 
   return (
-    <main className="mx-auto max-w-5xl px-4 py-10">
+    <main className="mx-auto w-full max-w-5xl px-4 py-10">
       <header className="mb-6">
+        <p className="mb-2 text-sm"><Link href="/contests" className="underline underline-offset-4">All contests</Link></p>
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-3xl font-bold">{contest.name}</h1>
           {contest.isHost ? (
@@ -164,7 +167,7 @@ export default function ContestPage() {
                       className={`text-left text-sm font-semibold hover:underline ${ch.solved ? "text-muted-foreground" : ""}`}
                       title="Open in editor"
                     >
-                      {ch.slug}
+                      {problemTitle(ch.slug)}
                     </button>
                     <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${ch.solved ? "bg-emerald-500/15 text-emerald-500" : "bg-slate-500/15 text-muted-foreground"}`}>
                       {ch.solved ? "✓ Solved" : "Unsolved"}
