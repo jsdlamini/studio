@@ -2,6 +2,7 @@ import { auth } from "@clerk/nextjs/server";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
 import { decodeAssetContent } from "@/lib/latex-diagnostics";
+import { isBinaryAssetPath } from "@/lib/project-assets";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -111,16 +112,20 @@ export async function POST(request: Request) {
   return Response.json({ ok: true });
 }
 
+// Removes the named pictures, and only those. A request without paths used to
+// clear the whole project, which lost every picture the caller did not have at
+// hand to send again, so it is refused.
 export async function DELETE(request: Request) {
   const { userId } = await auth();
   if (!userId) return jsonError("Sign in required.", 401);
 
-  const body = (await request.json().catch(() => null)) as { projectId?: string } | null;
-  if (!body || typeof body.projectId !== "string") return jsonError("Invalid payload.", 400);
+  const body = (await request.json().catch(() => null)) as { projectId?: unknown; paths?: unknown } | null;
+  const projectId = typeof body?.projectId === "string" ? sanitizeRelPath(body.projectId) : "";
+  if (!projectId || !Array.isArray(body?.paths)) return jsonError("Invalid payload.", 400);
 
-  await rm(join(ASSETS_ROOT, userId, sanitizeRelPath(body.projectId)), {
-    recursive: true,
-    force: true,
-  });
+  for (const path of body.paths) {
+    const safe = typeof path === "string" ? sanitizeRelPath(path) : "";
+    if (safe && isBinaryAssetPath(safe)) await rm(join(ASSETS_ROOT, userId, projectId, safe), { force: true });
+  }
   return Response.json({ ok: true });
 }

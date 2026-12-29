@@ -115,12 +115,12 @@ export async function POST(request: Request) {
       const wrong = teamId
         ? await db.query(
             `SELECT COUNT(*)::int AS n FROM wiserfiles_submissions
-             WHERE team_id = $1 AND challenge_id = $2 AND cohort_id = $3 AND passed = FALSE`,
+             WHERE team_id = $1 AND challenge_id = $2 AND cohort_id = $3 AND passed = FALSE AND practice = FALSE`,
             [teamId, body.challengeId, cohortId]
           )
         : await db.query(
             `SELECT COUNT(*)::int AS n FROM wiserfiles_submissions
-             WHERE user_id = $1 AND challenge_id = $2 AND cohort_id = $3 AND passed = FALSE`,
+             WHERE user_id = $1 AND challenge_id = $2 AND cohort_id = $3 AND passed = FALSE AND practice = FALSE`,
             [userId, body.challengeId, cohortId]
           );
       const wrongAttempts = wrong.rows[0]?.n || 0;

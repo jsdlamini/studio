@@ -218,18 +218,25 @@ export const CHALLENGE_SEED: ChallengeSeed[] = [
 // any active enrollment, then the default "general" cohort. This keeps the
 // student-facing studio (contests/leaderboard) unchanged when a course also
 // enrols them.
+//
+// A contest only counts while it is open. Before and after, solves are practice,
+// so joining one never stops a student from earning points.
 export async function resolveCohortId(userId: string): Promise<number> {
   await ensureMigrated();
   const contest = await db.query(
     `SELECT e.cohort_id FROM wiserfiles_enrollments e
      JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
      WHERE e.user_id = $1 AND e.status = 'active' AND c.course_id IS NULL
+       AND (c.starts_at IS NULL OR c.starts_at <= NOW()) AND (c.ends_at IS NULL OR c.ends_at > NOW())
      ORDER BY e.joined_at DESC LIMIT 1`,
     [userId]
   );
   if (contest.rows.length) return Number(contest.rows[0].cohort_id);
   const enrolled = await db.query(
-    `SELECT cohort_id FROM wiserfiles_enrollments WHERE user_id = $1 AND status = 'active' ORDER BY joined_at DESC LIMIT 1`,
+    `SELECT e.cohort_id FROM wiserfiles_enrollments e
+     JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
+     WHERE e.user_id = $1 AND e.status = 'active' AND c.course_id IS NOT NULL
+     ORDER BY e.joined_at DESC LIMIT 1`,
     [userId]
   );
   if (enrolled.rows.length) return Number(enrolled.rows[0].cohort_id);

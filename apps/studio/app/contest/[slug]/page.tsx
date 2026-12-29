@@ -1,12 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { useAuth } from "@clerk/nextjs";
 import { Button } from "@wiserfiles/ui/button";
 import ReactMarkdown from "react-markdown";
+import { latePlace, problemTitle } from "@/lib/contest-text";
+import type { LateStanding } from "@/lib/contest-board";
 
 type ContestData = {
+  late: LateStanding | null;
   contest: {
     id: number;
     name: string;
@@ -112,11 +116,13 @@ export default function ContestPage() {
     return <div className="mx-auto max-w-3xl px-4 py-16 text-center text-muted-foreground">Loading…</div>;
   }
 
-  const { contest } = data;
+  const { contest, late } = data;
+  const over = Boolean(contest.endsAt) && new Date(contest.endsAt!).getTime() <= Date.now();
 
   return (
-    <main className="mx-auto max-w-5xl px-4 py-10">
+    <main className="mx-auto w-full max-w-5xl px-4 py-10">
       <header className="mb-6">
+        <p className="mb-2 text-sm"><Link href="/contests" className="underline underline-offset-4">All contests</Link></p>
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-3xl font-bold">{contest.name}</h1>
           {contest.isHost ? (
@@ -146,6 +152,23 @@ export default function ContestPage() {
             <Button onClick={join} disabled={joining}>{joining ? "Joining…" : "Join this contest"}</Button>
           </div>
         ) : null}
+        {over && isLoaded && isSignedIn && !contest.isMember && !contest.isHost && (contest.isPublic || contest.canJoin) ? (
+          <div className="mt-5 rounded-xl bg-[var(--surface-soft)] p-4">
+            <p className="font-semibold">This contest has closed, but you can still try it.</p>
+            <p className="mt-1">The leaderboard won&apos;t change. Solve the problems and you will see the position your points would have given you.</p>
+            <Button className="mt-3" onClick={join} disabled={joining}>{joining ? "Joining…" : "Try it now"}</Button>
+          </div>
+        ) : late?.solvedIds.length ? (
+          <div className="mt-5 rounded-xl bg-[var(--surface-soft)] p-4">
+            <p className="text-lg font-semibold">{latePlace(late, contest.scoringMode)}</p>
+            <p className="mt-1">You solved {late.solvedIds.length} {late.solvedIds.length === 1 ? "problem" : "problems"} after the contest closed. Only you can see this, and the leaderboard has not changed.</p>
+          </div>
+        ) : late?.joinedLate ? (
+          <div className="mt-5 rounded-xl bg-[var(--surface-soft)] p-4">
+            <p className="font-semibold">You joined after the contest closed.</p>
+            <p className="mt-1">Solve a problem to see the position your points would have given you. The leaderboard won&apos;t change.</p>
+          </div>
+        ) : null}
       </header>
 
       <div className="grid gap-6 md:grid-cols-2">
@@ -155,7 +178,7 @@ export default function ContestPage() {
             {data.challenges.length === 0 ? (
               <p className="text-sm text-muted-foreground">No problems listed yet.</p>
             ) : (
-              data.challenges.map((ch) => (
+              data.challenges.map((c) => ({ ...c, solved: c.solved || Boolean(late?.solvedIds.includes(c.id)) })).map((ch) => (
                 <div key={ch.id} className={`rounded-lg border p-3 ${ch.solved ? "opacity-60" : ""}`}>
                   <div className="flex items-center justify-between gap-2">
                     <button
@@ -164,7 +187,7 @@ export default function ContestPage() {
                       className={`text-left text-sm font-semibold hover:underline ${ch.solved ? "text-muted-foreground" : ""}`}
                       title="Open in editor"
                     >
-                      {ch.slug}
+                      {problemTitle(ch.slug)}
                     </button>
                     <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${ch.solved ? "bg-emerald-500/15 text-emerald-500" : "bg-slate-500/15 text-muted-foreground"}`}>
                       {ch.solved ? "✓ Solved" : "Unsolved"}

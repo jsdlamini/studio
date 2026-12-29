@@ -13,9 +13,11 @@ import dynamic from "next/dynamic";
 import { getTemplateBySlug, RESEARCH_TEMPLATES, type ResearchTemplate } from "@/lib/research-templates";
 import { textChange, resolveEditorTheme, type EditorLanguage, type EditorThemeChoice, LatexEditor, EDITOR_THEMES, type EditorThemeId, type EditorFindRange } from "@/components/latex-editor";
 import { explainError } from "@/lib/error-help";
+import { practicePlace, problemTitle } from "@/lib/contest-text";
 import { latexProblems, runProblems, type Problem } from "@/lib/problems";
 import { applyDraft, readDraft, writeDraft } from "@/lib/editor-draft";
 import { mergeText } from "@/lib/text-merge";
+import { clearProjectList, LIST_LIMIT, mergeProjectList, readProjectList, summarizeFiles, writeProjectList, type ProjectSummary } from "@/lib/project-list";
 import { describeImport, readImportedText, rootDocument, wrapperFolder } from "@/lib/zip-project";
 import { mergeProgramFiles, toSandboxFiles, type ChangedFile } from "@/lib/sandbox-files";
 import { addToLibrary, confirmReference, libraryPath, markForReview, papersToReview, removeReference } from "@/lib/bib";
@@ -63,9 +65,8 @@ import type { PdfHighlight } from "@/components/pdf-preview";
 const PdfPreview = dynamic(() => import("@/components/pdf-preview"), { ssr: false });
 
 // Lazy-load other heavy, on-demand dependencies so they stay out of the
-// initial studio bundle (dialogs, equations, markdown, QR codes, confetti).
+// initial studio bundle (dialogs, equations, markdown, confetti).
 const ReactMarkdown = dynamic(() => import("react-markdown"), { ssr: false });
-const QRCodeSVG = dynamic(() => import("qrcode.react").then((m) => m.QRCodeSVG), { ssr: false });
 
 let swalModulePromise: Promise<any> | null = null;
 function getSwalModule(): Promise<any> {
@@ -120,13 +121,7 @@ type ProjectEntry = {
   content: string;
 };
 
-type SavedProjectMeta = {
-  id: string;
-  name: string;
-  updatedAt: string;
-  type?: EditorMode;
-  coverDataUrl?: string;
-};
+type SavedProjectMeta = ProjectSummary & { coverDataUrl?: string };
 
 type SavedProjectData = {
   id: string;
@@ -1089,7 +1084,7 @@ export default function ResearchStudioPage() {
   const initialState = useMemo(() => loadInitialResearchStudioState(), []);
   const { isLoaded: authLoaded, userId, getToken } = useAuth();
   const { user: clerkUser } = useUser();
-  const hasHydratedServerProjectsRef = useRef(false);
+  const wasSignedInRef = useRef(false);
 
   // A fresh Clerk session token per terminal request, so long-running code is
   // not cut off when the short-lived session cookie lapses. getToken() returns
@@ -1117,9 +1112,6 @@ export default function ResearchStudioPage() {
       const urlView = new URLSearchParams(window.location.search).get("view");
       if (urlView === "learn" || urlView === "projects") return urlView;
       if (urlView === "editor") return "editor";
-      // "contests" opens the Challenges dialog on the projects screen rather
-      // than forcing the editor open.
-      if (urlView === "contests") return "projects";
       const saved = localStorage.getItem("wiserfiles-workspace");
       return saved ? (JSON.parse(saved) as "projects" | "editor" | "learn") : initialState.workspaceScreen;
     } catch { return initialState.workspaceScreen; }
@@ -1210,6 +1202,9 @@ export default function ResearchStudioPage() {
   }, [githubResult]);
 
   // Deep link: open a specific challenge in the editor (?challenge=<slug>).
+  // It waits for the project list, to know if the practice project exists.
+  const [linkedChallenge, setLinkedChallenge] = useState<(typeof challenges)[number] | null>(null);
+  const [projectList, setProjectList] = useState<"loading" | "ready" | "failed">("loading");
   useEffect(() => {
     if (!challengeParam) return;
     let cancelled = false;
@@ -1217,21 +1212,29 @@ export default function ResearchStudioPage() {
       try {
         const res = await fetch("/api/challenges");
         const data = (await res.json().catch(() => null)) as { challenges?: typeof challenges } | null;
+        if (cancelled) return;
         const list = data?.challenges || [];
         const ch = list.find((c) => c.slug === challengeParam);
-        if (cancelled) return;
         if (ch) {
           setWorkspaceScreen("editor");
           setChallenges(list);
-          void solveChallenge(ch);
+          setLinkedChallenge(ch);
         } else {
-          setCompileNotice(`Challenge "${challengeParam}" not found.`);
+          showToast(res.status === 401 ? "Sign in to open this problem." : "This problem could not be found.", "error");
         }
-      } catch { /* ignore */ }
+      } catch {
+        if (!cancelled) showToast("The problem could not be loaded. Check your connection and try again.", "error");
+      }
     })();
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [challengeParam]);
+  useEffect(() => {
+    if (!linkedChallenge || projectList === "loading") return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLinkedChallenge(null);
+    void solveChallenge(linkedChallenge);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedChallenge, projectList]);
 
   // Load shared project on mount
   useEffect(() => {
@@ -1336,14 +1339,6 @@ export default function ResearchStudioPage() {
   useEffect(() => {
     try { localStorage.setItem("wiserfiles-workspace", JSON.stringify(workspaceScreen)); } catch {}
   }, [workspaceScreen]);
-
-  // Open the contests panel when the page is opened with ?view=contests.
-  useEffect(() => {
-    if (searchParams.get("view") === "contests") {
-      void openChallengesPanel("cohorts");
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // Land straight on the practical-group choices when shared via
   // ?groups=open (e.g. /research-studio?view=projects&groups=open).
@@ -1774,7 +1769,11 @@ export default function ResearchStudioPage() {
   const [equationTooltip, setEquationTooltip] = useState<{ top: number; left: number; latex: string } | null>(null);
   const [equationHtml, setEquationHtml] = useState<string>("");
   const [wordCount, setWordCount] = useState<{ words: number; chars: number; abstractWords: number }>({ words: 0, chars: 0, abstractWords: 0 });
-  const [loadingProject, setLoadingProject] = useState(false);
+  // The account's list of projects. The files of a project come when it opens.
+  const [listAttempt, setListAttempt] = useState(0);
+  const deletedProjectsRef = useRef(new Set<string>());
+  const [openingProjectId, setOpeningProjectId] = useState("");
+  const openingRef = useRef<{ id: string; done: Promise<SavedProjectData | null> } | null>(null);
   const [synctexRecords, setSynctexRecords] = useState<SynctexRecord[]>([]);
   const [synctexNotice, setSynctexNotice] = useState("");
   const [pdfHighlight, setPdfHighlight] = useState<PdfHighlight>(null);
@@ -1862,6 +1861,7 @@ export default function ResearchStudioPage() {
 
   const isSignedIn = authLoaded && Boolean(userId);
   const usesAccountStorage = isSignedIn && !accountSyncUnavailable;
+  const fetchingList = !authLoaded || (isSignedIn && projectList === "loading");
 
   const editableFiles = useMemo(
     () => projectEntries.filter((entry) => entry.kind === "file"),
@@ -2665,10 +2665,7 @@ export default function ResearchStudioPage() {
       applyEditorUpdate(nextText, end, end);
       setCompileNotice(`Picture saved as ${figurePath} and added to the text.`);
       if (userId && activeProjectId) {
-        void uploadProjectAssets(activeProjectId, [
-          ...projectEntries.filter((e) => e.kind === "file" && isBinaryAssetPath(e.path) && e.content),
-          { path: figurePath, content: base64 },
-        ]).catch(() => { /* the next compile uploads it again */ });
+        void uploadProjectAssets(activeProjectId, [{ path: figurePath, content: base64 }]).catch(() => { /* the next compile uploads it again */ });
       }
     };
     reader.readAsDataURL(image);
@@ -3041,15 +3038,11 @@ export default function ResearchStudioPage() {
     });
   }
 
-  async function fetchProjectsFromServer() {
-    const response = await fetch("/api/research-projects", { cache: "no-store" });
-    if (!response.ok) {
-      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-      throw new Error(payload?.error || "Could not load projects from your account.");
-    }
-
-    const payload = (await response.json()) as { projects?: SavedProjectData[] };
-    return Array.isArray(payload.projects) ? payload.projects : [];
+  async function fetchFromAccount<T>(path: string, timeoutMs: number, init?: RequestInit): Promise<T> {
+    const response = await fetch(`/api/research-projects${path}`, { cache: "no-store", ...init, signal: AbortSignal.timeout(timeoutMs) });
+    const payload = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
+    if (!response.ok || !payload) throw new Error(payload?.error || "Could not reach your account.");
+    return payload;
   }
 
   async function upsertProjectSnapshotToServer(snapshot: SavedProjectData) {
@@ -3081,11 +3074,8 @@ export default function ResearchStudioPage() {
       const timeout = setTimeout(() => controller.abort(), timeoutMs);
       return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timeout));
     };
-    // Clear previously stored assets first so a corrupt upload can never stick.
-    await fetchWithTimeout(
-      "/api/project-assets",
-      { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId }) }
-    ).catch(() => { /* deliberately silent: best-effort */ });
+    // Each picture replaces the stored one with the same path. The others stay:
+    // the caller may be sending only the new ones.
     // Split into batches under ~8MB of base64 each to stay under request limits.
     const batches: Array<Array<{ path: string; content: string }>> = [];
     let current: Array<{ path: string; content: string }> = [];
@@ -3112,6 +3102,16 @@ export default function ResearchStudioPage() {
         throw new Error(payload?.error || "Could not upload project images.");
       }
     }
+  }
+
+  /** Removes pictures from the account after they were deleted or renamed. */
+  async function removeStoredPictures(projectId: string, paths: string[]) {
+    if (!userId || !projectId || !paths.length) return;
+    await fetch("/api/project-assets", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ projectId, paths }),
+    }).catch(() => { /* a picture left behind does no harm */ });
   }
 
   async function deleteProjectSnapshotFromServer(projectId: string) {
@@ -3180,138 +3180,113 @@ export default function ResearchStudioPage() {
     });
   }
 
-  const applySyncedProjects = useEffectEvent((projects: SavedProjectData[], notice: string) => {
-    if (!projects.length) return;
-    const nextActive = projects.find((project) => project.id === activeProjectId) ?? projects[0];
-
-    if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
-    setSavedProjectSnapshots(projects.slice(0, 20));
-    setSavedProjects(
-      projects.map((project) => ({
-        id: project.id,
-        name: project.name,
-        updatedAt: project.updatedAt,
-        type: project.editorMode || (
-          project.entries?.some((e) => e.path.endsWith(".py")) ? "python"
-          : project.entries?.some((e) => e.path.endsWith(".cpp")) ? "cpp"
-          : "latex"
-        ),
-      })).slice(0, 20)
-    );
-    setActiveProjectId(nextActive.id);
-    setProjectName(nextActive.name);
-    setProjectEntries(openEntries(nextActive));
-    setSelectedPath(nextActive.selectedPath || "main.tex");
-    setAddFileError("");
-    setCompileBusy(false);
-    setCompiledPdfBlob(null);
-    setCompiledPdfUrl("");
-    setCoverDataUrl("");
-    setCompiledPdfFileName("compiled-main.pdf");
-    setCompileMainLog("");
-    setCompileMainLogFileName("main.log");
-    setAiFixBusy(false);
-    setAiFixError("");
-    setAiFixSummary("");
-    setAiFixSuggestions([]);
-    setLastCompileAt(nextActive.lastCompileAt || "Not compiled yet");
-    setEditorMode(nextActive.editorMode || (
-      nextActive.entries?.some((e: ProjectEntry) => e.path.endsWith(".py")) ? "python"
-      : nextActive.entries?.some((e: ProjectEntry) => e.path.endsWith(".cpp")) ? "cpp"
-      : "latex"
-    ));
-    setProjectCourseId(nextActive.courseId ?? null);
-    setCodeRunBusy(false);
-    setCompileNotice(notice);
+  const showAccountProjects = useEffectEvent((account: ProjectSummary[]) => {
+    const openedHere = new Set(savedProjectSnapshots.map((p) => p.id));
+    setSavedProjects((shown) => mergeProjectList(account, shown, openedHere, deletedProjectsRef.current));
   });
 
+  // Projects made before signing in move to the account. Any that can't be
+  // sent stay in this browser for the next visit.
+  const moveGuestProjects = useEffectEvent(async () => {
+    let raw = await loadJson("wiserfiles-guest-projects");
+    try { raw ??= localStorage.getItem("wiserfiles-guest-projects"); } catch { /* storage blocked */ }
+    if (!raw) return;
+    let left: SavedProjectData[] = [];
+    try {
+      left = (JSON.parse(raw) as SavedProjectData[]).filter((p) => p.id && p.name.trim() && p.entries.length);
+    } catch { /* unreadable, so nothing to move */ }
+    for (const project of [...left]) {
+      try {
+        await upsertProjectSnapshotToServer(project);
+        left = left.filter((p) => p !== project);
+      } catch { /* kept below */ }
+    }
+    try { localStorage.removeItem("wiserfiles-guest-projects"); } catch { /* storage blocked */ }
+    if (left.length) await persistJson("wiserfiles-guest-projects", JSON.stringify(left));
+    else await removeJson("wiserfiles-guest-projects");
+  });
+
+  // Show the list from the last visit at once, then check the account.
   useEffect(() => {
-    if (!authLoaded || !userId || hasHydratedServerProjectsRef.current) return;
-    hasHydratedServerProjectsRef.current = true;
+    if (!authLoaded) return;
+    if (!userId) {
+      clearProjectList(localStorage);
+      if (wasSignedInRef.current) {
+        wasSignedInRef.current = false;
+        /* eslint-disable react-hooks/set-state-in-effect */
+        setSavedProjects([]);
+        setSavedProjectSnapshots([]);
+        /* eslint-enable react-hooks/set-state-in-effect */
+      }
+      return;
+    }
+    wasSignedInRef.current = true;
 
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let retryAttempts = 0;
+    let retries = 0;
+    setProjectList("loading");
+    const remembered = readProjectList(localStorage, userId);
+    if (remembered.length) {
+      setSavedProjects((current) => [...current, ...remembered.filter((p) => !current.some((c) => c.id === p.id))]);
+    }
 
-    async function hydrateFromServer() {
+    async function load() {
       try {
-        // Auto-migrate guest projects to the server on sign-in (read from
-        // IndexedDB first, then the legacy localStorage copy).
-        if (typeof window !== "undefined") {
-          const guestRaw = await loadJson("wiserfiles-guest-projects");
-          const legacyRaw = (() => {
-            try { return localStorage.getItem("wiserfiles-guest-projects"); } catch { return null; }
-          })();
-          const raw = guestRaw ?? legacyRaw;
-          if (raw) {
-            try {
-              const guestProjects = (JSON.parse(raw) as SavedProjectData[]).filter(
-                (p) => p.id && p.name.trim() && p.entries.length
-              );
-              for (const project of guestProjects) {
-                try {
-                  await upsertProjectSnapshotToServer(project);
-                } catch {
-                  // skip individual failures, continue migrating the rest
-                }
-              }
-            } catch {
-              // ignore malformed guest storage
-            }
-            await removeJson("wiserfiles-guest-projects");
-            try { localStorage.removeItem("wiserfiles-guest-projects"); } catch {}
-          }
-        }
-
-        const projects = await fetchProjectsFromServer();
-
+        const { projects } = await fetchFromAccount<{ projects?: ProjectSummary[] }>("?view=list", 20_000);
         if (cancelled) return;
-
-        if (!projects.length) {
-          setCompileNotice("Create a project to start syncing this workspace to your account.");
-          return;
-        }
-
-        // Rehydrate image bytes for the project that will become active, so
-        // previews render and a later compile can re-upload its figures.
-        const targetId = projects.find((p) => p.id === activeProjectId)?.id ?? projects[0].id;
-        const hydratedProjects = await Promise.all(
-          projects.map(async (p) =>
-            p.id === targetId ? { ...p, entries: await rehydrateProjectAssets(p.id, p.entries) } : p
-          )
-        );
-
-        applySyncedProjects(hydratedProjects, "Projects synced from your account.");
-
-        const active = hydratedProjects.find((p) => p.id === targetId);
-        if (active) warnOnUnrecoverableAssets(active.entries, "Synced project.");
+        showAccountProjects(projects ?? []);
+        setProjectList("ready");
+        void moveGuestProjects();
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Could not sync your account projects.";
+        if (cancelled) return;
+        const message = error instanceof Error ? error.message : "Could not reach your account.";
         if (isAccountSyncUnavailableMessage(message)) {
           setAccountSyncUnavailable(true);
+          setProjectList("ready");
           setCompileNotice("Account storage unavailable on this deployment.");
-          return;
-        }
-        appendPreviewError(`Account sync failed: ${message}`);
-
-        // Retry a few times with backoff so a transient DB/auth blip (e.g. a
-        // brief post-deploy password mismatch) recovers without a manual reload.
-        if (!cancelled && retryAttempts < 3) {
-          retryAttempts += 1;
-          retryTimer = setTimeout(() => {
-            if (!cancelled) void hydrateFromServer();
-          }, 2000 * retryAttempts);
+        } else if (retries < 3) {
+          // A short database or sign-in fault passes without a reload.
+          retries += 1;
+          retryTimer = setTimeout(() => void load(), 2000 * retries);
+        } else {
+          setProjectList("failed");
+          appendPreviewError(`Account sync failed: ${message}`);
         }
       }
     }
-
-    void hydrateFromServer();
+    void load();
 
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [authLoaded, userId]);
+  }, [authLoaded, userId, listAttempt]);
+
+  useEffect(() => {
+    if (!userId || projectList !== "ready") return;
+    writeProjectList(localStorage, userId, savedProjects.map((p) => {
+      const opened = savedProjectSnapshots.find((s) => s.id === p.id);
+      return opened ? { ...p, ...summarizeFiles(opened.entries) } : p;
+    }));
+  }, [userId, projectList, savedProjects, savedProjectSnapshots]);
+
+  // The editor is showing but its project is not here yet: after a refresh, or
+  // from a link to one project.
+  const reopenProject = useEffectEvent(async () => {
+    if (shareId || activeChallenge || savedProjectSnapshots.some((p) => p.id === activeProjectId)) return;
+    const opening = loadSavedProject(activeProjectId);
+    const epoch = loadProjectEpochRef.current;
+    // Null with a newer epoch means something else was opened, not a failure.
+    if (!(await opening) && loadProjectEpochRef.current === epoch) leaveEmptyEditor();
+  });
+  const leaveEmptyEditor = useEffectEvent(() => {
+    if (workspaceScreen === "editor" && !projectName && !activeChallenge && !openingRef.current) navigateScreen("projects");
+  });
+  useEffect(() => {
+    if (!authLoaded || !userId || workspaceScreen !== "editor" || !activeProjectId || projectName) return;
+    void reopenProject();
+  }, [authLoaded, userId, workspaceScreen, activeProjectId, projectName]);
 
   function buildCurrentProjectSnapshot(overrides?: Partial<SavedProjectData>): SavedProjectData {
     const now = new Date().toISOString();
@@ -3331,6 +3306,7 @@ export default function ResearchStudioPage() {
   }
 
   function saveCurrentProject() {
+    if (!activeProjectId || !projectName.trim() || !projectEntries.length) return; // Nothing is open.
     try {
       const snapshot = buildCurrentProjectSnapshot();
       persistProjectSnapshot(snapshot);
@@ -3853,7 +3829,7 @@ export default function ResearchStudioPage() {
   const [pushProgress, setPushProgress] = useState<number | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [challengesOpen, setChallengesOpen] = useState(false);
-  const [challengeTab, setChallengeTab] = useState<"challenges" | "cohorts" | "leaderboard" | "progress">("challenges");
+  const [challengeTab, setChallengeTab] = useState<"challenges" | "leaderboard">("challenges");
   const [challenges, setChallenges] = useState<Array<{ id: number; slug: string; language: string; difficulty: string; points: number; statement_md: string; starter_code: string; test_mode: string; sample_input: string; hints: string[]; hint_cost: number }>>([]);
   const [activeChallenge, setActiveChallenge] = useState<{ id: number; slug: string; language: string; statement_md: string; test_mode: string; sample_input: string; hints: string[]; hint_cost: number } | null>(null);
   const [hintText, setHintText] = useState("");
@@ -3874,7 +3850,6 @@ export default function ResearchStudioPage() {
   const [studentIdLocked, setStudentIdLocked] = useState(false);
   const [optInBusy, setOptInBusy] = useState(false);
   const [joinCode, setJoinCode] = useState("");
-  const [progressData, setProgressData] = useState<{ challenges: Array<{ id: number; slug: string; language: string }>; members: Array<{ userId: string; displayName: string; statuses: string[] }> } | null>(null);
   const [contestsData, setContestsData] = useState<{ contests: Array<{ id: number; name: string; join_code: string; slug: string | null; description: string; starts_at: string | null; ends_at: string | null; freeze_at: string | null; scoring_mode: string; is_public: boolean; team_mode: boolean; prizes: Array<{ place: number; label: string }> | null; member_count: number; challenge_count: number; created_by: string }>; myCohortId: number; enrollments: Array<{ cohort_id: number; role: string; status: string; student_id: string | null }> } | null>(null);
 
   // Load contest + leaderboard context while a challenge is being worked on.
@@ -3893,23 +3868,6 @@ export default function ResearchStudioPage() {
     () => leaderboard?.entries.find((e) => e.userId === userId)?.points ?? 0,
     [leaderboard, userId]
   );
-  const [newContestName, setNewContestName] = useState("");
-  const [newContestDesc, setNewContestDesc] = useState("");
-  const [newContestStartsAt, setNewContestStartsAt] = useState("");
-  const [newContestEndsAt, setNewContestEndsAt] = useState("");
-  const [newContestScoring, setNewContestScoring] = useState<"solve" | "icpc">("solve");
-  const [newContestPublic, setNewContestPublic] = useState(false);
-  const [newContestTeamMode, setNewContestTeamMode] = useState(false);
-  const [showHostForm, setShowHostForm] = useState(false);
-  const [teamName, setTeamName] = useState("");
-  const [teamCode, setTeamCode] = useState("");
-  const [teamBusy, setTeamBusy] = useState(false);
-  const [newContestPrizes, setNewContestPrizes] = useState("");
-  const [cohortBusy, setCohortBusy] = useState(false);
-  const [manageContest, setManageContest] = useState<{ id: number; slug: string | null; name: string } | null>(null);
-  const [manageSlugs, setManageSlugs] = useState<Set<string>>(new Set());
-  const [manageBusy, setManageBusy] = useState(false);
-
   async function githubSettings() {
     if (!userId) return;
     setGithubTokenInput("");
@@ -4115,7 +4073,7 @@ export default function ResearchStudioPage() {
     }
   }
 
-  async function openChallengesPanel(tab: "challenges" | "cohorts" | "leaderboard" | "progress" = "challenges") {
+  async function openChallengesPanel(tab: "challenges" | "leaderboard" = "challenges") {
     setChallengesOpen(true);
     setChallengeTab(tab);
     void loadLeaderboard();
@@ -4129,21 +4087,45 @@ export default function ResearchStudioPage() {
     }
   }
 
+  // Each problem is a file in one practice project per language, so opening one
+  // never touches the person's own projects, and earlier answers are kept.
   async function solveChallenge(ch: { id: number; slug: string; language: string; statement_md: string; starter_code: string; test_mode: string; sample_input: string; hints: string[]; hint_cost: number }) {
-    const unit = ch.test_mode === "pytest" || ch.test_mode === "doctest";
-    const path = unit ? (ch.language === "python" ? "solution.py" : "solution.cpp") : ch.language === "python" ? "main.py" : "main.cpp";
-    const entry = { path, kind: "file" as const, content: ch.starter_code };
-    setProjectEntries((prev) => (prev.some((e) => e.path === path) ? prev.map((e) => (e.path === path ? entry : e)) : [...prev, entry]));
+    const { project, path } = practicePlace(ch.slug, ch.language);
+    const starter: ProjectEntry = { path, kind: "file", content: ch.starter_code };
+    const withFile = (entries: ProjectEntry[]) => (entries.some((e) => e.path === path) ? entries : [...entries, starter]);
+    if (projectName !== project || !activeProjectId) {
+      if (draftTimerRef.current) flushDraft();
+      const saved = savedProjects.find((p) => p.name === project);
+      if (saved) {
+        // It says why itself when the project could not be opened.
+        if (!(await loadSavedProject(saved.id))) return;
+      } else {
+        const created: SavedProjectData = {
+          id: makeProjectId(),
+          name: project,
+          entries: [starter],
+          selectedPath: path,
+          lastCompileAt: "Not compiled yet",
+          updatedAt: new Date().toISOString(),
+          editorMode: ch.language === "python" ? "python" : "cpp",
+        };
+        persistProjectSnapshot(created);
+        queueServerProjectSync(created);
+        // Drops any project still on its way, so it can't replace this one.
+        openingRef.current = null;
+        setOpeningProjectId("");
+        showProject(created, ++loadProjectEpochRef.current);
+      }
+    }
+    setProjectEntries(withFile);
     setSelectedPath(path);
     setEditorMode(ch.language === "python" ? "python" : "cpp");
     setActiveChallenge({ id: ch.id, slug: ch.slug, language: ch.language, statement_md: ch.statement_md, test_mode: ch.test_mode, sample_input: ch.sample_input, hints: ch.hints, hint_cost: ch.hint_cost });
     setChallengeResults(null);
     setHintText("");
     setChallengesOpen(false);
-    // Starting a challenge needs the editor; switching here keeps the dialog
-    // viewable from the projects screen until the user commits.
     setWorkspaceScreen("editor");
-    setCompileNotice(`Challenge loaded: ${ch.slug}. Edit your code, then click "Submit for grading" to earn points.`);
+    setCompileNotice(`Problem opened: ${problemTitle(ch.slug)}. Edit your code, then click "Submit for grading" to earn points.`);
   }
 
   async function revealHint() {
@@ -4170,9 +4152,11 @@ export default function ResearchStudioPage() {
     setChallengeBusy(true);
     setChallengeResults(null);
     try {
-      const files = projectEntries.filter((e) => e.kind === "file").map((e) => ({ path: e.path, content: e.content }));
       const unit = activeChallenge.test_mode === "pytest" || activeChallenge.test_mode === "doctest";
       const mainPath = unit ? (activeChallenge.language === "python" ? "solution.py" : "solution.cpp") : activeChallenge.language === "python" ? "main.py" : "main.cpp";
+      const answer = projectEntries.find((e) => e.kind === "file" && e.path === practicePlace(activeChallenge.slug, activeChallenge.language).path);
+      if (!answer) throw new Error("This problem's file is no longer in the open project. Open the problem again.");
+      const files = [{ path: mainPath, content: answer.content }];
       const res = await fetch("/api/challenges/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -4286,166 +4270,6 @@ export default function ResearchStudioPage() {
       const data = (await res.json().catch(() => null)) as typeof contestsData | null;
       setContestsData(data);
     } catch { /* ignore */ }
-  }
-
-  async function createContest() {
-    const name = newContestName.trim();
-    if (!name) {
-      setCompileNotice("Enter a contest name.");
-      return;
-    }
-    setCohortBusy(true);
-    try {
-      const prizes = newContestPrizes
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .map((line, i) => ({ place: i + 1, label: line }));
-      const res = await fetch("/api/cohorts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "create",
-          name,
-          description: newContestDesc.trim(),
-          startsAt: newContestStartsAt || null,
-          endsAt: newContestEndsAt || null,
-          scoringMode: newContestScoring,
-          isPublic: newContestPublic,
-          teamMode: newContestTeamMode,
-          prizes,
-        }),
-      });
-      const data = (await res.json().catch(() => null)) as { contest?: { name: string; join_code: string; slug: string }; error?: string } | null;
-      if (data?.error) {
-        setCompileNotice(data.error);
-        return;
-      }
-      setNewContestName("");
-      setNewContestDesc("");
-      setNewContestStartsAt("");
-      setNewContestEndsAt("");
-      setNewContestPrizes("");
-      setCompileNotice(`Contest created — invite code ${data?.contest?.join_code}.`);
-      trackStudioEvent("contest-create", name);
-      await loadContests();
-    } catch {
-      setCompileNotice("Could not create contest.");
-    } finally {
-      setCohortBusy(false);
-    }
-  }
-
-  async function openManageContest(c: { id: number; slug: string | null; name: string }) {
-    setManageContest(c);
-    setManageSlugs(new Set());
-    // Make sure the global challenge list is loaded for the picker.
-    if (!challenges.length) {
-      try {
-        const res = await fetch("/api/challenges");
-        const data = (await res.json().catch(() => null)) as { challenges?: typeof challenges } | null;
-        if (data?.challenges) setChallenges(data.challenges);
-      } catch { /* ignore */ }
-    }
-    if (c.slug) {
-      try {
-        const res = await fetch(`/api/contest/${c.slug}`);
-        const data = (await res.json().catch(() => null)) as { challenges?: Array<{ slug: string }> } | null;
-        if (data?.challenges) setManageSlugs(new Set(data.challenges.map((ch) => ch.slug)));
-      } catch { /* ignore */ }
-    }
-  }
-
-  function toggleManageSlug(slug: string) {
-    setManageSlugs((prev) => {
-      const next = new Set(prev);
-      if (next.has(slug)) next.delete(slug);
-      else next.add(slug);
-      return next;
-    });
-  }
-
-  async function updateContestField(contestId: number, fields: Record<string, unknown>) {
-    try {
-      const res = await fetch("/api/cohorts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "update", contestId, ...fields }),
-      });
-      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
-      if (data?.error) showToast(data.error, "error");
-      else showToast(fields.endsAt ? "Contest closed." : fields.freezeAt ? "Leaderboard frozen." : "Contest updated.", "success");
-      await loadContests();
-    } catch {
-      showToast("Could not update contest.", "error");
-    }
-  }
-
-  async function saveContestProblems() {
-    if (!manageContest) return;
-    setManageBusy(true);
-    try {
-      await fetch("/api/cohorts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "setChallenges", contestId: manageContest.id, challengeSlugs: [...manageSlugs] }),
-      });
-      setCompileNotice("Problems updated.");
-      setManageContest(null);
-      await loadContests();
-    } catch {
-      showToast("Could not update problems.", "error");
-    } finally {
-      setManageBusy(false);
-    }
-  }
-
-  async function createTeam(contestId: number) {
-    const name = teamName.trim();
-    if (!name) { setCompileNotice("Enter a team name."); return; }
-    setTeamBusy(true);
-    try {
-      const res = await fetch("/api/teams", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "create", contestId, name }) });
-      const data = (await res.json().catch(() => null)) as { team?: { name: string; join_code: string }; error?: string } | null;
-      if (data?.error) setCompileNotice(data.error);
-      else { setTeamName(""); setCompileNotice(`Team created — share team code ${data?.team?.join_code}.`); }
-    } catch { setCompileNotice("Could not create team."); }
-    finally { setTeamBusy(false); }
-  }
-
-  async function joinTeam(contestId: number) {
-    const code = teamCode.trim();
-    if (!code) return;
-    setTeamBusy(true);
-    try {
-      const res = await fetch("/api/teams", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "join", contestId, joinCode: code }) });
-      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
-      if (data?.error) setCompileNotice(data.error);
-      else { setTeamCode(""); setCompileNotice("Team joined."); }
-    } catch { setCompileNotice("Could not join team."); }
-    finally { setTeamBusy(false); }
-  }
-
-  async function loadProgress() {
-    try {
-      const me = await fetch("/api/cohorts");
-      const myCohorts = (await me.json().catch(() => null)) as { myCohortId?: number } | null;
-      const cohortId = myCohorts?.myCohortId;
-      if (!cohortId) {
-        setProgressData(null);
-        setCompileNotice("You're not in a contest yet.");
-        return;
-      }
-      const res = await fetch(`/api/cohorts/progress?cohortId=${cohortId}`);
-      const data = (await res.json().catch(() => null)) as { error?: string; challenges: Array<{ id: number; slug: string; language: string }>; members: Array<{ userId: string; displayName: string; statuses: string[] }> } | null;
-      if (data?.error) {
-        setCompileNotice(data.error);
-        return;
-      }
-      setProgressData(data);
-    } catch {
-      setCompileNotice("Could not load progress.");
-    }
   }
 
   async function pushToGithub() {
@@ -4587,8 +4411,7 @@ export default function ResearchStudioPage() {
       const added = result.entries.filter((e) => saved.includes(e.path));
       sentFilesRef.current = new Map([...sent, ...added.map((e) => [e.path, e.content] as const)]);
       if (userId && added.some((e) => isBinaryAssetPath(e.path))) {
-        // The store is replaced as a whole, so send every picture.
-        const pictures = result.entries.filter((e) => e.kind === "file" && isBinaryAssetPath(e.path) && e.content);
+        const pictures = added.filter((e) => e.kind === "file" && isBinaryAssetPath(e.path) && e.content);
         void uploadProjectAssets(projectId, pictures).catch(() => { /* a compile sends them again */ });
       }
     }
@@ -4847,16 +4670,63 @@ export default function ResearchStudioPage() {
     }
   }
 
-  async function loadSavedProject(projectId: string) {
-    const saved = savedProjectSnapshots.find((project) => project.id === projectId) || null;
-    if (!saved) {
-      setCompileNotice("Could not load this project. It may be corrupted or removed.");
-      return;
-    }
-
-    if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
-
+  /** Opens a project in the editor, fetching its files first if they are not
+   *  here yet. Answers null when it could not be opened, or when another
+   *  project was opened in the meantime. */
+  function loadSavedProject(projectId: string): Promise<SavedProjectData | null> {
+    if (openingRef.current?.id === projectId) return openingRef.current.done;
     const epoch = ++loadProjectEpochRef.current;
+    openingRef.current = null;
+    setOpeningProjectId("");
+    const here = savedProjectSnapshots.find((project) => project.id === projectId);
+    if (here) {
+      showProject(here, epoch);
+      return Promise.resolve(here);
+    }
+    if (!userId || accountSyncUnavailable) {
+      setCompileNotice("Could not load this project. It may be corrupted or removed.");
+      return Promise.resolve(null);
+    }
+    const before = activeProjectId;
+    setOpeningProjectId(projectId);
+    setCompileNotice("Opening your project…");
+    const done = fetchFromAccount<{ project: SavedProjectData }>(`/${encodeURIComponent(projectId)}`, 120_000)
+      .then(({ project }) => {
+        // A project made or imported in the meantime stays in front.
+        if (loadProjectEpochRef.current !== epoch || ![before, projectId].includes(openProjectId())) return null;
+        keepOpenWork(projectId);
+        setSavedProjectSnapshots((current) => [project, ...current.filter((p) => p.id !== project.id)].slice(0, LIST_LIMIT));
+        showProject(project, epoch);
+        return project;
+      })
+      .catch((error) => {
+        if (loadProjectEpochRef.current !== epoch) return null;
+        const message = error instanceof Error ? error.message : "Could not reach your account.";
+        setCompileNotice(`Could not open the project: ${message}`);
+        showToast("Could not open the project. Please try again.", "error");
+        return null;
+      })
+      .finally(() => {
+        if (loadProjectEpochRef.current !== epoch) return;
+        openingRef.current = null;
+        setOpeningProjectId("");
+      });
+    openingRef.current = { id: projectId, done };
+    return done;
+  }
+
+  const openProjectId = useEffectEvent(() => activeProjectId);
+
+  // Typing done in one project while the next one was loading.
+  const keepOpenWork = useEffectEvent((nextId: string) => {
+    if (activeProjectId === nextId || autoSaveStatus !== "unsaved" || !activeProjectId || !projectName.trim()) return;
+    const snapshot = buildCurrentProjectSnapshot();
+    persistProjectSnapshot(snapshot);
+    queueServerProjectSync(snapshot);
+  });
+
+  const showProject = useEffectEvent((saved: SavedProjectData, epoch: number) => {
+    if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
 
     // Open the editor immediately with the snapshot's entries; recover image
     // bytes in the background so a slow asset store never delays the editor.
@@ -4907,7 +4777,7 @@ export default function ResearchStudioPage() {
         // rehydration is best-effort; the snapshot's entries are already shown
       });
     }
-  }
+  });
 
   async function deleteSavedProject(projectId: string) {
     const target = savedProjects.find((item) => item.id === projectId);
@@ -4920,6 +4790,7 @@ export default function ResearchStudioPage() {
     );
     if (!confirmed) return;
 
+    deletedProjectsRef.current.add(projectId);
     queueServerProjectDeletion(projectId);
 
     const nextSnapshots = savedProjectSnapshots.filter((project) => project.id !== projectId);
@@ -4993,6 +4864,16 @@ export default function ResearchStudioPage() {
         };
         persistProjectSnapshot(nextSnapshot);
         queueServerProjectSync(nextSnapshot);
+      } else if (userId) {
+        // Its files are not here, so only the name is sent.
+        fetchFromAccount(`/${encodeURIComponent(projectId)}`, 20_000, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: nextName }),
+        }).catch(() => {
+          setSavedProjects((current) => current.map((item) => (item.id === projectId ? target : item)));
+          showToast("Could not rename the project. Please try again.", "error");
+        });
       }
     }
 
@@ -5508,17 +5389,6 @@ export default function ResearchStudioPage() {
     }
   }
 
-  function navigateContests() {
-    // Open the Challenges/Contests dialog on the current screen — do not force
-    // the editor open; the user may just close the dialog.
-    void openChallengesPanel("cohorts");
-    if (typeof window !== "undefined") {
-      const url = new URL(window.location.href);
-      url.searchParams.set("view", "contests");
-      window.history.replaceState({}, "", url);
-    }
-  }
-
   function navigateCourses() {
     document.getElementById("courses")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -5563,6 +5433,16 @@ export default function ResearchStudioPage() {
         return entry;
       })
     );
+
+    // Store the pictures under their new names before the old ones go.
+    const moved = projectEntries.filter((e) => e.kind === "file" && e.content && isBinaryAssetPath(e.path)
+      && (folderRename ? e.path.startsWith(target.path) : e.path === target.path));
+    if (userId && activeProjectId && moved.length) {
+      const projectId = activeProjectId;
+      void uploadProjectAssets(projectId, moved.map((e) => ({ path: `${nextBase}${e.path.slice(target.path.length)}`, content: e.content })))
+        .then(() => removeStoredPictures(projectId, moved.map((e) => e.path)))
+        .catch(() => { /* the next compile sends them; the old ones stay until then */ });
+    }
 
     setSelectedPath((current) => {
       if (!folderRename) {
@@ -5688,6 +5568,9 @@ export default function ResearchStudioPage() {
     }
 
     setProjectEntries(nextEntries);
+    void removeStoredPictures(activeProjectId, projectEntries
+      .filter((e) => e.kind === "file" && isBinaryAssetPath(e.path) && !nextEntries.includes(e))
+      .map((e) => e.path));
     if (!nextEntries.some((entry) => entry.path === selectedPath && entry.kind === "file")) {
       setSelectedPath(nextFiles[0].path);
     }
@@ -6261,7 +6144,7 @@ export default function ResearchStudioPage() {
     await openCollaborateDialog();
   }
 
-  async function downloadProjectBundle() {
+  const downloadProjectBundle = useEffectEvent(async () => {
     const zip = new JSZip();
     for (const entry of projectEntries) {
       if (entry.kind === "folder") continue;
@@ -6274,7 +6157,7 @@ export default function ResearchStudioPage() {
 
     const blob = await zip.generateAsync({ type: "blob" });
     downloadBlob(blob, `${safeProjectZipName(projectName)}.zip`);
-  }
+  });
 
   function arrayBufferToBase64(buffer: ArrayBuffer): string {
     const bytes = new Uint8Array(buffer);
@@ -7349,7 +7232,7 @@ export default function ResearchStudioPage() {
               {activeChallenge ? (
                 <>
                   <DialogHeader>
-                    <DialogTitle>{activeChallenge.slug}</DialogTitle>
+                    <DialogTitle>{problemTitle(activeChallenge.slug)}</DialogTitle>
                     <DialogDescription>{activeChallenge.language.toUpperCase()} challenge</DialogDescription>
                   </DialogHeader>
                   <div className="max-h-64 overflow-y-auto rounded-lg border p-3 text-sm challenge-markdown">
@@ -7400,9 +7283,8 @@ export default function ResearchStudioPage() {
                   </DialogHeader>
                   <div className="mb-3 flex gap-1.5">
                     <Button variant={challengeTab === "challenges" ? "default" : "outline"} size="sm" onClick={() => setChallengeTab("challenges")}>Challenges</Button>
-                    <Button variant={challengeTab === "cohorts" ? "default" : "outline"} size="sm" onClick={() => { setChallengeTab("cohorts"); void loadContests(); }}>Contests</Button>
                     <Button variant={challengeTab === "leaderboard" ? "default" : "outline"} size="sm" onClick={() => { setChallengeTab("leaderboard"); void loadLeaderboard(); }}>Leaderboard</Button>
-                    <Button variant={challengeTab === "progress" ? "default" : "outline"} size="sm" onClick={() => { setChallengeTab("progress"); void loadProgress(); }}>Results</Button>
+                    <Button variant="outline" size="sm" render={<a href="/contests" target="_blank" rel="noreferrer" />} nativeButton={false}>Contests</Button>
                   </div>
     
                   {challengeTab === "challenges" ? (
@@ -7428,7 +7310,7 @@ export default function ResearchStudioPage() {
                             >
                               <span className="flex items-center gap-2">
                                 <span className="w-5 shrink-0 text-xs text-muted-foreground">{i + 1}</span>
-                                <span className="font-semibold">{ch.slug}</span>
+                                <span className="font-semibold">{problemTitle(ch.slug)}</span>
                               </span>
                               <span className="flex items-center gap-2 text-xs text-muted-foreground">
                                 <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${difficultyBadgeClass(ch.difficulty)}`}>{ch.difficulty}</span>
@@ -7438,124 +7320,7 @@ export default function ResearchStudioPage() {
                           ))
                       )}
                     </div>
-                  ) : challengeTab === "cohorts" ? (
-                    <div className="space-y-3">
-                      <div className="rounded-lg border border-border p-3">
-                        <p className="text-sm font-semibold">Join a contest</p>
-                        <div className="mt-1.5 flex gap-2">
-                          <input value={joinCode} onChange={(e) => setJoinCode(e.target.value)} placeholder="Invite code from the host" className="h-9 flex-1 rounded-md border bg-background px-2 text-sm" />
-                          <Button size="sm" onClick={() => void joinContest()}>Join</Button>
-                        </div>
-                      </div>
-    
-                      <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-semibold">
-                        <input type="checkbox" checked={showHostForm} onChange={(e) => setShowHostForm(e.target.checked)} /> Host a contest
-                      </label>
-                      {showHostForm ? (
-                        <div className="rounded-lg border border-border p-3">
-                          <p className="text-sm font-semibold">Host a contest</p>
-                          <div className="mt-1.5 space-y-2">
-                            <input value={newContestName} onChange={(e) => setNewContestName(e.target.value)} placeholder="Contest name — e.g. Friday Night Sprint" className="h-9 w-full rounded-md border bg-background px-2 text-sm" />
-                            <input value={newContestDesc} onChange={(e) => setNewContestDesc(e.target.value)} placeholder="Description (optional)" className="h-9 w-full rounded-md border bg-background px-2 text-sm" />
-                            <div className="flex gap-2">
-                              <input type="datetime-local" value={newContestStartsAt} onChange={(e) => setNewContestStartsAt(e.target.value)} className="h-9 flex-1 rounded-md border bg-background px-2 text-sm" aria-label="Starts at" />
-                              <input type="datetime-local" value={newContestEndsAt} onChange={(e) => setNewContestEndsAt(e.target.value)} className="h-9 flex-1 rounded-md border bg-background px-2 text-sm" aria-label="Ends at" />
-                            </div>
-                            <div className="flex flex-wrap items-center gap-4">
-                              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                                <input type="checkbox" checked={newContestPublic} onChange={(e) => setNewContestPublic(e.target.checked)} /> Public page
-                              </label>
-                              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                                <input type="checkbox" checked={newContestTeamMode} onChange={(e) => setNewContestTeamMode(e.target.checked)} /> Team contest
-                              </label>
-                              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                                Scoring
-                                <select value={newContestScoring} onChange={(e) => setNewContestScoring(e.target.value as "solve" | "icpc")} className="h-8 rounded-md border bg-background px-1 text-xs">
-                                  <option value="solve">Most points</option>
-                                  <option value="icpc">ICPC (penalty)</option>
-                                </select>
-                              </label>
-                            </div>
-                            <textarea value={newContestPrizes} onChange={(e) => setNewContestPrizes(e.target.value)} placeholder={"Prizes — one per line\ne.g. 1st place — $100\n2nd place — $50"} rows={3} className="w-full rounded-md border bg-background px-2 py-1 text-sm" />
-                            <Button size="sm" onClick={() => void createContest()} disabled={cohortBusy}>{cohortBusy ? "Creating…" : "Create contest"}</Button>
-                          </div>
-                        </div>
-                      ) : null}
-    
-                      <div className="max-h-64 space-y-1.5 overflow-y-auto">
-                        {!contestsData ? (
-                          <p className="text-sm text-muted-foreground">Loading…</p>
-                        ) : contestsData.contests.length === 0 ? (
-                          <p className="text-sm text-muted-foreground">No contests yet — host one or join with a code.</p>
-                        ) : (
-                          contestsData.contests.map((c) => {
-                            const mine = contestsData.enrollments.some((e) => e.cohort_id === c.id);
-                            return (
-                              <div key={c.id} className="rounded-lg border px-3 py-2 text-sm">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="font-semibold">{c.name}</span>
-                                  <span className="flex items-center gap-2">
-                                    {c.join_code ? <span className="font-mono text-xs text-muted-foreground">{c.join_code}</span> : null}
-                                    {c.slug && c.join_code ? (
-                                      <QRCodeSVG value={`${(process.env.NEXT_PUBLIC_SITE_URL || "").replace(/\/$/, "")}/contest/${c.slug}?code=${c.join_code}`} size={72} bgColor="#ffffff" fgColor="#000000" title="Scan to join" />
-                                    ) : null}
-                                  </span>
-                                </div>
-                                <div className="text-xs text-muted-foreground">
-                                  {c.challenge_count} problem{c.challenge_count === 1 ? "" : "s"} · {c.member_count} competitor{c.member_count === 1 ? "" : "s"}
-                                  {c.team_mode ? " · team contest" : ""}
-                                  {mine ? " · you're in" : ""}
-                                  {c.starts_at ? ` · ${new Date(c.starts_at).toLocaleString()}` : ""}
-                                  {c.ends_at && new Date(c.ends_at).getTime() < Date.now() ? <span className="text-rose-500"> · closed</span> : null}
-                                  {c.freeze_at && new Date(c.freeze_at).getTime() < Date.now() ? <span className="text-amber-500"> · frozen</span> : null}
-                                </div>
-                                {c.prizes && c.prizes.length ? (
-                                  <div className="mt-1 text-xs text-amber-500">{c.prizes.map((p) => p.label).join(" · ")}</div>
-                                ) : null}
-                                {c.team_mode && mine ? (
-                                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                                    <input value={teamName} onChange={(e) => setTeamName(e.target.value)} placeholder="Team name" className="h-7 w-28 rounded-md border bg-background px-2 text-xs" />
-                                    <Button size="sm" variant="outline" onClick={() => void createTeam(c.id)} disabled={teamBusy}>Create team</Button>
-                                    <input value={teamCode} onChange={(e) => setTeamCode(e.target.value)} placeholder="Team code" className="h-7 w-24 rounded-md border bg-background px-2 text-xs" />
-                                    <Button size="sm" variant="outline" onClick={() => void joinTeam(c.id)} disabled={teamBusy}>Join</Button>
-                                  </div>
-                                ) : null}
-                                {c.slug && c.is_public ? (
-                                  <a href={`/contest/${c.slug}`} target="_blank" rel="noreferrer" className="mt-1 inline-block text-xs text-blue-500 hover:underline">Public page ↗</a>
-                                ) : null}
-                                {c.created_by === userId ? (
-                                  <div className="mt-2 flex flex-wrap gap-1.5">
-                                    <Button size="sm" variant="outline" onClick={() => void updateContestField(c.id, { endsAt: new Date().toISOString() })}>Close now</Button>
-                                    <Button size="sm" variant="outline" onClick={() => void updateContestField(c.id, { freezeAt: new Date().toISOString() })}>Freeze</Button>
-                                    <Button size="sm" variant="outline" onClick={() => void openManageContest(c)}>Problems</Button>
-                                  </div>
-                                ) : null}
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
-                      {manageContest ? (
-                        <div className="rounded-lg border p-3">
-                          <p className="text-sm font-semibold">Problems — {manageContest.name}</p>
-                          <p className="text-xs text-muted-foreground">Check the problems in this contest. Unchecked problems won't count toward its leaderboard.</p>
-                          <div className="mt-2 max-h-48 space-y-1 overflow-y-auto">
-                            {challenges.map((ch) => (
-                              <label key={ch.id} className="flex items-center gap-2 rounded px-1 py-0.5 text-xs hover:bg-muted">
-                                <input type="checkbox" checked={manageSlugs.has(ch.slug)} onChange={() => toggleManageSlug(ch.slug)} />
-                                <span>{ch.slug}</span>
-                                <span className="text-muted-foreground">{ch.language} · {ch.difficulty} · {ch.points} pts</span>
-                              </label>
-                            ))}
-                          </div>
-                          <div className="mt-2 flex gap-2">
-                            <Button size="sm" onClick={() => void saveContestProblems()} disabled={manageBusy}>{manageBusy ? "Saving…" : "Save problems"}</Button>
-                            <Button size="sm" variant="outline" onClick={() => setManageContest(null)}>Cancel</Button>
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : challengeTab === "leaderboard" ? (
+                  ) : (
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <input
@@ -7627,37 +7392,6 @@ export default function ResearchStudioPage() {
                         )}
                       </div>
                     </div>
-                  ) : (
-                    <div className="max-h-96 overflow-auto">
-                      {!progressData ? (
-                        <p className="text-sm text-muted-foreground">Loading…</p>
-                      ) : progressData.members.length === 0 ? (
-                        <p className="text-sm text-muted-foreground">No competitors in your contest yet. Only the host can see this.</p>
-                      ) : (
-                        <table className="w-full border-collapse text-xs">
-                          <thead>
-                            <tr className="border-b text-left text-muted-foreground">
-                              <th className="py-1 pr-2">Competitor</th>
-                              {progressData.challenges.map((c) => (
-                                <th key={c.id} className="py-1 pr-2" title={c.slug}>{c.slug.replace(/^(py|cpp)-/, "")}</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {progressData.members.map((m) => (
-                              <tr key={m.userId} className="border-b">
-                                <td className="py-1 pr-2">{m.displayName}</td>
-                                {m.statuses.map((s, i) => (
-                                  <td key={i} className="py-1 pr-2 text-center" title={s}>
-                                    {s === "solved" ? "✓" : s === "attempted" ? "•" : "·"}
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      )}
-                    </div>
                   )}
                   </>
                   )}
@@ -7700,7 +7434,6 @@ export default function ResearchStudioPage() {
           }}
           onNewProject={() => createNewProject()}
           onLearn={(resume) => { setLearnResume(resume); navigateScreen("learn"); }}
-          onContests={navigateContests}
         >
         <section id="projects" className={homeStyles.section}>
         {/* Shared project banner */}
@@ -7759,13 +7492,20 @@ export default function ResearchStudioPage() {
         <div className={homeStyles.head}>
           <div>
             <h2>Your projects</h2>
-            <p className={homeStyles.soft}>
+            <p className={homeStyles.soft} role="status">
               {savedProjects.length ? `${savedProjects.length} project${savedProjects.length === 1 ? "" : "s"}${searchQuery.trim() ? `, ${filteredProjects.length} found` : ""}. ` : ""}
-              {usesAccountStorage
+              {fetchingList
+                ? savedProjects.length ? "Checking your account for changes…" : "Getting your projects from your account…"
+                : isSignedIn && projectList === "failed"
+                ? "Your account could not be reached. "
+                : usesAccountStorage
                 ? "Saved to your account."
                 : isSignedIn
                   ? "Your account could not be reached, so work is saved in this browser."
                   : "Saved in this browser only. Sign in to keep them on every device."}
+              {isSignedIn && projectList === "failed" ? (
+                <button type="button" onClick={() => setListAttempt((n) => n + 1)} style={{ font: "inherit", textDecoration: "underline" }}>Try again</button>
+              ) : null}
             </p>
           </div>
           <button type="button" onClick={() => void createNewProject()} className={`${homeStyles.secondary} ${homeStyles.small}`}>New project</button>
@@ -7812,16 +7552,16 @@ export default function ResearchStudioPage() {
         </div>
 
         {/* Project cards grid */}
-        {savedProjects.length === 0 && !loadingProject ? (
+        {savedProjects.length === 0 && isSignedIn && projectList === "failed" ? null : savedProjects.length === 0 && !fetchingList ? (
           <div className={homeStyles.empty}>
             <p>Nothing here yet. Start a paper, a Python script or a C++ program from a blank page, a template, or a ZIP you already have.</p>
           </div>
-        ) : loadingProject ? (
+        ) : savedProjects.length === 0 ? (
           <div className="studio-project-grid">
             {[1, 2, 3].map((i) => (
               <div key={i} className="studio-project-card" style={{ minHeight: 100 }}>
-                <div className="studio-skeleton" style={{ height: 16, width: "60%", marginBottom: 8 }} />
-                <div className="studio-skeleton" style={{ height: 12, width: "40%" }} />
+                <div className="animate-pulse" style={{ height: 16, width: "60%", marginBottom: 8, borderRadius: 4, background: "var(--border)" }} />
+                <div className="animate-pulse" style={{ height: 12, width: "40%", borderRadius: 4, background: "var(--border)" }} />
               </div>
             ))}
           </div>
@@ -7866,15 +7606,12 @@ export default function ResearchStudioPage() {
                   {group.projects.map((item, index) => {
                     const isActive = item.id === activeProjectId;
                     const snapshot = savedProjectSnapshots.find((s) => s.id === item.id);
-                    const fileCount = snapshot?.entries?.filter((e) => e.kind === "file").length ?? 0;
+                    const { fileCount = 0, snippet: codeSnippet = "" } = snapshot ? summarizeFiles(snapshot.entries) : item;
                     const mode = item.type || snapshot?.editorMode || (
                       snapshot?.entries?.some((e: ProjectEntry) => e.path.endsWith(".py")) ? "python"
                       : snapshot?.entries?.some((e: ProjectEntry) => e.path.endsWith(".cpp")) ? "cpp"
                       : "latex"
                     );
-                    const files = snapshot?.entries?.filter((e) => e.kind === "file") ?? [];
-                    const mainFile = files.find((f) => /^main\.(tex|py|cpp)$/.test(f.path)) ?? files[0];
-                    const codeSnippet = mainFile?.content ? mainFile.content.split("\n").slice(0, 5).join("\n") : "";
 
                     return (
                       <article
@@ -7931,23 +7668,23 @@ export default function ResearchStudioPage() {
                             type="button"
                             onClick={() => {
                               if (item.id !== activeProjectId) saveCurrentProject();
-                              loadSavedProject(item.id);
+                              void loadSavedProject(item.id);
                             }}
+                            disabled={openingProjectId === item.id}
                             className="studio-btn studio-btn-primary studio-card-btn"
                             title={`Open ${item.name}`}
                             aria-label={`Open ${item.name}`}
                           >
                             <svg viewBox="0 0 20 20" className="studio-card-btn-icon" aria-hidden="true"><path d="M6 4l9 6-9 6V4z" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                            <span className="studio-card-btn-label">Open</span>
+                            <span className="studio-card-btn-label">{openingProjectId === item.id ? "Opening…" : "Open"}</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => {
                               if (item.id !== activeProjectId) saveCurrentProject();
-                              loadSavedProject(item.id);
-                              setTimeout(() => {
-                                void downloadProjectBundle();
-                              }, 500);
+                              void loadSavedProject(item.id).then((opened) => {
+                                if (opened) setTimeout(() => void downloadProjectBundle(), 500);
+                              });
                             }}
                             className="studio-btn studio-btn-secondary studio-card-btn"
                             title={`Download ${item.name}`}
@@ -7989,7 +7726,6 @@ export default function ResearchStudioPage() {
         )}
         </section>
         </StudioHome>
-        {challengesDialog}
         {renderNewProjectDialog()}
         {groupsOpen ? (
           <Dialog open onOpenChange={(open) => { if (!open) setGroupsOpen(false); }}>
@@ -8920,10 +8656,9 @@ export default function ResearchStudioPage() {
           ...(isCodeMode ? [{
             label: "Challenges", key: "challenges", items: [
               { label: "Open Challenges", action: () => { setOpenMenu(""); void openChallengesPanel(); } },
-              { label: "Contests (join / create)", action: () => { setOpenMenu(""); void openChallengesPanel("cohorts"); } },
+              { label: "Contests", action: () => { setOpenMenu(""); window.open("/contests", "_blank"); } },
               "-",
               { label: "Leaderboard", action: () => { setOpenMenu(""); void openChallengesPanel("leaderboard"); } },
-              { label: "Results (host)", action: () => { setOpenMenu(""); void openChallengesPanel("progress"); } },
             ]
           }] as any[] : []),
           {
@@ -9074,7 +8809,7 @@ export default function ResearchStudioPage() {
                     onClick={toggleProjectSwitcher}
                     title="Switch project"
                   >
-                    <span className="studio-project-switcher-name">{projectName || "Untitled project"}</span>
+                    <span className="studio-project-switcher-name">{projectName || (openingProjectId ? "Opening…" : "Untitled project")}</span>
                     <svg viewBox="0 0 20 20" style={{ width: 12, height: 12 }} fill="none" stroke="currentColor" strokeWidth="2">
                       <path d="M6 8l4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
@@ -9359,15 +9094,15 @@ export default function ResearchStudioPage() {
 
           {/* Challenge mode banner — three-pane: statement left, controls/results right, editor below */}
           {isCodeMode && activeChallenge ? (
-            <div className="studio-challenge" style={{ borderBottom: "1px solid var(--border-color, #334155)", background: "var(--background-elevated, rgba(30, 41, 59, 0.5))", padding: "8px 12px", fontSize: 12, display: "flex", gap: 12, alignItems: "flex-start" }}>
+            <div className="studio-challenge" style={{ borderBottom: "1px solid var(--border-color, #334155)", background: "var(--surface-soft)", padding: "8px 12px", fontSize: 12, display: "flex", gap: 12, alignItems: "flex-start" }}>
               <div style={{ flex: "0 0 36%", maxHeight: 260, overflowY: "auto", paddingRight: 10, borderRight: "1px solid var(--border-color, #334155)" }}>
-                <p style={{ margin: "0 0 4px", fontWeight: 700, fontSize: 11, color: "#cbd5e1" }}>Problem — {activeChallenge.slug}</p>
+                <p style={{ margin: "0 0 4px", fontWeight: 700, fontSize: 11, color: "var(--text-secondary)" }}>{activeChallenge.language === "cpp" ? "C++" : "Python"} problem</p>
                 <div className="challenge-markdown"><ReactMarkdown>{activeChallenge.statement_md}</ReactMarkdown></div>
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <span style={{ fontWeight: 700, color: "var(--text-primary, #e2e8f0)" }}>{activeChallenge.slug}</span>
-                  <span style={{ fontSize: 11, color: "#cbd5e1" }}>{activeChallenge.language.toUpperCase()} · {activeChallenge.test_mode === "io" ? "input/output" : activeChallenge.test_mode} grading</span>
+                  <span style={{ fontWeight: 700, color: "var(--text-primary, #e2e8f0)" }}>{problemTitle(activeChallenge.slug)}</span>
+                  <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>{activeChallenge.language.toUpperCase()} · {activeChallenge.test_mode === "io" ? "input/output" : activeChallenge.test_mode} grading</span>
                   <button type="button" onClick={() => void runChallengeTests()} disabled={challengeBusy} className="studio-btn studio-btn-primary" style={{ height: 24, fontSize: 11, padding: "0 10px", background: "#4ade80", color: "#000" }}>
                     {challengeBusy ? "Grading…" : "Submit for grading"}
                   </button>
@@ -9381,15 +9116,14 @@ export default function ResearchStudioPage() {
                   ) : null}
                   <button type="button" onClick={() => { setActiveChallenge(null); setChallengeResults(null); }} className="studio-btn studio-btn-ghost" style={{ height: 24, fontSize: 11, padding: "0 8px", marginLeft: "auto" }}>Exit challenge</button>
                 </div>
-                <div style={{ margin: "6px 0 0", display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center", fontSize: 11, color: "#cbd5e1" }}>
+                <div style={{ margin: "6px 0 0", display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center", fontSize: 11, color: "var(--text-secondary)" }}>
                   {myContest ? (
                     <button
                       type="button"
                       onClick={() => {
-                        if (myContest.slug && myContest.is_public) window.open(`/contest/${myContest.slug}`, "_blank");
-                        else { setChallengesOpen(true); setChallengeTab("cohorts"); }
+                        window.open(myContest.slug ? `/contest/${myContest.slug}` : "/contests", "_blank");
                       }}
-                      style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#60a5fa", fontSize: 11 }}
+                      style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "var(--accent-color)", fontSize: 11 }}
                     >
                       Contest: {myContest.name}
                     </button>
@@ -9397,34 +9131,34 @@ export default function ResearchStudioPage() {
                   <button
                     type="button"
                     onClick={() => { setChallengesOpen(true); setChallengeTab("leaderboard"); }}
-                    style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#60a5fa", fontSize: 11 }}
+                    style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "var(--accent-color)", fontSize: 11 }}
                   >
                     Leaderboard
                   </button>
-                  <span>Your points: <strong style={{ color: "#e2e8f0" }}>{myPoints}</strong></span>
+                  <span>Your points: <strong style={{ color: "var(--text-primary)" }}>{myPoints}</strong></span>
                 </div>
                 {hintText ? (
-                  <p style={{ margin: "6px 0 0", fontSize: 11, color: "#f59e0b" }}>{hintText}</p>
+                  <p style={{ margin: "6px 0 0", fontSize: 11, color: "var(--warning-color)" }}>{hintText}</p>
                 ) : null}
-                <p style={{ margin: "4px 0 0", fontSize: 11, color: "#cbd5e1" }}>
+                <p style={{ margin: "4px 0 0", fontSize: 11, color: "var(--text-secondary)" }}>
                   Edit the starter code in the editor, then submit. Passing every hidden test awards points and ranks you on the leaderboard.
                 </p>
                 {challengeResults ? (
                   <div style={{ marginTop: 6 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span style={{ fontWeight: 600, color: challengeResults.passed ? "#4ade80" : "#f87171" }}>
+                      <span style={{ fontWeight: 600, color: challengeResults.passed ? "var(--success)" : "var(--danger-color)" }}>
                         {challengeResults.passed
                           ? `✓ Passed all ${challengeResults.total} test${challengeResults.total === 1 ? "" : "s"}${challengeResults.firstSolve ? " — first solve, points awarded!" : " — check the leaderboard."}`
                           : `✗ ${challengeResults.results.filter((r) => r.ok).length}/${challengeResults.total} test${challengeResults.total === 1 ? "" : "s"} passing`}
                       </span>
-                      <button type="button" onClick={() => setChallengeResults(null)} className="studio-btn studio-btn-ghost" style={{ height: 20, fontSize: 10, padding: "0 6px", marginLeft: "auto", color: "#cbd5e1" }}>Clear results</button>
+                      <button type="button" onClick={() => setChallengeResults(null)} className="studio-btn studio-btn-ghost" style={{ height: 20, fontSize: 10, padding: "0 6px", marginLeft: "auto", color: "var(--text-secondary)" }}>Clear results</button>
                     </div>
                     {challengeResults.results.map((r, i) => (
-                      <div key={i} style={{ marginTop: 4, padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border-color, #334155)", fontSize: 11, color: "#e2e8f0" }}>
+                      <div key={i} style={{ marginTop: 4, padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border-color, #334155)", fontSize: 11, color: "var(--text-primary)" }}>
                         <span style={{ fontWeight: 600 }}>Test {i + 1}: {r.ok ? "✓ pass" : "✗ fail"}</span>
                         {!r.ok ? (
                           <>
-                            {r.input ? <div style={{ color: "#cbd5e1" }}>input: {r.input}</div> : null}
+                            {r.input ? <div style={{ color: "var(--text-secondary)" }}>input: {r.input}</div> : null}
                             <ChallengeFailure result={r} language={activeChallenge.language} />
                           </>
                         ) : null}
