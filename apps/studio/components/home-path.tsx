@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { showToast } from "@wiserfiles/ui/toast";
-import { BirdCredit, lessonWord, useCalm, WordCard } from "@/components/drawings";
+import { lessonWord, useCalm, WordCard } from "@/components/drawings";
 import FlyingBird from "@/components/flying-bird";
 import { PAPER_STOPS, PAPER_XP, paperDone, paperKey } from "@/lib/first-paper";
 import { currentLesson, solvedIn, type LearnLesson } from "@/lib/learn-curriculum";
@@ -232,7 +232,6 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
             </div>
           </div>
         ) : null}
-        <BirdCredit className={styles.credit} />
       </div>
     </section>
   );

@@ -23,8 +23,6 @@
 .stop:hover:not(:disabled) > span:last-child { text-decoration: underline; text-underline-offset: 4px; }
 .bird { font-size: 13cqi; }
 .short { display: none; }
-.credit { margin: 14px 0 0; font-size: 13px; color: var(--soft); }
-.credit a { color: inherit; }
 
 .bench { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 24px 44px; margin-top: 26px; padding: clamp(18px, 2.6vw, 32px); border-radius: 18px; background: var(--sheetPanel); }
 .program { display: flex; flex-direction: column; min-width: 0; border-radius: 12px; overflow: hidden; background: var(--code); color: #fff; font-family: var(--font-mono); font-size: 15px; line-height: 1.7; font-variant-ligatures: none; }
