@@ -38,7 +38,7 @@ export function StudioFooter({ onHome = false, inside = onHome, learn = true, co
               <h2>Practise</h2>
               <ul>
                 {learn ? <li><a href="/?view=learn">Lessons</a></li> : null}
-                {contests ? <li><a href="/?view=contests">Contests</a></li> : null}
+                {contests ? <li><a href="/contests">Contests</a></li> : null}
                 {stamps ?? isSignedIn ? <li><a href="/stamps">Stamp book</a></li> : null}
               </ul>
             </nav>

@@ -11,6 +11,7 @@ import { ThemeToggle } from "@wiserfiles/ui";
 export default function SiteHeader({ userId }: { userId: string | null }) {
   const pathname = usePathname();
   const [isAdmin, setIsAdmin] = useState(false);
+  const [contests, setContests] = useState(true);
 
   useEffect(() => {
     if (!userId) {
@@ -22,6 +23,11 @@ export default function SiteHeader({ userId }: { userId: string | null }) {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => { if (!cancelled) setIsAdmin(Boolean(d?.isAdmin)); })
       .catch(() => { if (!cancelled) setIsAdmin(false); });
+    // An admin can hide Contests from a role, here as on the front page.
+    fetch("/api/studio-buttons")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (!cancelled) setContests(d?.buttons?.contests ?? true); })
+      .catch(() => undefined);
     return () => { cancelled = true; };
   }, [userId]);
 
@@ -43,6 +49,7 @@ export default function SiteHeader({ userId }: { userId: string | null }) {
             <Link href="/?view=learn" className="nav-link">Learn</Link>
             <Link href="/?view=projects#courses" className="nav-link">Courses</Link>
             <Link href="/?view=projects#projects" className="nav-link">Projects</Link>
+            {contests ? <Link href="/contests" className="nav-link">Contests</Link> : null}
             {userId ? <Link href="/stamps" className="nav-link">Stamps</Link> : null}
           </nav>
         </div>

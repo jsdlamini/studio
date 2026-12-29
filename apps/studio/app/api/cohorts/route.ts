@@ -1,6 +1,7 @@
 import { auth, currentUser } from "@clerk/nextjs/server";
 import { randomBytes } from "node:crypto";
 import { db, ensureMigrated } from "@/lib/db";
+import { enterContest } from "@/lib/contest-board";
 import { activeSeasonId, resolveCohortId } from "@/lib/challenges";
 import { normalizeJoinCode } from "@/lib/class-list";
 import { enrolInCourse } from "@/lib/course-enrolment";
@@ -122,7 +123,7 @@ export async function POST(request: Request) {
     if (!code) return jsonError("Enter an invite code.", 400);
 
     const contest = await db.query(
-      `SELECT id, season_id, course_id, join_policy, join_code_expires_at, join_code_max_uses, join_code_uses FROM wiserfiles_cohorts WHERE join_code = $1`,
+      `SELECT id, season_id, course_id, ends_at, join_policy, join_code_expires_at, join_code_max_uses, join_code_uses FROM wiserfiles_cohorts WHERE join_code = $1`,
       [code]
     );
     if (!contest.rows.length) return jsonError("Invite code not found.", 404);
@@ -148,25 +149,12 @@ export async function POST(request: Request) {
     const contestId = Number(row.id);
     const seasonId = row.season_id ?? (await activeSeasonId());
 
-    await db.query(
-      `INSERT INTO wiserfiles_enrollments (user_id, cohort_id, role, status)
-       VALUES ($1, $2, 'student', 'active')
-       ON CONFLICT (user_id, cohort_id) DO UPDATE SET status = 'active', joined_at = NOW()`,
-      [userId, contestId]
-    );
-    await db.query(`UPDATE wiserfiles_cohorts SET join_code_uses = join_code_uses + 1 WHERE id = $1`, [contestId]);
+    const { late } = await enterContest(userId, contestId, row.ends_at, async () => {
+      const user = await currentUser();
+      return user?.username || user?.firstName || "Competitor";
+    });
 
-    // Auto-opt the competitor into the leaderboard with a default display name.
-    const user = await currentUser();
-    const displayName = user?.username || user?.firstName || "Competitor";
-    await db.query(
-      `INSERT INTO wiserfiles_leaderboard_opt_in (user_id, cohort_id, display_name, opted_in)
-       VALUES ($1, $2, $3, TRUE)
-       ON CONFLICT (user_id, cohort_id) DO NOTHING`,
-      [userId, contestId, displayName]
-    );
-
-    return Response.json({ ok: true, contestId, seasonId });
+    return Response.json({ ok: true, contestId, seasonId, late });
   }
 
   // ── Regenerate an invite code (host or admin) ───────────────────
