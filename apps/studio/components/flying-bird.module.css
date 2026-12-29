@@ -1,0 +1,10 @@
+/* The feet are at the corner of .spot, and one em is the width of the sitting bird. */
+.spot { position: absolute; z-index: 3; width: 0; height: 0; line-height: 0; pointer-events: none; }
+.body { position: absolute; left: 0; top: 0; width: 0; height: 0; will-change: transform; }
+.sitting, .flying { position: absolute; background-repeat: no-repeat; }
+.sitting { left: -0.637em; top: -0.397em; width: 1em; height: 0.4133em; background-size: 300% 100%; animation: awake 11s step-end infinite; }
+/* Both sheets have the eye in the same place, so taking off does not jump. */
+.flying { left: -0.79em; top: -1.063em; width: 1.24em; height: 1.5667em; background-size: 500% 100%; opacity: 0; }
+/* Birds move their heads in quick turns, so the poses change without a fade. */
+@keyframes awake { 0% { background-position-x: 0; } 22% { background-position-x: 50%; } 30% { background-position-x: 0; } 55% { background-position-x: 50%; } 58% { background-position-x: 100%; } 72% { background-position-x: 50%; } 75% { background-position-x: 0; } }
+@media (prefers-reduced-motion: reduce) { .sitting { animation: none; } }

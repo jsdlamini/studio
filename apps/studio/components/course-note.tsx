@@ -8,7 +8,7 @@ import { LatexEditor } from "@/components/latex-editor";
 import { markMaths, splitNote, type NotePart } from "@/lib/course-notes";
 import type { QuizState } from "@/lib/course-teaching";
 import { explainError } from "@/lib/error-help";
-import { Fireworks } from "@/components/drawings";
+import { WellDone } from "@/components/drawings";
 import styles from "./course-note.module.css";
 
 function Maths({ tex, block }: { tex: string; block: boolean }) {
@@ -170,7 +170,7 @@ function QuickCheck({ quiz, state, staff, onAnswer }: { quiz: Extract<NotePart, 
       ) : chosen !== null ? (
         <>
           <p aria-live="polite" className={chosen === quiz.correct ? styles.won : undefined}>{chosen === quiz.correct ? "Well done, that's right." : "Not quite. Look at the right answer and read this part again."}</p>
-          {fresh && chosen === quiz.correct ? <Fireworks className={styles.burst} /> : null}
+          {fresh && chosen === quiz.correct ? <WellDone className={styles.burst} /> : null}
         </>
       ) : null}
     </div>
