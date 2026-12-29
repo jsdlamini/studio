@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addMonths, courseState, cycleName, daysBetween, draftProblem, nextCycle, periodPayload, readPeriod } from "./course-period";
+import { addMonths, courseState, cycleName, daysBetween, daysToMove, draftProblem, nextCycle, periodPayload, readPeriod } from "./course-period";
 
 describe("courseState", () => {
   const dates = { opensAt: "2027-01-11T00:00:00Z", closesAt: "2027-05-31T22:00:00Z" };
@@ -23,6 +23,12 @@ it("ends a cycle of months the day before", () => {
   expect(addMonths("2027-01-11", 2)).toBe("2027-03-10");
   expect(addMonths("2027-08-01", 12)).toBe("2028-07-31");
   expect(addMonths("2027-01-31", 1)).toBe("2027-02-28");
+});
+
+it("moves due dates with the first day, keeping the weekday over longer gaps", () => {
+  expect(daysToMove("2027-01-04", "2027-01-13")).toBe(9);
+  expect(daysToMove("2026-08-03", "2027-02-03")).toBe(182);
+  expect(daysToMove("2026-08-03", "2027-08-02")).toBe(364);
 });
 
 describe("nextCycle", () => {

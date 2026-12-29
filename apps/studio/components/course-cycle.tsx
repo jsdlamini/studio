@@ -11,7 +11,7 @@ import { Input } from "@wiserfiles/ui/input";
 import { Label } from "@wiserfiles/ui/label";
 import { showToast } from "@wiserfiles/ui/toast";
 import {
-  addDays, addMonths, cycleName, dayValue, daysBetween, describeState, draftOf, draftProblem, isDay, nextCycle, periodPayload,
+  addDays, addMonths, cycleName, dayValue, daysToMove, describeState, draftOf, draftProblem, isDay, nextCycle, periodPayload,
   type CourseDates, type CourseTiming, type PeriodDraft,
 } from "@/lib/course-period";
 import type { Cycle } from "@/lib/course-period-store";
@@ -50,12 +50,12 @@ export function PeriodFields({ draft, onChange, id, named = false }: { draft: Pe
       </fieldset>
       {!draft.always || named ? (
         <div className="flex gap-3">
-          <div className="flex-1 space-y-1.5">
+          <div className="min-w-0 flex-1 space-y-1.5">
             <Label htmlFor={`${id}-first`}>First day</Label>
             <Input id={`${id}-first`} type="date" value={draft.first} onChange={(e) => set({ first: e.target.value })} />
           </div>
           {draft.always ? null : (
-            <div className="flex-1 space-y-1.5">
+            <div className="min-w-0 flex-1 space-y-1.5">
               <Label htmlFor={`${id}-last`}>Last day</Label>
               <Input id={`${id}-last`} type="date" value={draft.last} min={draft.first || undefined} onChange={(e) => set({ last: e.target.value })} />
             </div>
@@ -158,7 +158,7 @@ function DatesDialog({ course, timing, onClose }: { course: Props["course"]; tim
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="grid-cols-[minmax(0,1fr)] sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Change dates</DialogTitle>
           <DialogDescription>The course opens and closes by itself on these days.</DialogDescription>
@@ -198,7 +198,7 @@ function NewCycleDialog({ course, timing, onClose }: { course: Props["course"]; 
     return () => { gone = true; };
   }, [course.id]);
 
-  const move = isDay(began) && isDay(draft.first) ? daysBetween(began, draft.first) : 0;
+  const move = isDay(began) && isDay(draft.first) ? daysToMove(began, draft.first) : 0;
   const example = work.find((a) => a.dueAt);
   const show = (day: string) => new Date(`${day}T00:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
   const dueDay = (a: Dated) => dayValue(new Date(a.dueAt!));
@@ -218,7 +218,7 @@ function NewCycleDialog({ course, timing, onClose }: { course: Props["course"]; 
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
+      <DialogContent className="grid-cols-[minmax(0,1fr)] max-h-[90dvh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Start a new cycle of {course.code}</DialogTitle>
           <DialogDescription>You get a new class with a new link and empty groups. Notes, assignments and starter projects are copied. The students, work and marks of this cycle stay here.</DialogDescription>

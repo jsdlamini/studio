@@ -415,7 +415,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
 
       {/* Create course dialog */}
       <Dialog open={createOpen} onOpenChange={(open) => { setCreateOpen(open); if (!open) setFormError(""); }}>
-        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
+        <DialogContent className="grid-cols-[minmax(0,1fr)] max-h-[90dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Create a course</DialogTitle>
             <DialogDescription>Next you get a QR code and a link for your students.</DialogDescription>
@@ -466,7 +466,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
 
       {/* Edit course dialog */}
       <Dialog open={editingCourse !== null} onOpenChange={(open) => { if (!open) { setEditingCourse(null); setEditError(""); } }}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="grid-cols-[minmax(0,1fr)] sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Edit course</DialogTitle>
             <DialogDescription>Update the code, title, and institution for this course.</DialogDescription>
@@ -497,7 +497,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
 
       {/* Join dialog */}
       <Dialog open={joinOpen} onOpenChange={(open) => { setJoinOpen(open); if (!open) setJoinError(""); }}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="grid-cols-[minmax(0,1fr)] sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>Join a course</DialogTitle>
             <DialogDescription>Paste the join code or link your teacher shared with you.</DialogDescription>

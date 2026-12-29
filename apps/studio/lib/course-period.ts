@@ -22,6 +22,14 @@ export const isDay = (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number
 export const daysBetween = (from: string, to: string) => count(to) - count(from);
 export const addDays = (day: string, n: number) => uncount(count(day) + n);
 
+/** How far due dates move for a new cycle: as far as its first day did. Across
+ *  a month or more that is a whole number of weeks, so Friday work stays due
+ *  on a Friday. */
+export function daysToMove(from: string, to: string): number {
+  const days = daysBetween(from, to);
+  return Math.abs(days) < 28 ? days : Math.round(days / 7) * 7;
+}
+
 /** The last day of a cycle of some months: 11 Jan and 2 months end on 10 Mar. */
 export function addMonths(day: string, months: number): string {
   const [y, m, d] = day.split("-").map(Number);

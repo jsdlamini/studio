@@ -202,6 +202,21 @@ describe.skipIf(!process.env.DATABASE_URL)("when a course runs", () => {
     expect((await one(`SELECT COUNT(*)::int AS n FROM wiserfiles_courses WHERE code = $1`, [t.code])).n).toBe(1);
   });
 
+  it("closes the earlier cycle when the next opens ahead of plan, even one with its own last day", async () => {
+    const t = await taught(cycle("First", -100, 30));
+    const closes = async () => (await one(`SELECT closes_at FROM wiserfiles_courses WHERE id = $1`, [t.course])).closes_at.getTime();
+    const planned = await closes();
+    const next = Number((await call(t.teacher, courses, { action: "new-cycle", courseId: t.course, period: cycle("Second", 200, 400), days: 300 })).json.courseId);
+    expect(await closes()).toBe(planned);
+    // Brought forward and put back again: the first cycle keeps its own last day.
+    await call(t.teacher, courses, { action: "set-period", courseId: next, period: cycle("Second", 10, 400) });
+    expect(await closes()).toBeLessThan(planned);
+    await call(t.teacher, courses, { action: "set-period", courseId: next, period: cycle("Second", 200, 400) });
+    expect(await closes()).toBe(planned);
+    await call(t.teacher, courses, { action: "open-now", courseId: next });
+    expect(await stateOf(t.teacher, t.course)).toBe("closed");
+  });
+
   it("runs a course every week", async () => {
     const t = await taught(cycle("Week 1", -6, 1));
     const second = Number((await call(t.teacher, courses, { action: "new-cycle", courseId: t.course, period: cycle("Week 2", 1, 8), days: 7 })).json.courseId);

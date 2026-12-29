@@ -48,29 +48,26 @@ export async function periodTaken(code: string, institution: string, period: str
   return same.rows.length > 0;
 }
 
-/** Changes the dates. When this cycle follows another that hands over to it on
- *  its first day, that day moves along. */
+/** The earlier cycle ends when an unopened one that follows it begins, unless
+ *  its own last day comes sooner. Run before the new start is saved. */
+const handOver = (client: PoolClient, courseId: number, opensAt: string | null) =>
+  client.query(
+    `UPDATE wiserfiles_courses old
+     SET closes_at = LEAST(CASE WHEN old.closes_at = c.opens_at THEN c.previous_closes_at ELSE old.closes_at END, COALESCE($2::timestamptz, NOW()))
+     FROM wiserfiles_courses c WHERE c.id = $1 AND old.id = c.previous_id AND c.opens_at > NOW()`,
+    [courseId, opensAt]
+  );
+
 export async function setPeriod(courseId: number, p: Period): Promise<void> {
   await inTransaction(async (client) => {
-    await client.query(
-      `UPDATE wiserfiles_courses old SET closes_at = COALESCE($2::timestamptz, NOW()) FROM wiserfiles_courses c
-       WHERE c.id = $1 AND old.id = c.previous_id AND c.opens_at > NOW() AND old.closes_at = c.opens_at`,
-      [courseId, p.opensAt]
-    );
-    await client.query(
-      `UPDATE wiserfiles_courses SET period = $2, opens_at = $3, closes_at = $4 WHERE id = $1`,
-      [courseId, p.name, p.opensAt, p.closesAt]
-    );
+    await handOver(client, courseId, p.opensAt);
+    await client.query(`UPDATE wiserfiles_courses SET period = $2, opens_at = $3, closes_at = $4 WHERE id = $1`, [courseId, p.name, p.opensAt, p.closesAt]);
   });
 }
 
 export async function openNow(courseId: number): Promise<void> {
   await inTransaction(async (client) => {
-    await client.query(
-      `UPDATE wiserfiles_courses old SET closes_at = NOW() FROM wiserfiles_courses c
-       WHERE c.id = $1 AND old.id = c.previous_id AND c.opens_at > NOW() AND old.closes_at = c.opens_at`,
-      [courseId]
-    );
+    await handOver(client, courseId, null);
     // Reopened after its last day, it stays open until the lecturer closes it.
     await client.query(
       `UPDATE wiserfiles_courses SET opens_at = CASE WHEN opens_at > NOW() THEN NOW() ELSE opens_at END,
