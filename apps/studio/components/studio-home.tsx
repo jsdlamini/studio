@@ -6,6 +6,7 @@ import ThemeToggle from "@wiserfiles/ui/theme-toggle";
 import CoursePanel, { type Course } from "@/components/course-panel";
 import StudioAccount from "@/components/studio-account";
 import HomePath from "@/components/home-path";
+import { StudioFooter } from "@/components/site-footer";
 import { formatDue } from "@/lib/due";
 import { currentLesson, LEARN_SECTIONS } from "@/lib/learn-curriculum";
 import { nextSession } from "@/lib/course-notes";
@@ -67,6 +68,20 @@ export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProj
     const timer = setInterval(() => { if (!document.hidden) void loadClasses(); }, 60_000);
     return () => clearInterval(timer);
   }, [isSignedIn]);
+
+  // Arriving from another page at #courses or #projects: the lists above are
+  // still loading and push it down, so stay on it until they settle or the reader moves.
+  useEffect(() => {
+    const target = /^#(courses|projects)$/.test(window.location.hash) ? document.getElementById(window.location.hash.slice(1)) : null;
+    if (!target?.parentElement) return;
+    const watch = new ResizeObserver(() => target.scrollIntoView());
+    const moves = ["wheel", "touchstart", "pointerdown", "keydown"];
+    const stop = () => { watch.disconnect(); clearTimeout(timer); moves.forEach((m) => window.removeEventListener(m, stop)); };
+    const timer = setTimeout(stop, 5000);
+    moves.forEach((m) => window.addEventListener(m, stop, { passive: true }));
+    watch.observe(target.parentElement);
+    return stop;
+  }, []);
 
   const lessons = LEARN_SECTIONS.find((s) => s.language === language)?.lessons ?? [];
   const lesson = currentLesson(lessons, new Set(progress?.solved ?? []));
@@ -159,6 +174,7 @@ export default function StudioHome({ isSignedIn, ready, isAdmin, show, onNewProj
         {progress && !teacher ? <Week progress={progress} /> : null}
         {children}
       </div>
+      <StudioFooter onHome learn={show.learn} contests={show.contests} stamps={isSignedIn && !teacher} />
     </div>
   );
 }

@@ -1,0 +1,39 @@
+/* The foot of the page: a dark ledge with the bee-eater sitting on it. */
+.foot { position: relative; background: #1c2b4a; color: #ffffff; font-family: var(--font-body); font-size: 16px; line-height: 1.5; }
+:global([data-theme="dark"]) .foot { background: #0f1830; }
+/* On a tall screen with little on the page it still sits at the bottom. */
+.inside { position: sticky; top: 100vh; }
+.below { margin-top: 64px; }
+.wrap { position: relative; max-width: 1272px; margin: 0 auto; padding: 48px 28px 24px; }
+/* In line with the header of ordinary pages. */
+.below .wrap { max-width: 1240px; padding-left: 40px; padding-right: 40px; }
+.bird { font-size: 124px; }
+
+.columns { display: grid; grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); gap: 32px 40px; }
+.brand { display: inline-flex; align-items: center; gap: 12px; color: inherit; font-family: var(--font-display); font-size: 26px; line-height: 1.2; font-weight: 700; text-decoration: none; }
+.brand img { border-radius: 9px; }
+.about p { max-width: 25em; margin: 12px 0 0; color: #c3cde0; }
+.columns h2 { margin: 0 0 6px; font-family: var(--font-display); font-size: 18px; line-height: 1.4; font-weight: 700; }
+.columns ul { margin: 0; padding: 0; list-style: none; }
+.columns li :is(a, button) { display: inline-flex; align-items: center; min-height: 36px; padding: 0; border: 0; background: none; color: #c3cde0; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+.columns li :is(a, button):hover { color: #ffffff; text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 2px; }
+
+.end { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 32px; margin-top: 40px; padding-top: 18px; border-top: 1px solid #44567f; color: #c3cde0; font-size: 14px; }
+.end p { margin: 0; }
+.end a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.end a:hover { color: #ffffff; }
+.foot :is(a, button):focus-visible { outline: 3px solid #ffffff; outline-offset: 3px; border-radius: 3px; box-shadow: none; }
+
+@media (max-width: 860px) {
+  .wrap, .below .wrap { padding: 36px 16px 20px; }
+  .bird { font-size: 104px; }
+  .columns { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px 20px; }
+  .about { grid-column: 1 / -1; }
+  .columns li :is(a, button) { min-height: 44px; }
+  .end { margin-top: 28px; }
+}
+@media (max-width: 560px) {
+  .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* The longest list stands beside the two short ones. */
+  .about + nav { grid-row: span 2; }
+}
