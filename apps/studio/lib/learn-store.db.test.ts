@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { db, ensureMigrated } from "./db";
 import { challengeKey, coreOf, isFinished, LEARN_LESSONS } from "./learn-curriculum";
+import { localDay } from "./learn-game";
 import { awardSolve, getProgress, importSolves, setGoal } from "./learn-store";
 
 describe.skipIf(!process.env.DATABASE_URL)("learn progress", () => {
@@ -40,6 +41,11 @@ describe.skipIf(!process.env.DATABASE_URL)("learn progress", () => {
     expect(await awardSolve(user, "py-hello:house", day)).toMatchObject({ xp: 40, milestoneXp: 0, mastered: false });
     expect(await awardSolve(user, "py-hello:code-print", day)).toMatchObject({ xp: 40, milestoneXp: 0, mastered: true });
     expect(await getProgress(user, day)).toMatchObject({ xp: 120 + 25 + 80, todayXp: 225 });
+    // Nine challenges in the week's score, and the award inside the one that earned it.
+    const now = localDay(new Date(), "UTC");
+    const solves = (await getProgress(user, now, "UTC")).week.flatMap((d) => d.solves);
+    expect(solves).toHaveLength(9);
+    expect(solves.reduce((n, s) => n + s.xp, 0)).toBe(225);
   });
 
   it("keeps the XP and the finished lessons of someone who learned before the change", async () => {

@@ -1,5 +1,5 @@
 // Six quick challenges for the front page. Each one adds to the same small
-// program, and at the end the program draws the graph in a paper.
+// program about a week of rain.
 
 export type PaperStop = {
   id: string;

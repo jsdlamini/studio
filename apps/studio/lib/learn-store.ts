@@ -4,6 +4,7 @@ import { db, ensureMigrated } from "@/lib/db";
 import { isPaperKey, PAPER_XP } from "@/lib/first-paper";
 import { bonusIn, bonusOf, challengeKey, coreOf, LEARN_LESSONS, milestoneKey, OLD_EXERCISES, solvedIn, type LearnChallenge, type LearnLesson } from "@/lib/learn-curriculum";
 import { advanceStreak, CHALLENGE_XP, currentStreak, DEFAULT_GOAL, GOALS, levelFor, MILESTONE_XP, weekOf, type Streak } from "@/lib/learn-game";
+import { solvesByDay, type WeekDay } from "@/lib/score-week";
 
 const EXERCISES = new Map<string, { lesson: LearnLesson; challenge: LearnChallenge }>(
   LEARN_LESSONS.flatMap((lesson) =>
@@ -36,7 +37,7 @@ export type LearnProgress = {
   goal: number;
   streak: number;
   restDays: number;
-  week: { day: string; xp: number }[];
+  week: WeekDay[];
   today: string;
 };
 
@@ -48,11 +49,12 @@ function toStreak(row?: ProfileRow): Streak {
   return { streak: row?.streak ?? 0, restDays: row?.rest_days ?? 1, lastActive: row?.last_active ?? null };
 }
 
-export async function getProgress(userId: string, today: string): Promise<LearnProgress> {
+/** The time zone says which day a challenge was solved on. */
+export async function getProgress(userId: string, today: string, timeZone?: unknown): Promise<LearnProgress> {
   await ensureMigrated();
   const week = weekOf(today);
   const [solves, days, profile] = await Promise.all([
-    db.query(`SELECT exercise_key, xp FROM wiserfiles_learn_solves WHERE user_id = $1`, [userId]),
+    db.query(`SELECT exercise_key, xp, imported, solved_at FROM wiserfiles_learn_solves WHERE user_id = $1 ORDER BY solved_at`, [userId]),
     db.query(
       `SELECT to_char(day, 'YYYY-MM-DD') AS day, xp FROM wiserfiles_learn_days WHERE user_id = $1 AND day BETWEEN $2 AND $3`,
       [userId, week[0], week[6]]
@@ -62,6 +64,17 @@ export async function getProgress(userId: string, today: string): Promise<LearnP
   const row = profile.rows[0] as ProfileRow | undefined;
   const xpByDay = new Map(days.rows.map((d) => [d.day as string, Number(d.xp)]));
   const streak = toStreak(row);
+  // Work brought over from elsewhere was not done on the day it was saved.
+  const own = solves.rows.filter((r) => !r.imported).map((r) => ({ key: r.exercise_key as string, xp: Number(r.xp), at: new Date(r.solved_at) }));
+  // The award for a finished milestone is not a challenge of its own: it counts
+  // with the challenge that earned it, saved at the same moment.
+  const awards = new Set(LEARN_LESSONS.map(milestoneKey));
+  const lessonOf = (key: string) => key.slice(0, key.indexOf(":"));
+  for (const award of own.filter((s) => awards.has(s.key))) {
+    const last = own.find((s) => !awards.has(s.key) && lessonOf(s.key) === lessonOf(award.key) && s.at.getTime() === award.at.getTime());
+    if (last) last.xp += award.xp;
+  }
+  const solvedOn = solvesByDay(own.filter((s) => !awards.has(s.key)), week, timeZone);
   return {
     solved: solves.rows.map((r) => r.exercise_key as string),
     xp: solves.rows.reduce((n, r) => n + Number(r.xp), 0),
@@ -69,7 +82,7 @@ export async function getProgress(userId: string, today: string): Promise<LearnP
     goal: row?.daily_goal ?? DEFAULT_GOAL,
     streak: currentStreak(streak, today),
     restDays: streak.restDays,
-    week: week.map((day) => ({ day, xp: xpByDay.get(day) ?? 0 })),
+    week: week.map((day, i) => ({ day, xp: xpByDay.get(day) ?? 0, solves: solvedOn[i] })),
     today,
   };
 }
