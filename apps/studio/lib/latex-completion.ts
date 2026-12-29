@@ -8,6 +8,8 @@ export type EditorCompletionContext = {
   bibDetails?: Record<string, string>;
   labels: string[];
   figures: string[];
+  /** Variables in the project's Python files, with their last value. */
+  results?: { name: string; detail: string }[];
 };
 
 /**
@@ -26,7 +28,15 @@ export function latexCompletionSource(
   const m = /\\(cite|citep|citet|parencite|ref|eqref|includegraphics)\*?\{([^{}\n]*)$/.exec(
     lineBefore
   );
-  if (!m) return null;
+  if (!m) {
+    const fromCode = /\\(?:table)?fromcode(?:\[\d*\])?\{([\w/]*)$/.exec(lineBefore);
+    if (!fromCode || !data?.results?.length) return null;
+    return {
+      from: pos - fromCode[1].length,
+      options: data.results.map(({ name, detail }): Completion => ({ label: name, detail, type: "variable" })),
+      validFor: /^[\w/]*$/,
+    };
+  }
   const command = m[1];
   // In \cite{one,two} only the part after the last comma is being typed.
   const partial = m[2].slice(m[2].lastIndexOf(",") + 1).trimStart();
