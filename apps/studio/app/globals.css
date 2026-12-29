@@ -3782,8 +3782,9 @@ html[data-theme="dark"] .studio-new-project { --accent: #f0a391; --primary: #f0a
   border-bottom: 1px solid var(--border-color);
   background: var(--bg-sidebar);
 }
-.studio-phonebar-icon, .studio-phonebar-name { border: 0; background: none; color: var(--text-primary); }
+.studio-phonebar-icon, .studio-phonebar-back, .studio-phonebar-name { border: 0; background: none; color: var(--text-primary); }
 .studio-phonebar-icon { display: grid; place-items: center; width: 44px; height: 44px; }
+.studio-phonebar-back { display: flex; flex-shrink: 0; align-items: center; height: 44px; margin-right: 6px; padding: 0 10px 0 6px; border-right: 1px solid var(--border-color); font-size: 14px; }
 .studio-phonebar-name { display: flex; flex: 1; flex-direction: column; min-width: 0; padding: 4px 0; text-align: left; line-height: 1.25; }
 .studio-phonebar-name strong { overflow: hidden; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .studio-phonebar-name span { overflow: hidden; color: var(--text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
@@ -3905,6 +3906,8 @@ html[data-theme="light"] .studio-course-tokens.studio-btn-primary { color: #fff;
 .studio-project-card[data-mode],
 .studio-project-card[data-mode]:hover { padding: 12px; border-radius: 10px; background: var(--surface); border-color: var(--border); transform: none; animation: none; }
 .studio-project-card[data-mode]:hover { border-color: var(--accent); }
+.studio-project-card[data-returned] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.studio-project-card-here { margin-bottom: 2px; color: var(--accent); font-size: 14px; font-weight: 600; }
 .studio-project-cover { height: 74px; }
 .studio-project-cover-code pre { font-size: 11px; }
 .studio-project-card-name { font-size: 16px; overflow-wrap: anywhere; color: var(--foreground); }
