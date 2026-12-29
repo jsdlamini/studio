@@ -1,6 +1,6 @@
 // The admin's front page: what needs someone's attention, every course that is
 // running, and whether the services behind the Studio answer.
-import { LOCAL_ZONE } from "@/lib/admin-analytics";
+import { LOCAL_ZONE, STUDIO_EVENTS } from "@/lib/admin-analytics";
 import { courseState, type CourseState } from "@/lib/course-period";
 import { db, ensureMigrated } from "@/lib/db";
 import { emailReady } from "@/lib/email";
@@ -29,7 +29,7 @@ export async function getOverview(): Promise<Overview> {
   await ensureMigrated();
   const [courses, people, pdfs, ratings, doubles] = await Promise.all([
     db.query(
-      `WITH active AS (SELECT DISTINCT user_id FROM wiserfiles_analytics WHERE created_at > NOW() - INTERVAL '7 days' AND user_id <> 'guest'),
+      `WITH active AS (SELECT DISTINCT user_id FROM ${STUDIO_EVENTS} WHERE created_at > NOW() - INTERVAL '7 days' AND user_id <> 'guest'),
             members AS (
               SELECT c.course_id, e.user_id, e.status, e.role, e.joined_at
               FROM wiserfiles_enrollments e JOIN wiserfiles_cohorts c ON c.id = e.cohort_id WHERE c.course_id IS NOT NULL),
@@ -53,11 +53,11 @@ export async function getOverview(): Promise<Overview> {
     db.query(
       `SELECT COUNT(DISTINCT user_id) FILTER (WHERE created_at > NOW() - INTERVAL '7 days')::int AS now,
               COUNT(DISTINCT user_id) FILTER (WHERE created_at <= NOW() - INTERVAL '7 days')::int AS before
-       FROM wiserfiles_analytics WHERE created_at > NOW() - INTERVAL '14 days' AND user_id <> 'guest'`
+       FROM ${STUDIO_EVENTS} WHERE created_at > NOW() - INTERVAL '14 days' AND user_id <> 'guest'`
     ),
     db.query(
       `SELECT COUNT(*) FILTER (WHERE event = 'compile')::int AS made, COUNT(*) FILTER (WHERE event = 'compile-failed')::int AS failed
-       FROM wiserfiles_analytics WHERE created_at > NOW() - INTERVAL '7 days' AND detail = 'latex' AND event IN ('compile', 'compile-failed')`
+       FROM ${STUDIO_EVENTS} WHERE created_at > NOW() - INTERVAL '7 days' AND detail = 'latex' AND event IN ('compile', 'compile-failed')`
     ),
     db.query(`SELECT COUNT(*)::int AS n FROM wiserfiles_feedback WHERE rating <= 2 AND created_at > NOW() - INTERVAL '7 days'`),
     listMultiJoinMembers(),

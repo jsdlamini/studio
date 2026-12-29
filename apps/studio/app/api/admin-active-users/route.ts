@@ -1,3 +1,4 @@
+import { STUDIO_EVENTS } from "@/lib/admin-analytics";
 import { db } from "@/lib/db";
 import { requireDashboardAccess } from "@/lib/dashboard-access";
 import { getEmailsForUsers } from "@/lib/user-roles";
@@ -20,19 +21,19 @@ export async function GET(request: Request) {
 
   const rows = (
     await db.query(
-      `SELECT a.user_id,
+      `SELECT studio_events.user_id,
          COUNT(*)::int AS events,
-         COUNT(DISTINCT DATE(a.created_at))::int AS active_days,
-         COUNT(*) FILTER (WHERE a.event = 'pageview')::int AS pageviews,
-         COUNT(*) FILTER (WHERE a.event != 'pageview')::int AS actions,
-         MAX(a.created_at) AS last_seen,
+         COUNT(DISTINCT DATE(studio_events.created_at))::int AS active_days,
+         COUNT(*) FILTER (WHERE studio_events.event = 'pageview')::int AS pageviews,
+         COUNT(*) FILTER (WHERE studio_events.event != 'pageview')::int AS actions,
+         MAX(studio_events.created_at) AS last_seen,
          s.user_id IS NOT NULL AS is_student
-       FROM wiserfiles_analytics a
+       FROM ${STUDIO_EVENTS}
        LEFT JOIN (SELECT user_id FROM wiserfiles_group_members
-                  UNION SELECT user_id FROM wiserfiles_enrollments WHERE role = 'student' AND status = 'active') s ON s.user_id = a.user_id
-       WHERE a.user_id != 'guest' AND a.created_at > NOW() - $1::int * INTERVAL '1 day'
+                  UNION SELECT user_id FROM wiserfiles_enrollments WHERE role = 'student' AND status = 'active') s ON s.user_id = studio_events.user_id
+       WHERE studio_events.user_id != 'guest' AND studio_events.created_at > NOW() - $1::int * INTERVAL '1 day'
          AND ($2::boolean OR s.user_id IS NULL)
-       GROUP BY a.user_id, s.user_id
+       GROUP BY studio_events.user_id, s.user_id
        ORDER BY events DESC
        LIMIT 100`,
       [days, !nonStudentsOnly]

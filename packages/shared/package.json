@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "test": "vitest run",
+    "test": "vitest run --passWithNoTests",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src"
   },
@@ -31,9 +31,6 @@
     "./rate-limit": "./src/rate-limit.ts",
     "./file-persistence": "./src/file-persistence.ts",
     "./file-icons": "./src/file-icons.ts",
-    "./tools": "./src/tools.ts",
-    "./workflow-recipes": "./src/workflow-recipes.ts",
-    "./seo-landing-pages": "./src/seo-landing-pages.ts",
     "./transforms/helpers": "./src/transforms/helpers.ts",
     "./transforms/pdf-lib": "./src/transforms/pdf-lib.ts",
     "./transforms/rasterize": "./src/transforms/rasterize.ts",

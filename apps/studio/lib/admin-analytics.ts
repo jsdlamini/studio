@@ -7,6 +7,12 @@ import { getEmailsForUsers } from "@/lib/user-roles";
 export const LOCAL_ZONE = "Africa/Mbabane";
 export const RANGES = [15, 30, 90];
 
+/** The PDF tools were once part of this app and recorded into the same table
+ *  under their own names. They have left the Studio, so their rows are kept but
+ *  never counted. Use this in place of the table in every report. */
+export const STUDIO_EVENTS = `(SELECT * FROM wiserfiles_analytics
+  WHERE tool IS NULL OR tool IN ('home', 'research-studio')) studio_events`;
+
 const LOCAL = `(created_at AT TIME ZONE '${LOCAL_ZONE}')`;
 const TODAY = `DATE_TRUNC('day', NOW() AT TIME ZONE '${LOCAL_ZONE}')`;
 /** From the start of the first day, so that every day shown is a whole one. */
@@ -44,7 +50,7 @@ async function withNames<T extends { user_id: string | null }>(list: T[]): Promi
 export async function onlineNow() {
   await ensureMigrated();
   return withNames(await rows(
-    `SELECT user_id, MAX(created_at) AS last_seen FROM wiserfiles_analytics
+    `SELECT user_id, MAX(created_at) AS last_seen FROM ${STUDIO_EVENTS}
      WHERE created_at > NOW() - INTERVAL '5 minutes' AND user_id <> 'guest'
      GROUP BY user_id ORDER BY last_seen DESC LIMIT 50`
   ) as { user_id: string; last_seen: string }[]);
@@ -53,8 +59,8 @@ export async function onlineNow() {
 export async function activityOn(day: string) {
   await ensureMigrated();
   const [events, summary] = await Promise.all([
-    rows(`SELECT ${ACTIVITY} FROM wiserfiles_analytics WHERE DATE${LOCAL} = $1 ORDER BY created_at DESC LIMIT 300`, [day]),
-    rows(`SELECT event, COUNT(*)::int AS count FROM wiserfiles_analytics WHERE DATE${LOCAL} = $1 GROUP BY event ORDER BY count DESC`, [day]),
+    rows(`SELECT ${ACTIVITY} FROM ${STUDIO_EVENTS} WHERE DATE${LOCAL} = $1 ORDER BY created_at DESC LIMIT 300`, [day]),
+    rows(`SELECT event, COUNT(*)::int AS count FROM ${STUDIO_EVENTS} WHERE DATE${LOCAL} = $1 GROUP BY event ORDER BY count DESC`, [day]),
   ]);
   return { events: (await withNames(events)) as Activity[], summary };
 }
@@ -62,7 +68,7 @@ export async function activityOn(day: string) {
 export async function activityFrom(country: string, days: number) {
   await ensureMigrated();
   return (await withNames(await rows(
-    `SELECT ${ACTIVITY} FROM wiserfiles_analytics WHERE ${IN_RANGE} AND country = $2 ORDER BY created_at DESC LIMIT 300`,
+    `SELECT ${ACTIVITY} FROM ${STUDIO_EVENTS} WHERE ${IN_RANGE} AND country = $2 ORDER BY created_at DESC LIMIT 300`,
     [days, country]
   ))) as Activity[];
 }
@@ -70,36 +76,36 @@ export async function activityFrom(country: string, days: number) {
 export async function usageReport(days: number) {
   await ensureMigrated();
   const [totals, returning, earlier, daily, hourly, pages, referrers, countries, events, retention, recent] = await Promise.all([
-    rows(`SELECT COUNT(*)::int AS views, COUNT(DISTINCT ${VISITOR})::int AS visitors FROM wiserfiles_analytics WHERE ${VIEW} AND ${IN_RANGE}`, [days]),
+    rows(`SELECT COUNT(*)::int AS views, COUNT(DISTINCT ${VISITOR})::int AS visitors FROM ${STUDIO_EVENTS} WHERE ${VIEW} AND ${IN_RANGE}`, [days]),
     rows(
-      `SELECT COUNT(*)::int AS n FROM (SELECT 1 FROM wiserfiles_analytics WHERE ${VIEW} AND ${IN_RANGE}
+      `SELECT COUNT(*)::int AS n FROM (SELECT 1 FROM ${STUDIO_EVENTS} WHERE ${VIEW} AND ${IN_RANGE}
        GROUP BY ${VISITOR} HAVING COUNT(DISTINCT DATE${LOCAL}) > 1) again`, [days]),
     // The same number of days just before, up to the same time of day.
     rows(
-      `SELECT COUNT(*)::int AS views FROM wiserfiles_analytics WHERE ${VIEW}
+      `SELECT COUNT(*)::int AS views FROM ${STUDIO_EVENTS} WHERE ${VIEW}
        AND created_at >= (${TODAY} - (2 * $1::int - 1) * INTERVAL '1 day') AT TIME ZONE '${LOCAL_ZONE}'
        AND created_at < NOW() - $1::int * INTERVAL '1 day'`, [days]),
     rows(
       `SELECT TO_CHAR(d, 'YYYY-MM-DD') AS date, COALESCE(n.views, 0)::int AS count, COALESCE(n.visitors, 0)::int AS visitors
        FROM GENERATE_SERIES(${TODAY} - ($1::int - 1) * INTERVAL '1 day', ${TODAY}, INTERVAL '1 day') d
        LEFT JOIN (SELECT DATE${LOCAL} AS day, COUNT(*) AS views, COUNT(DISTINCT ${VISITOR}) AS visitors
-                  FROM wiserfiles_analytics WHERE ${VIEW} AND ${IN_RANGE} GROUP BY 1) n ON n.day = d::date
+                  FROM ${STUDIO_EVENTS} WHERE ${VIEW} AND ${IN_RANGE} GROUP BY 1) n ON n.day = d::date
        ORDER BY d`, [days]),
-    rows(`SELECT EXTRACT(HOUR FROM ${LOCAL})::int AS hour, COUNT(*)::int AS count FROM wiserfiles_analytics WHERE ${VIEW} AND ${IN_RANGE} GROUP BY 1 ORDER BY 1`, [days]),
-    rows(`SELECT ${PAGE} AS page, COUNT(*)::int AS count FROM wiserfiles_analytics WHERE ${VIEW} AND ${IN_RANGE} AND path IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 8`, [days]),
-    rows(`SELECT referrer, COUNT(*)::int AS count FROM wiserfiles_analytics WHERE ${VIEW} AND ${IN_RANGE} AND referrer <> 'direct' GROUP BY 1 ORDER BY 2 DESC LIMIT 8`, [days]),
-    rows(`SELECT country, COUNT(DISTINCT ${VISITOR})::int AS count FROM wiserfiles_analytics WHERE ${VIEW} AND ${IN_RANGE} AND country IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 15`, [days]),
-    rows(`SELECT event, COUNT(*)::int AS count FROM wiserfiles_analytics WHERE NOT ${VIEW} AND ${IN_RANGE} GROUP BY 1 ORDER BY 2 DESC LIMIT 20`, [days]),
+    rows(`SELECT EXTRACT(HOUR FROM ${LOCAL})::int AS hour, COUNT(*)::int AS count FROM ${STUDIO_EVENTS} WHERE ${VIEW} AND ${IN_RANGE} GROUP BY 1 ORDER BY 1`, [days]),
+    rows(`SELECT ${PAGE} AS page, COUNT(*)::int AS count FROM ${STUDIO_EVENTS} WHERE ${VIEW} AND ${IN_RANGE} AND path IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 8`, [days]),
+    rows(`SELECT referrer, COUNT(*)::int AS count FROM ${STUDIO_EVENTS} WHERE ${VIEW} AND ${IN_RANGE} AND referrer <> 'direct' GROUP BY 1 ORDER BY 2 DESC LIMIT 8`, [days]),
+    rows(`SELECT country, COUNT(DISTINCT ${VISITOR})::int AS count FROM ${STUDIO_EVENTS} WHERE ${VIEW} AND ${IN_RANGE} AND country IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 15`, [days]),
+    rows(`SELECT event, COUNT(*)::int AS count FROM ${STUDIO_EVENTS} WHERE NOT ${VIEW} AND ${IN_RANGE} GROUP BY 1 ORDER BY 2 DESC LIMIT 20`, [days]),
     // This week is left out: nobody can have come back the week after it yet.
     rows(
-      `WITH weekly AS (SELECT DISTINCT DATE_TRUNC('week', ${LOCAL}) AS week, ${VISITOR} AS who FROM wiserfiles_analytics
+      `WITH weekly AS (SELECT DISTINCT DATE_TRUNC('week', ${LOCAL}) AS week, ${VISITOR} AS who FROM ${STUDIO_EVENTS}
                        WHERE ${VIEW} AND created_at > NOW() - INTERVAL '9 weeks')
        SELECT TO_CHAR(a.week, 'YYYY-MM-DD') AS week, COUNT(*)::int AS visitors, COUNT(b.who)::int AS returned,
               a.week = DATE_TRUNC('week', ${TODAY}) - INTERVAL '1 week' AS "soFar"
        FROM weekly a LEFT JOIN weekly b ON b.who = a.who AND b.week = a.week + INTERVAL '1 week'
        WHERE a.week < DATE_TRUNC('week', ${TODAY}) AND a.week >= DATE_TRUNC('week', ${TODAY}) - INTERVAL '8 weeks'
        GROUP BY a.week ORDER BY a.week DESC`),
-    rows(`SELECT ${ACTIVITY} FROM wiserfiles_analytics ORDER BY created_at DESC LIMIT 50`),
+    rows(`SELECT ${ACTIVITY} FROM ${STUDIO_EVENTS} ORDER BY created_at DESC LIMIT 50`),
   ]);
   return {
     days,
@@ -156,7 +162,7 @@ export async function latexUsers(): Promise<LatexUser[]> {
   const list = await rows(
     `WITH pdfs AS (SELECT user_id, COUNT(*) FILTER (WHERE event = 'compile')::int AS compiles,
                           COUNT(*) FILTER (WHERE event = 'compile-failed')::int AS failed, MAX(created_at) AS last_at
-                   FROM wiserfiles_analytics WHERE event IN ('compile', 'compile-failed') AND detail = 'latex' AND user_id <> 'guest' GROUP BY user_id),
+                   FROM ${STUDIO_EVENTS} WHERE event IN ('compile', 'compile-failed') AND detail = 'latex' AND user_id <> 'guest' GROUP BY user_id),
           owned AS (SELECT user_id, COUNT(*)::int AS projects, MAX(updated_at) AS last_at FROM wiserfiles_research_projects WHERE user_id <> 'guest' GROUP BY user_id)
      SELECT user_id, COALESCE(p.compiles, 0) AS compiles, COALESCE(p.failed, 0) AS failed, COALESCE(o.projects, 0) AS projects,
             GREATEST(p.last_at, o.last_at) AS "lastSeen"

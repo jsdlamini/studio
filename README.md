@@ -8,7 +8,7 @@ studio/
 ├── apps/
 │   └── studio/      # Research Studio (Next.js 16 App Router)
 ├── packages/
-│   ├── shared/      # @wiserfiles/shared — utils, tools registry, pdf transforms
+│   ├── shared/      # @wiserfiles/shared — utils, pdf transforms
 │   └── ui/          # @wiserfiles/ui — shadcn/ui (Base UI) primitives + chrome
 ├── scripts/         # sandbox-runner + marks-sheet export helpers
 ├── vendor/doctest/  # doctest.h for C++ unit-test grading
