@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { db, ensureMigrated } from "@/lib/db";
+import type { ProjectSummary } from "@/lib/project-list";
 
 type ProjectEntry = {
   path: string;
@@ -132,6 +133,69 @@ export async function listResearchProjectsForUser(userId: string) {
   );
 
   return result.rows.map(mapRow);
+}
+
+/** What the project cards show, without sending any of the files. */
+export async function listProjectSummariesForUser(userId: string): Promise<ProjectSummary[]> {
+  await ensureSchema();
+  const result = await getPool().query(
+    `
+      SELECT p.id, p.name, p.updated_at, f.file_count, f.type, f.snippet
+      FROM (
+        SELECT id, name, updated_at, entries
+        FROM wiserfiles_research_projects
+        WHERE user_id = $1
+        ORDER BY updated_at DESC
+        LIMIT 20
+      ) p
+      CROSS JOIN LATERAL (
+        SELECT
+          COUNT(*)::int AS file_count,
+          CASE
+            WHEN bool_or(e->>'path' LIKE '%.py') THEN 'python'
+            WHEN bool_or(e->>'path' LIKE '%.cpp') THEN 'cpp'
+            ELSE 'latex'
+          END AS type,
+          (array_agg(left(e->>'content', 400) ORDER BY (e->>'path' ~ '^main\\.(tex|py|cpp)$') DESC, n))[1] AS snippet
+        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.entries) = 'array' THEN p.entries ELSE '[]'::jsonb END)
+          WITH ORDINALITY AS t(e, n)
+        WHERE e->>'kind' = 'file'
+      ) f
+      ORDER BY p.updated_at DESC
+    `,
+    [userId]
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    updatedAt: new Date(row.updated_at).toISOString(),
+    type: row.type,
+    fileCount: row.file_count,
+    snippet: String(row.snippet ?? "").split("\n").slice(0, 5).join("\n"),
+  }));
+}
+
+export async function getResearchProjectForUser(userId: string, projectId: string): Promise<StoredResearchProject | null> {
+  await ensureSchema();
+  const result = await getPool().query(
+    `
+      SELECT id, name, entries, selected_path, last_compile_at, updated_at, revisions, course_id
+      FROM wiserfiles_research_projects
+      WHERE user_id = $1 AND id = $2
+    `,
+    [userId, projectId]
+  );
+  return result.rows.length ? mapRow(result.rows[0]) : null;
+}
+
+/** False when the project is not in this account. */
+export async function renameResearchProjectForUser(userId: string, projectId: string, name: string): Promise<boolean> {
+  await ensureSchema();
+  const result = await getPool().query(
+    `UPDATE wiserfiles_research_projects SET name = $3, updated_at = NOW() WHERE user_id = $1 AND id = $2`,
+    [userId, projectId, name]
+  );
+  return Boolean(result.rowCount);
 }
 
 export async function upsertResearchProjectForUser(userId: string, project: StoredResearchProject) {
