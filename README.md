@@ -61,6 +61,10 @@ pnpm build       # production Next.js build
 > fail if only one is updated. Afterwards, in a LaTeX project, try Export to
 > Word and add one citation from a DOI. The server must be able to reach
 > `api.crossref.org` and `data.crosscite.org`.
+>
+> **Reference suggestions** need nothing extra. If searches are slow with many
+> people writing, set `CROSSREF_MAILTO` in `.env` to a contact address. It is
+> sent to Crossref and gives Studio their faster queue.
 
 Single-image build:
 

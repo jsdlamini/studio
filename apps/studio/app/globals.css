@@ -1371,6 +1371,16 @@ html[data-theme="light"] .studio-projects-panel {
   font-variant-ligatures: none;
   padding: 8px 0 40vh;
 }
+.studio-cite-star {
+  border: 0;
+  background: none;
+  padding: 0 1px;
+  color: var(--warning-color);
+  font: inherit;
+  font-size: 0.85em;
+  line-height: 1;
+  cursor: pointer;
+}
 .studio-editor-codemirror .cm-gutter-lint {
   width: 12px;
 }

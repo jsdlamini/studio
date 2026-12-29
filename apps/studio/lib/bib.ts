@@ -61,3 +61,51 @@ export function addToLibrary(bib: string, record: string): { bib: string; key: s
   const text = incoming.text.replace(incoming.key, () => key);
   return { bib: `${bib.trimEnd()}${bib.trim() ? "\n\n" : ""}${text}\n`, key, added: true };
 }
+
+// ── References waiting for review ───────────────────────────────────────
+// A suggested paper carries this field in the .bib file until the researcher
+// confirms it, so the star survives saving, sharing and exporting. BibTeX and
+// biber both skip fields they don't know.
+const REVIEW_FIELD = "studio-status = {to review}";
+const REVIEW = /,?[ \t]*\n?[ \t]*studio-status\s*=\s*\{to review\}/;
+
+export const markForReview = (record: string) => record.replace(/,?\s*\}\s*$/, `,\n  ${REVIEW_FIELD}\n}`);
+
+export type LibraryPaper = { key: string; title: string; authors: string; year: string; doi: string | null };
+
+const plain = (text: string) => text.replace(/\\([&%#_$])/g, "$1").replace(/[{}]/g, "").replace(/\s+/g, " ").trim();
+export function bibField(record: string, name: string): string {
+  const m = new RegExp(`\\b${name}\\s*=\\s*(?:\\{((?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*)\\}|"([^"]*)"|(\\d+))`, "i").exec(record);
+  return plain(m?.[1] ?? m?.[2] ?? m?.[3] ?? "");
+}
+
+export function papersToReview(bib: string): LibraryPaper[] {
+  if (!bib.includes("studio-status")) return [];
+  return bibRecords(bib).filter((r) => REVIEW.test(r.text)).map((r) => ({
+    key: r.key,
+    title: bibField(r.text, "title") || r.key,
+    authors: bibField(r.text, "author").split(/ and /).map((a) => a.split(",")[0]).slice(0, 3).join(", "),
+    year: bibField(r.text, "year"),
+    doi: cleanDoi(bibField(r.text, "doi")),
+  }));
+}
+
+const editRecord = (bib: string, key: string, change: (text: string) => string) => {
+  const record = bibRecords(bib).find((r) => r.key === key);
+  return record ? bib.slice(0, record.start) + change(record.text) + bib.slice(record.end) : bib;
+};
+export const confirmReference = (bib: string, key: string) => editRecord(bib, key, (t) => t.replace(REVIEW, ""));
+export const removeReference = (bib: string, key: string) => {
+  const next = editRecord(bib, key, () => "").replace(/\n{3,}/g, "\n\n").trim();
+  return next ? `${next}\n` : "";
+};
+
+/** Publishers send titles with web markup and bare & signs, which stop LaTeX. */
+export function tidyRecord(record: string): string {
+  return record
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+    .replace(/<\/?(?:i|b|em|strong|sub|sup|scp|jats:\w+|mml:\w+)\b[^>]*>/gi, "")
+    .replace(/\b(\w+)(\s*=\s*)(\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}|"[^"]*")/g, (all, name: string, eq: string, value: string) =>
+      /^(?:doi|url)$/i.test(name) ? all : name + eq + value.replace(/(^|[^\\])([&%#])/g, "$1\\$2")
+    );
+}
