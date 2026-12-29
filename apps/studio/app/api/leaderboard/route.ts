@@ -23,13 +23,16 @@ export async function GET(request: Request) {
   const seasonId = await activeSeasonId();
 
   const contest = await db.query(
-    `SELECT scoring_mode, freeze_at, team_mode FROM wiserfiles_cohorts WHERE id = $1`,
+    `SELECT scoring_mode, freeze_at, ends_at, team_mode FROM wiserfiles_cohorts WHERE id = $1`,
     [cohortId]
   );
   const scoringMode = contest.rows[0]?.scoring_mode || "solve";
   const teamMode = Boolean(contest.rows[0]?.team_mode);
   const freezeAt = contest.rows[0]?.freeze_at || null;
-  const frozen = freezeAt ? new Date(freezeAt).getTime() < Date.now() : false;
+  const endsAt = contest.rows[0]?.ends_at || null;
+  const ended = Boolean(endsAt) && new Date(endsAt).getTime() < Date.now();
+  // A frozen board opens up again when the contest ends.
+  const frozen = freezeAt ? !ended && new Date(freezeAt).getTime() < Date.now() : false;
 
   // Common filters applied to the solve side of each LEFT JOIN, so a competitor
   // with no (eligible) solves still appears with zero.

@@ -123,19 +123,24 @@ export async function emailCourse(courseId: number, send: Send = sendEmail, gapM
   const signs = forStudents(sheet, overdue, shown);
   const rows = signs.flatMap((s) => s.reasons.map((r) => ({ user: s.student.userId, key: r.key, message: r.message })));
   const lists = [rows.map((r) => r.user), rows.map((r) => r.key), rows.map((r) => r.message)];
-  await db.query(
-    `DELETE FROM wiserfiles_sign_emails e WHERE e.course_id = $1 AND e.sent_at IS NULL
-       AND NOT EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS x(user_id, sign) WHERE x.user_id = e.user_id AND x.sign = e.sign)`,
-    [courseId, lists[0], lists[1]]
-  );
-  // A mark that changed starts its wait again.
-  await db.query(
-    `INSERT INTO wiserfiles_sign_emails AS e (course_id, user_id, sign, message)
-     SELECT $1, x.* FROM unnest($2::text[], $3::text[], $4::text[]) AS x
-     ON CONFLICT (course_id, user_id, sign) DO UPDATE SET message = EXCLUDED.message, first_seen = NOW()
-     WHERE e.sent_at IS NULL AND e.message <> EXCLUDED.message`,
-    [courseId, ...lists]
-  );
+  // Behind the same lock as claim(): two rounds at once would otherwise lock
+  // each other's rows in a different order and one would be thrown out.
+  await inTransaction(async (tx) => {
+    await tx.query(`SELECT 1 FROM wiserfiles_courses WHERE id = $1 FOR UPDATE`, [courseId]);
+    await tx.query(
+      `DELETE FROM wiserfiles_sign_emails e WHERE e.course_id = $1 AND e.sent_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS x(user_id, sign) WHERE x.user_id = e.user_id AND x.sign = e.sign)`,
+      [courseId, lists[0], lists[1]]
+    );
+    // A mark that changed starts its wait again.
+    await tx.query(
+      `INSERT INTO wiserfiles_sign_emails AS e (course_id, user_id, sign, message)
+       SELECT $1, x.* FROM unnest($2::text[], $3::text[], $4::text[]) AS x
+       ON CONFLICT (course_id, user_id, sign) DO UPDATE SET message = EXCLUDED.message, first_seen = NOW()
+       WHERE e.sent_at IS NULL AND e.message <> EXCLUDED.message`,
+      [courseId, ...lists]
+    );
+  });
   const due = await db.query(
     `SELECT DISTINCT user_id FROM wiserfiles_sign_emails
      WHERE course_id = $1 AND sent_at IS NULL AND tries < $2 AND first_seen <= NOW() - $3 * INTERVAL '1 minute'`,
@@ -166,7 +171,10 @@ export async function emailCourse(courseId: number, send: Send = sendEmail, gapM
       detail = result.detail;
     }
     console.error(`[sign-emails] course ${courseId}: not sent. ${detail}`);
-    await db.query(`UPDATE wiserfiles_sign_emails SET sent_at = NULL WHERE course_id = $1 AND user_id = $2 AND sign = ANY($3)`, [courseId, userId, [...keys]]);
+    await inTransaction(async (tx) => {
+      await tx.query(`SELECT 1 FROM wiserfiles_courses WHERE id = $1 FOR UPDATE`, [courseId]);
+      await tx.query(`UPDATE wiserfiles_sign_emails SET sent_at = NULL WHERE course_id = $1 AND user_id = $2 AND sign = ANY($3)`, [courseId, userId, [...keys]]);
+    });
   }
   return count;
 }

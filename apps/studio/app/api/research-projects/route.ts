@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import {
+  listProjectSummariesForUser,
   listResearchProjectsForUser,
   parseStoredResearchProject,
   upsertResearchProjectForUser,
@@ -12,12 +13,15 @@ function jsonError(message: string, status: number, code?: string) {
   return Response.json(code ? { error: message, code } : { error: message }, { status });
 }
 
-export async function GET() {
+// ?view=list answers with only what the project cards show. Without it, every
+// file of every project is sent, which can take minutes on a slow connection.
+export async function GET(request: Request) {
   const { userId } = await auth();
   if (!userId) return jsonError("Sign in required.", 401);
 
   try {
-    const projects = await listResearchProjectsForUser(userId);
+    const summaries = new URL(request.url).searchParams.get("view") === "list";
+    const projects = summaries ? await listProjectSummariesForUser(userId) : await listResearchProjectsForUser(userId);
     return Response.json({ projects });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not load projects.";
