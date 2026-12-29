@@ -5,6 +5,7 @@ import { Button } from "@wiserfiles/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@wiserfiles/ui/dialog";
 import { showToast } from "@wiserfiles/ui/toast";
 import type { LatexUser } from "@/lib/admin-analytics";
+import EmailFrequent from "./email-frequent";
 import { Card, Choice, field, linkButton, PersonDialog, Table, useLoad, Waiting, when } from "./parts";
 
 type Person = { id: string; name: string };
@@ -23,6 +24,7 @@ export default function PeopleTab() {
     <>
       <Accounts onPerson={setPerson} />
       <MostActive onPerson={setPerson} />
+      <EmailFrequent onPerson={setPerson} />
       <LatexPeople />
       <Groups />
       <PersonDialog person={person} onClose={() => setPerson(null)} />

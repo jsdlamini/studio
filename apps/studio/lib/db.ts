@@ -815,6 +815,17 @@ export const MIGRATIONS: string[] = [
     sent_at TIMESTAMPTZ,
     PRIMARY KEY (course_id, user_id, sign)
   )`,
+
+  // ── Emails an admin sent to frequent users ──────────────────────
+  // Who has had what, so that nobody gets the same news twice.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_admin_emails (
+    id BIGSERIAL PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    sent_by TEXT NOT NULL,
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_admin_emails_user_idx ON wiserfiles_admin_emails (user_id, sent_at DESC)`,
 ];
 
 let migrationPromise: Promise<void> | null = null;
