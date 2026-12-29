@@ -24,6 +24,7 @@ import { GET as listGroups, POST as groups } from "@/app/api/groups/route";
 import { GET as joinInfo } from "@/app/api/join/route";
 import { getAssessmentForClass, saveAssessmentForClass } from "./assess-store";
 import { createOwnExercise } from "./assignment-store";
+import { readCoursePhoto, saveCoursePhoto } from "./course-photo";
 import { courseFolder, materialFile } from "./course-teaching";
 import { db, ensureMigrated, MIGRATIONS } from "./db";
 
@@ -89,6 +90,18 @@ async function record(course: number) {
 
 describe.skipIf(!process.env.DATABASE_URL)("when a course runs", () => {
   beforeAll(async () => { await ensureMigrated(); for (const sql of MIGRATIONS) await db.query(sql); }, 60_000);
+
+  it("carries the course's own photo into the new cycle, as a separate copy", async () => {
+    const t = await taught(cycle("One", -30, 5));
+    const photo = new Uint8Array([0xff, 0xd8, 0xff, 1]);
+    await saveCoursePhoto(t.course, photo);
+    const made = await call(t.teacher, courses, { action: "new-cycle", courseId: t.course, period: cycle("Two", 10, 40), days: 40 });
+    expect(made.status).toBe(200);
+    const next = Number(made.json.courseId);
+    expect((await one(`SELECT photo_at FROM wiserfiles_courses WHERE id = $1`, [next])).photo_at).not.toBeNull();
+    await saveCoursePhoto(t.course, new Uint8Array([0xff, 0xd8, 0xff, 2]));
+    expect(new Uint8Array((await readCoursePhoto(next))!)).toEqual(photo);
+  });
 
   it("lets students in only while it is open, and keeps a closed course readable", async () => {
     const t = await taught();
