@@ -18,6 +18,7 @@ import { normalizeJoinCode } from "@/lib/class-list";
 import { showToast } from "@wiserfiles/ui/toast";
 import type { JoinPolicy } from "@/lib/class-list";
 import { JOIN_POLICIES } from "@/components/course-invite";
+import CoursePhotoField, { savePhoto, type PhotoChange } from "@/components/course-photo-field";
 import CourseScene from "@/components/course-scene";
 import type { DueWork } from "@/components/studio-home";
 import { formatDue } from "@/lib/due";
@@ -71,6 +72,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
   const [formPolicy, setFormPolicy] = useState<JoinPolicy>("open");
   const [formGroups, setFormGroups] = useState("");
   const [formGroupSize, setFormGroupSize] = useState("50");
+  const [formPhoto, setFormPhoto] = useState<PhotoChange>(null);
   const [formError, setFormError] = useState("");
   const [formBusy, setFormBusy] = useState(false);
 
@@ -82,6 +84,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
   const [editCode, setEditCode] = useState("");
   const [editTitle, setEditTitle] = useState("");
   const [editInstitution, setEditInstitution] = useState("");
+  const [editPhoto, setEditPhoto] = useState<PhotoChange>(null);
   const [editError, setEditError] = useState("");
   const [editBusy, setEditBusy] = useState(false);
 
@@ -138,6 +141,13 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
       const json = await res.json().catch(() => null);
       if (!res.ok) {
         setFormError(json?.error || "Could not create the course.");
+        return;
+      }
+      if (await savePhoto(json.course.id, formPhoto)) {
+        // The course exists, so sending the form again would only say its code is taken.
+        setCreateOpen(false);
+        showToast("The course was created, but its photo was not saved. Add it again under Edit details.", "error");
+        await load();
         return;
       }
       // Straight to the QR code and link, the next thing a lecturer needs.
@@ -200,6 +210,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
     setEditCode(course.code);
     setEditTitle(course.title);
     setEditInstitution(course.institution);
+    setEditPhoto(null);
     setEditError("");
   }
 
@@ -228,6 +239,11 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
       const json = await res.json().catch(() => null);
       if (!res.ok) {
         setEditError(json?.error || "Could not update the course.");
+        return;
+      }
+      const photoProblem = await savePhoto(editingCourse.id, editPhoto);
+      if (photoProblem) {
+        setEditError(photoProblem);
         return;
       }
       setEditingCourse(null);
@@ -286,7 +302,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
         {isSignedIn ? (
           <div className={styles.actions}>
             <button type="button" className={small} onClick={() => { setJoinError(""); setJoinOpen(true); }}>Join a course</button>
-            {canCreate ? <button type="button" className={small} onClick={() => { setFormError(""); setCreateOpen(true); }}>Create course</button> : null}
+            {canCreate ? <button type="button" className={small} onClick={() => { setFormError(""); setFormPhoto(null); setCreateOpen(true); }}>Create course</button> : null}
           </div>
         ) : null}
       </div>
@@ -361,7 +377,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
 
       {/* Create course dialog */}
       <Dialog open={createOpen} onOpenChange={(open) => { setCreateOpen(open); if (!open) setFormError(""); }}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Create a course</DialogTitle>
             <DialogDescription>Next you get a QR code and a link for your students.</DialogDescription>
@@ -379,6 +395,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
               <Label htmlFor="course-institution">Institution (optional)</Label>
               <Input id="course-institution" value={formInstitution} onChange={(e) => setFormInstitution(e.target.value)} placeholder="e.g. UNESWA" />
             </div>
+            <CoursePhotoField id="course-photo" change={formPhoto} onChange={setFormPhoto} />
             <fieldset>
               <legend className="mb-1 text-sm font-medium">Who can join</legend>
               {JOIN_POLICIES.map(([value, label]) => (
@@ -411,10 +428,10 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
 
       {/* Edit course dialog */}
       <Dialog open={editingCourse !== null} onOpenChange={(open) => { if (!open) { setEditingCourse(null); setEditError(""); } }}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Edit course</DialogTitle>
-            <DialogDescription>Update the code, title, and institution for this course.</DialogDescription>
+            <DialogDescription>Update the code, title, institution and photo for this course.</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1.5">
@@ -429,6 +446,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
               <Label htmlFor="edit-course-institution">Institution (optional)</Label>
               <Input id="edit-course-institution" value={editInstitution} onChange={(e) => setEditInstitution(e.target.value)} placeholder="e.g. UNESWA" />
             </div>
+            {editingCourse ? <CoursePhotoField id="edit-course-photo" current={editingCourse.photo} change={editPhoto} onChange={setEditPhoto} /> : null}
             {editError ? <p className="text-xs font-semibold text-destructive">{editError}</p> : null}
           </div>
           <DialogFooter>
