@@ -75,9 +75,9 @@ describe.skipIf(!process.env.DATABASE_URL)("stamps and helping", () => {
 
   it("does not count doing a solved exercise again as a second try", async () => {
     const user = id();
-    await recordAttempt(user, "py-hello:0");
-    await awardSolve(user, "py-hello:0", "2026-12-27");
-    await recordAttempt(user, "py-hello:0");
+    await recordAttempt(user, "py-hello:5");
+    await awardSolve(user, "py-hello:5", "2026-12-27");
+    await recordAttempt(user, "py-hello:5");
     expect(await has(user, "second-try")).toBe(false);
   });
 

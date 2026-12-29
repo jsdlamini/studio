@@ -6,7 +6,7 @@ import { lessonWord, useCalm, WordCard } from "@/components/drawings";
 import ScoreWeek from "@/components/score-week";
 import FlyingBird from "@/components/flying-bird";
 import { PAPER_STOPS, PAPER_XP, paperDone, paperKey } from "@/lib/first-paper";
-import { currentLesson, solvedIn, type LearnLesson } from "@/lib/learn-curriculum";
+import { coreOf, currentLesson, isFinished, nextChallenge, solvedIn, type LearnLesson } from "@/lib/learn-curriculum";
 import { localDay } from "@/lib/learn-game";
 import { guestWeek, lessonTopic, topicColor } from "@/lib/score-week";
 import type { LearnProgress } from "@/lib/learn-store";
@@ -161,12 +161,16 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
   // Looking at another stop, the reader is told which one is theirs to solve.
   const due = onLessons ? now : done;
   const dueNumber = firstNumber + due;
-  const dueName = stops[due]?.name;
-  const mine = sel === due ? <p className={styles.mine}>Solve now: challenge {dueNumber}</p> : null;
+  // In the lessons a stop is a milestone, and the challenge is the next one in it.
+  const next = onLessons && lesson ? nextChallenge(lesson, solved) : undefined;
+  const dueName = next?.title ?? stops[due]?.name;
+  const dueStop = `${onLessons ? "milestone" : "challenge"} ${dueNumber}`;
+  const dueText = next && lesson ? `challenge ${lesson.challenges.indexOf(next) + 1} of milestone ${dueNumber}` : dueStop;
+  const mine = sel === due ? <p className={styles.mine}>Solve now: {dueText}{next ? `, ${next.title}` : ""}</p> : null;
   const goThere = dueName && sel !== due ? (
     <div className={styles.goThere}>
-      <p>You are expected to solve challenge {dueNumber}<strong>{dueName}</strong></p>
-      <button type="button" onClick={() => { look(due); path.current?.scrollIntoView({ block: "nearest", behavior: calm ? "auto" : "smooth" }); }}>Go to challenge {dueNumber}</button>
+      <p>You are expected to solve {dueText}<strong>{dueName}</strong></p>
+      <button type="button" onClick={() => { look(due); path.current?.scrollIntoView({ block: "nearest", behavior: calm ? "auto" : "smooth" }); }}>Go to {dueStop}</button>
     </div>
   ) : null;
 
@@ -240,7 +244,7 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
               <div>
                 {mine}
                 <h2>{viewed.title}</h2>
-                <p>{(() => { const n = solvedIn(viewed, solved); const all = viewed.challenges.length; return n === all ? `Finished. All ${all} exercises solved.` : n ? `${n} of ${all} exercises solved.` : `${all} exercises, from small to real-life.`; })()}</p>
+                <p>{(() => { const n = solvedIn(viewed, solved); const all = coreOf(viewed).length; return isFinished(viewed, solved) ? "Milestone finished." : n ? `${n} of ${all} challenges solved.` : `Three short lessons and ${all} challenges, from small to real-life.`; })()}</p>
                 {onLearn && viewed === lesson ? <button type="button" className={styles.solid} onClick={onLearn}>{solvedIn(viewed, solved) ? "Continue" : "Start this lesson"}</button> : goThere}
                 {!isSignedIn ? <div className={styles.account}><p>Create a free account to keep what you have solved.</p>{signUp}</div> : null}
               </div>

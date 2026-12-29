@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { advanceStreak, currentStreak, levelFor, localDay, weekOf } from "./learn-game";
 import { LEARN_LESSONS } from "./learn-curriculum";
-import { exerciseXp } from "./learn-game";
+import { CHALLENGE_XP, MILESTONE_XP } from "./learn-game";
 
 describe("levels", () => {
   it.each([[0, 1, 100], [99, 1, 1], [100, 2, 200], [600, 4, 400], [4499, 9, 1]])("%i XP is level %i", (xp, level, toNext) =>
     expect(levelFor(xp)).toMatchObject({ level, toNext })
   );
   it("stops at the top level", () => expect(levelFor(1e6)).toMatchObject({ level: 10, toNext: 0, progress: 1 }));
-  it("keeps every level but the last within reach of today's lessons", () => {
-    const total = LEARN_LESSONS.flatMap((l) => l.challenges).reduce((n, c) => n + exerciseXp(c.kind), 0);
-    expect(levelFor(total).level).toBe(9);
+  it("needs both languages and most bonuses for the top level", () => {
+    const xp = (bonuses: boolean, lessons = LEARN_LESSONS) =>
+      lessons.reduce((n, l) => n + MILESTONE_XP + l.challenges.filter((c) => bonuses || c.level !== "bonus").reduce((k, c) => k + CHALLENGE_XP[c.level], 0), 0);
+    expect(levelFor(xp(true)).level).toBe(10);
+    expect(levelFor(xp(false)).level).toBeLessThan(10);
+    expect(levelFor(xp(true, LEARN_LESSONS.filter((l) => l.language === "python"))).level).toBeLessThan(9);
   });
 });
 
