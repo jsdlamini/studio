@@ -1774,8 +1774,6 @@ export default function ResearchStudioPage() {
   const deletedProjectsRef = useRef(new Set<string>());
   const [openingProjectId, setOpeningProjectId] = useState("");
   const openingRef = useRef<{ id: string; done: Promise<SavedProjectData | null> } | null>(null);
-  // The project whose pictures are still on their way from the account.
-  const picturesPendingRef = useRef("");
   const [synctexRecords, setSynctexRecords] = useState<SynctexRecord[]>([]);
   const [synctexNotice, setSynctexNotice] = useState("");
   const [pdfHighlight, setPdfHighlight] = useState<PdfHighlight>(null);
@@ -2667,10 +2665,7 @@ export default function ResearchStudioPage() {
       applyEditorUpdate(nextText, end, end);
       setCompileNotice(`Picture saved as ${figurePath} and added to the text.`);
       if (userId && activeProjectId) {
-        void uploadProjectAssets(activeProjectId, [
-          ...projectEntries.filter((e) => e.kind === "file" && isBinaryAssetPath(e.path) && e.content),
-          { path: figurePath, content: base64 },
-        ]).catch(() => { /* the next compile uploads it again */ });
+        void uploadProjectAssets(activeProjectId, [{ path: figurePath, content: base64 }]).catch(() => { /* the next compile uploads it again */ });
       }
     };
     reader.readAsDataURL(image);
@@ -3079,12 +3074,8 @@ export default function ResearchStudioPage() {
       const timeout = setTimeout(() => controller.abort(), timeoutMs);
       return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timeout));
     };
-    // Clear previously stored assets first so a corrupt upload can never stick.
-    // Not while the stored pictures are still loading: these are not all of them.
-    if (picturesPendingRef.current !== projectId) await fetchWithTimeout(
-      "/api/project-assets",
-      { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId }) }
-    ).catch(() => { /* deliberately silent: best-effort */ });
+    // Each picture replaces the stored one with the same path. The others stay:
+    // the caller may be sending only the new ones.
     // Split into batches under ~8MB of base64 each to stay under request limits.
     const batches: Array<Array<{ path: string; content: string }>> = [];
     let current: Array<{ path: string; content: string }> = [];
@@ -3111,6 +3102,16 @@ export default function ResearchStudioPage() {
         throw new Error(payload?.error || "Could not upload project images.");
       }
     }
+  }
+
+  /** Removes pictures from the account after they were deleted or renamed. */
+  async function removeStoredPictures(projectId: string, paths: string[]) {
+    if (!userId || !projectId || !paths.length) return;
+    await fetch("/api/project-assets", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ projectId, paths }),
+    }).catch(() => { /* a picture left behind does no harm */ });
   }
 
   async function deleteProjectSnapshotFromServer(projectId: string) {
@@ -4410,8 +4411,7 @@ export default function ResearchStudioPage() {
       const added = result.entries.filter((e) => saved.includes(e.path));
       sentFilesRef.current = new Map([...sent, ...added.map((e) => [e.path, e.content] as const)]);
       if (userId && added.some((e) => isBinaryAssetPath(e.path))) {
-        // The store is replaced as a whole, so send every picture.
-        const pictures = result.entries.filter((e) => e.kind === "file" && isBinaryAssetPath(e.path) && e.content);
+        const pictures = added.filter((e) => e.kind === "file" && isBinaryAssetPath(e.path) && e.content);
         void uploadProjectAssets(projectId, pictures).catch(() => { /* a compile sends them again */ });
       }
     }
@@ -4760,10 +4760,8 @@ export default function ResearchStudioPage() {
     // Background rehydration of image bytes (so previews render and a compile
     // can re-upload). Guarded so a fast project-switch can't cross-apply.
     if (userId && !accountSyncUnavailable) {
-      picturesPendingRef.current = saved.id;
       void rehydrateProjectAssets(saved.id, saved.entries).then((entries) => {
         if (loadProjectEpochRef.current !== epoch) return;
-        picturesPendingRef.current = "";
         // Only fill in the images. The text may have been edited meanwhile.
         setProjectEntries((current) =>
           current.map((e) => {
@@ -5436,6 +5434,16 @@ export default function ResearchStudioPage() {
       })
     );
 
+    // Store the pictures under their new names before the old ones go.
+    const moved = projectEntries.filter((e) => e.kind === "file" && e.content && isBinaryAssetPath(e.path)
+      && (folderRename ? e.path.startsWith(target.path) : e.path === target.path));
+    if (userId && activeProjectId && moved.length) {
+      const projectId = activeProjectId;
+      void uploadProjectAssets(projectId, moved.map((e) => ({ path: `${nextBase}${e.path.slice(target.path.length)}`, content: e.content })))
+        .then(() => removeStoredPictures(projectId, moved.map((e) => e.path)))
+        .catch(() => { /* the next compile sends them; the old ones stay until then */ });
+    }
+
     setSelectedPath((current) => {
       if (!folderRename) {
         return current === target.path ? nextBase : current;
@@ -5560,6 +5568,9 @@ export default function ResearchStudioPage() {
     }
 
     setProjectEntries(nextEntries);
+    void removeStoredPictures(activeProjectId, projectEntries
+      .filter((e) => e.kind === "file" && isBinaryAssetPath(e.path) && !nextEntries.includes(e))
+      .map((e) => e.path));
     if (!nextEntries.some((entry) => entry.path === selectedPath && entry.kind === "file")) {
       setSelectedPath(nextFiles[0].path);
     }
