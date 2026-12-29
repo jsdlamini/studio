@@ -16,4 +16,4 @@ button:hover > .pin { transform: translateY(-3px); }
 .absent { opacity: 0.2; filter: grayscale(1); }
 .stamp { display: block; width: 100%; height: auto; overflow: visible; --leg: #1c2b4a; }
 .waiting { filter: grayscale(1); opacity: 0.42; }
-@media (prefers-reduced-motion: reduce) { .pin { transition: none; } .awake, .string, .land { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .pin { transition: none; } .awake, .string, .land { animation: none; } .word { transition: none; } }

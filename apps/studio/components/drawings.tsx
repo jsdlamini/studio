@@ -41,9 +41,9 @@ export function BirdCredit({ className }: { className?: string }) {
 /** What each lesson teaches, as it looks in code. */
 const WORDS: Record<string, string> = {
   hello: "print", vars: "x = 4", arithmetic: "a + b", input: "input", if: "if", for: "for", while: "while",
-  lists: "[4, 12]", arrays: "[4, 12]", dicts: "{k: v}", maps: "{k, v}", functions: "def", classes: "class", fizzbuzz: "x % 3",
+  lists: "[4, 12]", dicts: "{k: v}", functions: "def", classes: "class", fizzbuzz: "x % 3",
 };
-const CPP_WORDS: Record<string, string> = { hello: "cout", input: "cin", functions: "f(x)" };
+const CPP_WORDS: Record<string, string> = { hello: "cout", input: "cin", arrays: "{4, 12}", maps: "m[k]", functions: "f(x)" };
 export function lessonWord(id: string): string {
   const [language, topic] = [id.slice(0, id.indexOf("-")), id.slice(id.indexOf("-") + 1)];
   return (language === "cpp" ? CPP_WORDS[topic] : undefined) ?? WORDS[topic] ?? "code";
