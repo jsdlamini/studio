@@ -16,6 +16,7 @@ import { explainError } from "@/lib/error-help";
 import { latexProblems, runProblems, type Problem } from "@/lib/problems";
 import { applyDraft, readDraft, writeDraft } from "@/lib/editor-draft";
 import { mergeText } from "@/lib/text-merge";
+import { clearProjectList, LIST_LIMIT, mergeProjectList, readProjectList, summarizeFiles, writeProjectList, type ProjectSummary } from "@/lib/project-list";
 import { describeImport, readImportedText, rootDocument, wrapperFolder } from "@/lib/zip-project";
 import { mergeProgramFiles, toSandboxFiles, type ChangedFile } from "@/lib/sandbox-files";
 import { addToLibrary, confirmReference, libraryPath, markForReview, papersToReview, removeReference } from "@/lib/bib";
@@ -120,13 +121,7 @@ type ProjectEntry = {
   content: string;
 };
 
-type SavedProjectMeta = {
-  id: string;
-  name: string;
-  updatedAt: string;
-  type?: EditorMode;
-  coverDataUrl?: string;
-};
+type SavedProjectMeta = ProjectSummary & { coverDataUrl?: string };
 
 type SavedProjectData = {
   id: string;
@@ -1089,7 +1084,7 @@ export default function ResearchStudioPage() {
   const initialState = useMemo(() => loadInitialResearchStudioState(), []);
   const { isLoaded: authLoaded, userId, getToken } = useAuth();
   const { user: clerkUser } = useUser();
-  const hasHydratedServerProjectsRef = useRef(false);
+  const wasSignedInRef = useRef(false);
 
   // A fresh Clerk session token per terminal request, so long-running code is
   // not cut off when the short-lived session cookie lapses. getToken() returns
@@ -1774,7 +1769,14 @@ export default function ResearchStudioPage() {
   const [equationTooltip, setEquationTooltip] = useState<{ top: number; left: number; latex: string } | null>(null);
   const [equationHtml, setEquationHtml] = useState<string>("");
   const [wordCount, setWordCount] = useState<{ words: number; chars: number; abstractWords: number }>({ words: 0, chars: 0, abstractWords: 0 });
-  const [loadingProject, setLoadingProject] = useState(false);
+  // The account's list of projects. The files of a project come when it opens.
+  const [projectList, setProjectList] = useState<"loading" | "ready" | "failed">("loading");
+  const [listAttempt, setListAttempt] = useState(0);
+  const deletedProjectsRef = useRef(new Set<string>());
+  const [openingProjectId, setOpeningProjectId] = useState("");
+  const openingRef = useRef<{ id: string; done: Promise<SavedProjectData | null> } | null>(null);
+  // The project whose pictures are still on their way from the account.
+  const picturesPendingRef = useRef("");
   const [synctexRecords, setSynctexRecords] = useState<SynctexRecord[]>([]);
   const [synctexNotice, setSynctexNotice] = useState("");
   const [pdfHighlight, setPdfHighlight] = useState<PdfHighlight>(null);
@@ -1862,6 +1864,7 @@ export default function ResearchStudioPage() {
 
   const isSignedIn = authLoaded && Boolean(userId);
   const usesAccountStorage = isSignedIn && !accountSyncUnavailable;
+  const fetchingList = !authLoaded || (isSignedIn && projectList === "loading");
 
   const editableFiles = useMemo(
     () => projectEntries.filter((entry) => entry.kind === "file"),
@@ -3041,15 +3044,11 @@ export default function ResearchStudioPage() {
     });
   }
 
-  async function fetchProjectsFromServer() {
-    const response = await fetch("/api/research-projects", { cache: "no-store" });
-    if (!response.ok) {
-      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-      throw new Error(payload?.error || "Could not load projects from your account.");
-    }
-
-    const payload = (await response.json()) as { projects?: SavedProjectData[] };
-    return Array.isArray(payload.projects) ? payload.projects : [];
+  async function fetchFromAccount<T>(path: string, timeoutMs: number, init?: RequestInit): Promise<T> {
+    const response = await fetch(`/api/research-projects${path}`, { cache: "no-store", ...init, signal: AbortSignal.timeout(timeoutMs) });
+    const payload = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
+    if (!response.ok || !payload) throw new Error(payload?.error || "Could not reach your account.");
+    return payload;
   }
 
   async function upsertProjectSnapshotToServer(snapshot: SavedProjectData) {
@@ -3082,7 +3081,8 @@ export default function ResearchStudioPage() {
       return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timeout));
     };
     // Clear previously stored assets first so a corrupt upload can never stick.
-    await fetchWithTimeout(
+    // Not while the stored pictures are still loading: these are not all of them.
+    if (picturesPendingRef.current !== projectId) await fetchWithTimeout(
       "/api/project-assets",
       { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId }) }
     ).catch(() => { /* deliberately silent: best-effort */ });
@@ -3180,138 +3180,110 @@ export default function ResearchStudioPage() {
     });
   }
 
-  const applySyncedProjects = useEffectEvent((projects: SavedProjectData[], notice: string) => {
-    if (!projects.length) return;
-    const nextActive = projects.find((project) => project.id === activeProjectId) ?? projects[0];
-
-    if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
-    setSavedProjectSnapshots(projects.slice(0, 20));
-    setSavedProjects(
-      projects.map((project) => ({
-        id: project.id,
-        name: project.name,
-        updatedAt: project.updatedAt,
-        type: project.editorMode || (
-          project.entries?.some((e) => e.path.endsWith(".py")) ? "python"
-          : project.entries?.some((e) => e.path.endsWith(".cpp")) ? "cpp"
-          : "latex"
-        ),
-      })).slice(0, 20)
-    );
-    setActiveProjectId(nextActive.id);
-    setProjectName(nextActive.name);
-    setProjectEntries(openEntries(nextActive));
-    setSelectedPath(nextActive.selectedPath || "main.tex");
-    setAddFileError("");
-    setCompileBusy(false);
-    setCompiledPdfBlob(null);
-    setCompiledPdfUrl("");
-    setCoverDataUrl("");
-    setCompiledPdfFileName("compiled-main.pdf");
-    setCompileMainLog("");
-    setCompileMainLogFileName("main.log");
-    setAiFixBusy(false);
-    setAiFixError("");
-    setAiFixSummary("");
-    setAiFixSuggestions([]);
-    setLastCompileAt(nextActive.lastCompileAt || "Not compiled yet");
-    setEditorMode(nextActive.editorMode || (
-      nextActive.entries?.some((e: ProjectEntry) => e.path.endsWith(".py")) ? "python"
-      : nextActive.entries?.some((e: ProjectEntry) => e.path.endsWith(".cpp")) ? "cpp"
-      : "latex"
-    ));
-    setProjectCourseId(nextActive.courseId ?? null);
-    setCodeRunBusy(false);
-    setCompileNotice(notice);
+  const showAccountProjects = useEffectEvent((account: ProjectSummary[]) => {
+    const openedHere = new Set(savedProjectSnapshots.map((p) => p.id));
+    setSavedProjects((shown) => mergeProjectList(account, shown, openedHere, deletedProjectsRef.current));
   });
 
+  // Projects made before signing in move to the account. Any that can't be
+  // sent stay in this browser for the next visit.
+  const moveGuestProjects = useEffectEvent(async () => {
+    let raw = await loadJson("wiserfiles-guest-projects");
+    try { raw ??= localStorage.getItem("wiserfiles-guest-projects"); } catch { /* storage blocked */ }
+    if (!raw) return;
+    let left: SavedProjectData[] = [];
+    try {
+      left = (JSON.parse(raw) as SavedProjectData[]).filter((p) => p.id && p.name.trim() && p.entries.length);
+    } catch { /* unreadable, so nothing to move */ }
+    for (const project of [...left]) {
+      try {
+        await upsertProjectSnapshotToServer(project);
+        left = left.filter((p) => p !== project);
+      } catch { /* kept below */ }
+    }
+    try { localStorage.removeItem("wiserfiles-guest-projects"); } catch { /* storage blocked */ }
+    if (left.length) await persistJson("wiserfiles-guest-projects", JSON.stringify(left));
+    else await removeJson("wiserfiles-guest-projects");
+  });
+
+  // Show the list from the last visit at once, then check the account.
   useEffect(() => {
-    if (!authLoaded || !userId || hasHydratedServerProjectsRef.current) return;
-    hasHydratedServerProjectsRef.current = true;
+    if (!authLoaded) return;
+    if (!userId) {
+      clearProjectList(localStorage);
+      if (wasSignedInRef.current) {
+        wasSignedInRef.current = false;
+        /* eslint-disable react-hooks/set-state-in-effect */
+        setSavedProjects([]);
+        setSavedProjectSnapshots([]);
+        /* eslint-enable react-hooks/set-state-in-effect */
+      }
+      return;
+    }
+    wasSignedInRef.current = true;
 
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let retryAttempts = 0;
+    let retries = 0;
+    setProjectList("loading");
+    const remembered = readProjectList(localStorage, userId);
+    if (remembered.length) {
+      setSavedProjects((current) => [...current, ...remembered.filter((p) => !current.some((c) => c.id === p.id))]);
+    }
 
-    async function hydrateFromServer() {
+    async function load() {
       try {
-        // Auto-migrate guest projects to the server on sign-in (read from
-        // IndexedDB first, then the legacy localStorage copy).
-        if (typeof window !== "undefined") {
-          const guestRaw = await loadJson("wiserfiles-guest-projects");
-          const legacyRaw = (() => {
-            try { return localStorage.getItem("wiserfiles-guest-projects"); } catch { return null; }
-          })();
-          const raw = guestRaw ?? legacyRaw;
-          if (raw) {
-            try {
-              const guestProjects = (JSON.parse(raw) as SavedProjectData[]).filter(
-                (p) => p.id && p.name.trim() && p.entries.length
-              );
-              for (const project of guestProjects) {
-                try {
-                  await upsertProjectSnapshotToServer(project);
-                } catch {
-                  // skip individual failures, continue migrating the rest
-                }
-              }
-            } catch {
-              // ignore malformed guest storage
-            }
-            await removeJson("wiserfiles-guest-projects");
-            try { localStorage.removeItem("wiserfiles-guest-projects"); } catch {}
-          }
-        }
-
-        const projects = await fetchProjectsFromServer();
-
+        const { projects } = await fetchFromAccount<{ projects?: ProjectSummary[] }>("?view=list", 20_000);
         if (cancelled) return;
-
-        if (!projects.length) {
-          setCompileNotice("Create a project to start syncing this workspace to your account.");
-          return;
-        }
-
-        // Rehydrate image bytes for the project that will become active, so
-        // previews render and a later compile can re-upload its figures.
-        const targetId = projects.find((p) => p.id === activeProjectId)?.id ?? projects[0].id;
-        const hydratedProjects = await Promise.all(
-          projects.map(async (p) =>
-            p.id === targetId ? { ...p, entries: await rehydrateProjectAssets(p.id, p.entries) } : p
-          )
-        );
-
-        applySyncedProjects(hydratedProjects, "Projects synced from your account.");
-
-        const active = hydratedProjects.find((p) => p.id === targetId);
-        if (active) warnOnUnrecoverableAssets(active.entries, "Synced project.");
+        showAccountProjects(projects ?? []);
+        setProjectList("ready");
+        void moveGuestProjects();
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Could not sync your account projects.";
+        if (cancelled) return;
+        const message = error instanceof Error ? error.message : "Could not reach your account.";
         if (isAccountSyncUnavailableMessage(message)) {
           setAccountSyncUnavailable(true);
+          setProjectList("ready");
           setCompileNotice("Account storage unavailable on this deployment.");
-          return;
-        }
-        appendPreviewError(`Account sync failed: ${message}`);
-
-        // Retry a few times with backoff so a transient DB/auth blip (e.g. a
-        // brief post-deploy password mismatch) recovers without a manual reload.
-        if (!cancelled && retryAttempts < 3) {
-          retryAttempts += 1;
-          retryTimer = setTimeout(() => {
-            if (!cancelled) void hydrateFromServer();
-          }, 2000 * retryAttempts);
+        } else if (retries < 3) {
+          // A short database or sign-in fault passes without a reload.
+          retries += 1;
+          retryTimer = setTimeout(() => void load(), 2000 * retries);
+        } else {
+          setProjectList("failed");
+          appendPreviewError(`Account sync failed: ${message}`);
         }
       }
     }
-
-    void hydrateFromServer();
+    void load();
 
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [authLoaded, userId]);
+  }, [authLoaded, userId, listAttempt]);
+
+  useEffect(() => {
+    if (!userId || projectList !== "ready") return;
+    writeProjectList(localStorage, userId, savedProjects.map((p) => {
+      const opened = savedProjectSnapshots.find((s) => s.id === p.id);
+      return opened ? { ...p, ...summarizeFiles(opened.entries) } : p;
+    }));
+  }, [userId, projectList, savedProjects, savedProjectSnapshots]);
+
+  // The editor is showing but its project is not here yet: after a refresh, or
+  // from a link to one project.
+  const reopenProject = useEffectEvent(async () => {
+    if (shareId || activeChallenge || savedProjectSnapshots.some((p) => p.id === activeProjectId)) return;
+    if (!(await loadSavedProject(activeProjectId))) leaveEmptyEditor();
+  });
+  const leaveEmptyEditor = useEffectEvent(() => {
+    if (workspaceScreen === "editor" && !projectName && !activeChallenge && !openingRef.current) navigateScreen("projects");
+  });
+  useEffect(() => {
+    if (!authLoaded || !userId || workspaceScreen !== "editor" || !activeProjectId || projectName) return;
+    void reopenProject();
+  }, [authLoaded, userId, workspaceScreen, activeProjectId, projectName]);
 
   function buildCurrentProjectSnapshot(overrides?: Partial<SavedProjectData>): SavedProjectData {
     const now = new Date().toISOString();
@@ -3331,6 +3303,7 @@ export default function ResearchStudioPage() {
   }
 
   function saveCurrentProject() {
+    if (!activeProjectId || !projectName.trim() || !projectEntries.length) return; // Nothing is open.
     try {
       const snapshot = buildCurrentProjectSnapshot();
       persistProjectSnapshot(snapshot);
@@ -4133,6 +4106,9 @@ export default function ResearchStudioPage() {
     const unit = ch.test_mode === "pytest" || ch.test_mode === "doctest";
     const path = unit ? (ch.language === "python" ? "solution.py" : "solution.cpp") : ch.language === "python" ? "main.py" : "main.cpp";
     const entry = { path, kind: "file" as const, content: ch.starter_code };
+    // The code is saved with the project it is written in, so open the last one.
+    const lastProject = activeProjectId || savedProjects[0]?.id;
+    if (userId && !projectName && lastProject) await loadSavedProject(lastProject);
     setProjectEntries((prev) => (prev.some((e) => e.path === path) ? prev.map((e) => (e.path === path ? entry : e)) : [...prev, entry]));
     setSelectedPath(path);
     setEditorMode(ch.language === "python" ? "python" : "cpp");
@@ -4847,16 +4823,64 @@ export default function ResearchStudioPage() {
     }
   }
 
-  async function loadSavedProject(projectId: string) {
-    const saved = savedProjectSnapshots.find((project) => project.id === projectId) || null;
-    if (!saved) {
+  /** Opens a project in the editor, fetching its files first if they are not
+   *  here yet. Answers null when it could not be opened, or when another
+   *  project was opened in the meantime. */
+  function loadSavedProject(projectId: string): Promise<SavedProjectData | null> {
+    if (openingRef.current?.id === projectId) return openingRef.current.done;
+    const epoch = ++loadProjectEpochRef.current;
+    openingRef.current = null;
+    setOpeningProjectId("");
+    const here = savedProjectSnapshots.find((project) => project.id === projectId);
+    if (here) {
+      showProject(here, epoch);
+      return Promise.resolve(here);
+    }
+    if (!userId || accountSyncUnavailable) {
       setCompileNotice("Could not load this project. It may be corrupted or removed.");
-      return;
+      return Promise.resolve(null);
     }
 
-    if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
+    const before = activeProjectId;
+    setOpeningProjectId(projectId);
+    setCompileNotice("Opening your project…");
+    const done = fetchFromAccount<{ project: SavedProjectData }>(`/${encodeURIComponent(projectId)}`, 120_000)
+      .then(({ project }) => {
+        // A project made or imported in the meantime stays in front.
+        if (loadProjectEpochRef.current !== epoch || ![before, projectId].includes(openProjectId())) return null;
+        keepOpenWork(projectId);
+        setSavedProjectSnapshots((current) => [project, ...current.filter((p) => p.id !== project.id)].slice(0, LIST_LIMIT));
+        showProject(project, epoch);
+        return project;
+      })
+      .catch((error) => {
+        if (loadProjectEpochRef.current !== epoch) return null;
+        const message = error instanceof Error ? error.message : "Could not reach your account.";
+        setCompileNotice(`Could not open the project: ${message}`);
+        showToast("Could not open the project. Please try again.", "error");
+        return null;
+      })
+      .finally(() => {
+        if (loadProjectEpochRef.current !== epoch) return;
+        openingRef.current = null;
+        setOpeningProjectId("");
+      });
+    openingRef.current = { id: projectId, done };
+    return done;
+  }
 
-    const epoch = ++loadProjectEpochRef.current;
+  const openProjectId = useEffectEvent(() => activeProjectId);
+
+  // Typing done in one project while the next one was loading.
+  const keepOpenWork = useEffectEvent((nextId: string) => {
+    if (activeProjectId === nextId || autoSaveStatus !== "unsaved" || !activeProjectId || !projectName.trim()) return;
+    const snapshot = buildCurrentProjectSnapshot();
+    persistProjectSnapshot(snapshot);
+    queueServerProjectSync(snapshot);
+  });
+
+  const showProject = useEffectEvent((saved: SavedProjectData, epoch: number) => {
+    if (compiledPdfUrl) URL.revokeObjectURL(compiledPdfUrl);
 
     // Open the editor immediately with the snapshot's entries; recover image
     // bytes in the background so a slow asset store never delays the editor.
@@ -4890,8 +4914,10 @@ export default function ResearchStudioPage() {
     // Background rehydration of image bytes (so previews render and a compile
     // can re-upload). Guarded so a fast project-switch can't cross-apply.
     if (userId && !accountSyncUnavailable) {
+      picturesPendingRef.current = saved.id;
       void rehydrateProjectAssets(saved.id, saved.entries).then((entries) => {
         if (loadProjectEpochRef.current !== epoch) return;
+        picturesPendingRef.current = "";
         // Only fill in the images. The text may have been edited meanwhile.
         setProjectEntries((current) =>
           current.map((e) => {
@@ -4907,7 +4933,7 @@ export default function ResearchStudioPage() {
         // rehydration is best-effort; the snapshot's entries are already shown
       });
     }
-  }
+  });
 
   async function deleteSavedProject(projectId: string) {
     const target = savedProjects.find((item) => item.id === projectId);
@@ -4920,6 +4946,7 @@ export default function ResearchStudioPage() {
     );
     if (!confirmed) return;
 
+    deletedProjectsRef.current.add(projectId);
     queueServerProjectDeletion(projectId);
 
     const nextSnapshots = savedProjectSnapshots.filter((project) => project.id !== projectId);
@@ -4993,6 +5020,16 @@ export default function ResearchStudioPage() {
         };
         persistProjectSnapshot(nextSnapshot);
         queueServerProjectSync(nextSnapshot);
+      } else if (userId) {
+        // Its files are not here, so only the name is sent.
+        fetchFromAccount(`/${encodeURIComponent(projectId)}`, 20_000, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: nextName }),
+        }).catch(() => {
+          setSavedProjects((current) => current.map((item) => (item.id === projectId ? target : item)));
+          showToast("Could not rename the project. Please try again.", "error");
+        });
       }
     }
 
@@ -6261,7 +6298,7 @@ export default function ResearchStudioPage() {
     await openCollaborateDialog();
   }
 
-  async function downloadProjectBundle() {
+  const downloadProjectBundle = useEffectEvent(async () => {
     const zip = new JSZip();
     for (const entry of projectEntries) {
       if (entry.kind === "folder") continue;
@@ -6274,7 +6311,7 @@ export default function ResearchStudioPage() {
 
     const blob = await zip.generateAsync({ type: "blob" });
     downloadBlob(blob, `${safeProjectZipName(projectName)}.zip`);
-  }
+  });
 
   function arrayBufferToBase64(buffer: ArrayBuffer): string {
     const bytes = new Uint8Array(buffer);
@@ -7759,13 +7796,20 @@ export default function ResearchStudioPage() {
         <div className={homeStyles.head}>
           <div>
             <h2>Your projects</h2>
-            <p className={homeStyles.soft}>
+            <p className={homeStyles.soft} role="status">
               {savedProjects.length ? `${savedProjects.length} project${savedProjects.length === 1 ? "" : "s"}${searchQuery.trim() ? `, ${filteredProjects.length} found` : ""}. ` : ""}
-              {usesAccountStorage
+              {fetchingList
+                ? savedProjects.length ? "Checking your account for changes…" : "Getting your projects from your account…"
+                : isSignedIn && projectList === "failed"
+                ? "Your account could not be reached. "
+                : usesAccountStorage
                 ? "Saved to your account."
                 : isSignedIn
                   ? "Your account could not be reached, so work is saved in this browser."
                   : "Saved in this browser only. Sign in to keep them on every device."}
+              {isSignedIn && projectList === "failed" ? (
+                <button type="button" onClick={() => setListAttempt((n) => n + 1)} style={{ font: "inherit", textDecoration: "underline" }}>Try again</button>
+              ) : null}
             </p>
           </div>
           <button type="button" onClick={() => void createNewProject()} className={`${homeStyles.secondary} ${homeStyles.small}`}>New project</button>
@@ -7812,16 +7856,16 @@ export default function ResearchStudioPage() {
         </div>
 
         {/* Project cards grid */}
-        {savedProjects.length === 0 && !loadingProject ? (
+        {savedProjects.length === 0 && isSignedIn && projectList === "failed" ? null : savedProjects.length === 0 && !fetchingList ? (
           <div className={homeStyles.empty}>
             <p>Nothing here yet. Start a paper, a Python script or a C++ program from a blank page, a template, or a ZIP you already have.</p>
           </div>
-        ) : loadingProject ? (
+        ) : savedProjects.length === 0 ? (
           <div className="studio-project-grid">
             {[1, 2, 3].map((i) => (
               <div key={i} className="studio-project-card" style={{ minHeight: 100 }}>
-                <div className="studio-skeleton" style={{ height: 16, width: "60%", marginBottom: 8 }} />
-                <div className="studio-skeleton" style={{ height: 12, width: "40%" }} />
+                <div className="animate-pulse" style={{ height: 16, width: "60%", marginBottom: 8, borderRadius: 4, background: "var(--border)" }} />
+                <div className="animate-pulse" style={{ height: 12, width: "40%", borderRadius: 4, background: "var(--border)" }} />
               </div>
             ))}
           </div>
@@ -7866,15 +7910,12 @@ export default function ResearchStudioPage() {
                   {group.projects.map((item, index) => {
                     const isActive = item.id === activeProjectId;
                     const snapshot = savedProjectSnapshots.find((s) => s.id === item.id);
-                    const fileCount = snapshot?.entries?.filter((e) => e.kind === "file").length ?? 0;
+                    const { fileCount = 0, snippet: codeSnippet = "" } = snapshot ? summarizeFiles(snapshot.entries) : item;
                     const mode = item.type || snapshot?.editorMode || (
                       snapshot?.entries?.some((e: ProjectEntry) => e.path.endsWith(".py")) ? "python"
                       : snapshot?.entries?.some((e: ProjectEntry) => e.path.endsWith(".cpp")) ? "cpp"
                       : "latex"
                     );
-                    const files = snapshot?.entries?.filter((e) => e.kind === "file") ?? [];
-                    const mainFile = files.find((f) => /^main\.(tex|py|cpp)$/.test(f.path)) ?? files[0];
-                    const codeSnippet = mainFile?.content ? mainFile.content.split("\n").slice(0, 5).join("\n") : "";
 
                     return (
                       <article
@@ -7931,23 +7972,23 @@ export default function ResearchStudioPage() {
                             type="button"
                             onClick={() => {
                               if (item.id !== activeProjectId) saveCurrentProject();
-                              loadSavedProject(item.id);
+                              void loadSavedProject(item.id);
                             }}
+                            disabled={openingProjectId === item.id}
                             className="studio-btn studio-btn-primary studio-card-btn"
                             title={`Open ${item.name}`}
                             aria-label={`Open ${item.name}`}
                           >
                             <svg viewBox="0 0 20 20" className="studio-card-btn-icon" aria-hidden="true"><path d="M6 4l9 6-9 6V4z" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                            <span className="studio-card-btn-label">Open</span>
+                            <span className="studio-card-btn-label">{openingProjectId === item.id ? "Opening…" : "Open"}</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => {
                               if (item.id !== activeProjectId) saveCurrentProject();
-                              loadSavedProject(item.id);
-                              setTimeout(() => {
-                                void downloadProjectBundle();
-                              }, 500);
+                              void loadSavedProject(item.id).then((opened) => {
+                                if (opened) setTimeout(() => void downloadProjectBundle(), 500);
+                              });
                             }}
                             className="studio-btn studio-btn-secondary studio-card-btn"
                             title={`Download ${item.name}`}
@@ -9074,7 +9115,7 @@ export default function ResearchStudioPage() {
                     onClick={toggleProjectSwitcher}
                     title="Switch project"
                   >
-                    <span className="studio-project-switcher-name">{projectName || "Untitled project"}</span>
+                    <span className="studio-project-switcher-name">{projectName || (openingProjectId ? "Opening…" : "Untitled project")}</span>
                     <svg viewBox="0 0 20 20" style={{ width: 12, height: 12 }} fill="none" stroke="currentColor" strokeWidth="2">
                       <path d="M6 8l4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
