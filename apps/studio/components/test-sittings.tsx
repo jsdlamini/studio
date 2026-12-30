@@ -15,7 +15,7 @@ export function sittingText(s: SittingRow | undefined): React.ReactNode {
 }
 
 /** Extra minutes, for one student or for everyone writing now. */
-export function MoreTime({ id, userId, name, finished, everyone, onDone }: { id: number; userId?: string; name?: string; finished?: boolean; everyone?: number; onDone: () => Promise<void> }) {
+export function MoreTime({ id, userId, name, finished, closed, everyone, onDone }: { id: number; userId?: string; name?: string; finished?: boolean; closed?: boolean; everyone?: number; onDone: () => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [minutes, setMinutes] = useState("10");
   const [busy, setBusy] = useState(false);
@@ -50,6 +50,7 @@ export function MoreTime({ id, userId, name, finished, everyone, onDone }: { id:
       <span>minutes</span>
       <button type="submit" className={base.secondary} disabled={busy}>{busy ? "Giving…" : "Give"}</button>
       <button type="button" className={styles.more} onClick={() => setOpen(false)}>Cancel</button>
+      {finished && closed ? <span className={base.rowNote} style={{ flexBasis: "100%" }}>The test has closed, so they may have seen the right answers already.</span> : null}
     </form>
   );
 }

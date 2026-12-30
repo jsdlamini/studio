@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
-import { db, ensureMigrated } from "@/lib/db";
+import { db, ensureMigrated, inTransaction } from "@/lib/db";
 import { exerciseTitle, MIN_COMPARABLE_LENGTH, normalizeCode, windowState, type Exercise, type Student, type WorkRow } from "@/lib/assignments";
 import { gradeIoSubmission, seedChallenges, type HiddenTest } from "@/lib/challenges";
+import { choiceTitle, markPicks, type ChoiceInput } from "@/lib/multiple-choice";
 import { removeReportFiles } from "@/lib/report-files";
+import { GRACE_SECONDS } from "@/lib/timed-tests";
 import { getEmailsForUsers } from "@/lib/user-roles";
 
 export type Assignment = {
@@ -32,6 +34,11 @@ const COLUMNS = `ps.id, ps.course_id, ps.title, ps.opens_at, ps.due_at, ps.allow
   ps.kind, ps.instructions, ps.max_marks, ps.mark_item,
   (SELECT co.closes_at FROM wiserfiles_courses co WHERE co.id = ps.course_id) AS course_closes_at`;
 
+/** Someone can still change an answer, perhaps on extra time after the test has
+ *  closed for the rest. The grace is the one that saving allows. */
+export const STILL_WRITING = `EXISTS (SELECT 1 FROM wiserfiles_test_sittings w WHERE w.problem_set_id = ps.id
+  AND w.handed_in_at IS NULL AND w.ends_at + make_interval(secs => ${GRACE_SECONDS}) > NOW())`;
+
 /** Where an assignment stands, counting the course's own last day. */
 export const assignmentState = (a: Assignment, now: number) =>
   a.courseClosesAt && now >= Date.parse(a.courseClosesAt) ? "closed" as const : windowState(a, now);
@@ -54,6 +61,9 @@ function toAssignment(r: Record<string, unknown>): Assignment {
   };
 }
 
+const EXERCISE = `c.id, c.slug, c.title, c.language, c.points, c.course_id, c.test_mode, c.choices, c.statement_md,
+  jsonb_array_length(c.hidden_tests->'right') AS right_count`;
+
 function toExercise(r: Record<string, unknown>): Exercise {
   return {
     id: Number(r.id),
@@ -61,6 +71,8 @@ function toExercise(r: Record<string, unknown>): Exercise {
     language: r.language === "cpp" ? "cpp" : "python",
     points: Number(r.points),
     own: r.course_id != null,
+    // Never which ones are right: this goes to students while they write.
+    ...(r.test_mode === "choice" ? { options: r.choices as string[], pick: Number(r.right_count) > 1 ? "many" as const : "one" as const } : {}),
   };
 }
 
@@ -72,7 +84,7 @@ export async function getAssignment(id: number): Promise<Assignment | null> {
 
 export async function getExercises(assignmentId: number): Promise<(Exercise & { statement: string; starter: string; sample: string })[]> {
   const r = await db.query(
-    `SELECT c.id, c.slug, c.title, c.language, c.points, c.course_id, c.statement_md, c.starter_code, c.sample_input
+    `SELECT ${EXERCISE}, c.starter_code, c.sample_input
      FROM wiserfiles_problem_set_challenges psc JOIN wiserfiles_challenges c ON c.id = psc.challenge_id
      WHERE psc.problem_set_id = $1 ORDER BY psc.position, c.id`,
     [assignmentId]
@@ -80,19 +92,31 @@ export async function getExercises(assignmentId: number): Promise<(Exercise & { 
   return r.rows.map((x) => ({ ...toExercise(x), statement: x.statement_md, starter: x.starter_code, sample: x.sample_input }));
 }
 
-/** What a lecturer may put in an assignment: the library plus this course's own. */
+/** The right answers, by question. Only for the lecturer, and for students once
+ *  nobody can change an answer any more. */
+export async function getChoiceKey(assignmentId: number): Promise<Record<number, number[]>> {
+  const r = await db.query(
+    `SELECT c.id, c.hidden_tests->'right' AS answers FROM wiserfiles_problem_set_challenges psc JOIN wiserfiles_challenges c ON c.id = psc.challenge_id
+     WHERE psc.problem_set_id = $1 AND c.test_mode = 'choice'`,
+    [assignmentId]
+  );
+  return Object.fromEntries(r.rows.map((x) => [Number(x.id), x.answers as number[]]));
+}
+
+/** What a lecturer may put in an assignment: the library plus this course's own.
+ *  It holds the right answers, so it is never for students. */
 export async function listAvailableExercises(courseId: number) {
   await seedChallenges();
   const r = await db.query(
-    `SELECT id, slug, title, language, points, course_id, difficulty, statement_md FROM wiserfiles_challenges c
-     WHERE test_mode = 'io' AND (course_id = $1 OR (course_id IS NULL AND slug !~ '-gen-.+-[2-5]$'))
+    `SELECT ${EXERCISE}, c.difficulty, c.hidden_tests->'right' AS answers FROM wiserfiles_challenges c
+     WHERE test_mode IN ('io', 'choice') AND (course_id = $1 OR (course_id IS NULL AND slug !~ '-gen-.+-[2-5]$'))
        -- Two generated problems repeat a hand-written one: list it once.
        AND NOT EXISTS (SELECT 1 FROM wiserfiles_challenges h
                        WHERE c.slug LIKE '%-gen-%' AND h.slug = regexp_replace(c.slug, '-gen-(.+)-[0-9]+$', '-\\1'))
      ORDER BY (course_id IS NULL), language DESC, CASE difficulty WHEN 'easy' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, slug`,
     [courseId]
   );
-  return r.rows.map((x) => ({ ...toExercise(x), difficulty: String(x.difficulty), statement: String(x.statement_md) }));
+  return r.rows.map((x) => ({ ...toExercise(x), difficulty: String(x.difficulty), statement: String(x.statement_md), ...(x.test_mode === "choice" ? { right: x.answers as number[] } : {}) }));
 }
 
 export async function createOwnExercise(
@@ -105,6 +129,45 @@ export async function createOwnExercise(
     [`course-${courseId}-${randomBytes(6).toString("hex")}`, e.title, e.language, e.statement, e.starter, JSON.stringify(e.tests), e.points, e.tests[0]?.input ?? "", courseId]
   );
   return Number(r.rows[0].id);
+}
+
+/** Adds a multiple choice question (id null) or changes one. Once a student has
+ *  started a test with it, only the right answers can change, and what was
+ *  already marked is marked again. */
+export async function saveChoice(courseId: number, id: number | null, q: ChoiceInput): Promise<{ id: number; title: string; remarked: boolean }> {
+  const title = choiceTitle(q.statement);
+  const values = [title, q.statement, JSON.stringify(q.options), JSON.stringify({ right: q.right }), q.points];
+  if (!id) {
+    const r = await db.query(
+      `INSERT INTO wiserfiles_challenges (slug, title, language, difficulty, statement_md, choices, hidden_tests, points, test_mode, course_id)
+       VALUES ($6, $1, 'python', 'medium', $2, $3::jsonb, $4::jsonb, $5, 'choice', $7) RETURNING id`,
+      [...values, `course-${courseId}-${randomBytes(6).toString("hex")}`, courseId]
+    );
+    return { id: Number(r.rows[0].id), title, remarked: false };
+  }
+  return inTransaction(async (tx) => {
+    // Locked, so that nobody can start a test with it meanwhile.
+    await tx.query(
+      `SELECT 1 FROM wiserfiles_problem_sets WHERE id IN (SELECT problem_set_id FROM wiserfiles_problem_set_challenges WHERE challenge_id = $1) ORDER BY id FOR UPDATE`, [id]);
+    const old = (await tx.query(
+      `SELECT statement_md, choices, points, hidden_tests->'right' AS answers FROM wiserfiles_challenges WHERE id = $1 AND course_id = $2 AND test_mode = 'choice' FOR UPDATE`,
+      [id, courseId])).rows[0];
+    if (!old) throw new Error("Question not found.");
+    const started = await tx.query(
+      `SELECT 1 FROM wiserfiles_test_sittings s JOIN wiserfiles_problem_set_challenges x USING (problem_set_id) WHERE x.challenge_id = $1 AND s.started_at IS NOT NULL LIMIT 1`, [id]);
+    const remarked = started.rows.length > 0;
+    if (remarked) {
+      if (old.statement_md !== q.statement || Number(old.points) !== q.points || JSON.stringify(old.choices) !== JSON.stringify(q.options)) {
+        throw new Error("Students have already started a test with this question. You can still change which answer is right, but not the rest.");
+      }
+      if (old.answers.length > 1 !== q.right.length > 1) {
+        throw new Error(old.answers.length > 1 ? "Students were told to choose several answers, so keep at least two right." : "Students were told to choose one answer, so only one can be right.");
+      }
+    }
+    await tx.query(`UPDATE wiserfiles_challenges SET title = $1, statement_md = $2, choices = $3::jsonb, hidden_tests = $4::jsonb, points = $5 WHERE id = $6`, [...values, id]);
+    await tx.query(`UPDATE wiserfiles_test_answers SET marked_at = NULL, tries = 0 WHERE challenge_id = $1`, [id]);
+    return { id, title, remarked };
+  });
 }
 
 export type AssignmentInput = {
@@ -123,10 +186,12 @@ export type AssignmentInput = {
 export async function saveAssignment(courseId: number, userId: string, id: number | null, a: AssignmentInput): Promise<number> {
   await ensureMigrated();
   const allowed = await db.query(
-    `SELECT id FROM wiserfiles_challenges WHERE id = ANY($1::int[]) AND test_mode = 'io' AND (course_id IS NULL OR course_id = $2)`,
+    `SELECT id, test_mode FROM wiserfiles_challenges WHERE id = ANY($1::int[]) AND test_mode IN ('io', 'choice') AND (course_id IS NULL OR course_id = $2)`,
     [a.exerciseIds, courseId]
   );
   if (allowed.rows.length !== a.exerciseIds.length) throw new Error("One of those exercises is not available to this course.");
+  // An ordinary assignment shows a mark after each try, so guessing would do.
+  if (a.timeLimitMinutes == null && allowed.rows.some((r) => r.test_mode === "choice")) throw new Error("Multiple choice questions only work in a timed test. Make this a timed test, or remove them.");
   const client = await db.connect();
   try {
     await client.query("BEGIN");
@@ -199,7 +264,8 @@ export async function listAssignments(courseIds: number[], userId: string, inclu
               JOIN wiserfiles_problem_set_challenges x ON x.problem_set_id = w.problem_set_id AND x.challenge_id = w.challenge_id
               WHERE w.problem_set_id = ps.id AND w.user_id = $2 AND w.tests_total > 0 AND w.best_passed = w.tests_total) AS solved,
             (SELECT CASE WHEN s.started_at IS NULL THEN 'none' WHEN s.handed_in_at IS NULL AND s.ends_at > NOW() THEN 'writing' ELSE 'done' END
-              FROM wiserfiles_test_sittings s WHERE s.problem_set_id = ps.id AND s.user_id = $2) AS sitting
+              FROM wiserfiles_test_sittings s WHERE s.problem_set_id = ps.id AND s.user_id = $2) AS sitting,
+            ${STILL_WRITING} AS still_writing
      FROM wiserfiles_problem_sets ps
      WHERE ps.course_id = ANY($1::int[]) AND ($3::boolean OR ps.opens_at IS NULL OR ps.opens_at <= NOW() OR ps.time_limit_minutes IS NOT NULL)
      ORDER BY ps.due_at DESC NULLS FIRST, ps.id DESC`,
@@ -208,9 +274,9 @@ export async function listAssignments(courseIds: number[], userId: string, inclu
   return r.rows.map((x) => {
     const a = toAssignment(x);
     const state = assignmentState(a, Date.now());
-    const hidden = a.timeLimitMinutes !== null && !includeUpcoming && state !== "closed";
+    const hidden = a.timeLimitMinutes !== null && !includeUpcoming && (state !== "closed" || Boolean(x.still_writing));
     return {
-      ...a, state, total: Number(x.total), solved: hidden ? 0 : Number(a.kind === "report" ? x.handed_in : x.solved),
+      ...a, state, marksHidden: hidden, total: Number(x.total), solved: hidden ? 0 : Number(a.kind === "report" ? x.handed_in : x.solved),
       score: x.returned_score == null ? null : Number(x.returned_score),
       sitting: (x.sitting ?? "none") as "none" | "writing" | "done",
     };
@@ -233,7 +299,8 @@ export async function getOwnWork(assignmentId: number, userId: string) {
 }
 
 export async function gradeExercise(challengeId: number, code: string) {
-  const r = await db.query(`SELECT language, hidden_tests FROM wiserfiles_challenges WHERE id = $1`, [challengeId]);
+  const r = await db.query(`SELECT language, hidden_tests, test_mode FROM wiserfiles_challenges WHERE id = $1`, [challengeId]);
+  if (r.rows[0]?.test_mode === "choice") return { ...markPicks(code, r.rows[0].hidden_tests.right), failure: null, language: "python" as const };
   const tests = (Array.isArray(r.rows[0]?.hidden_tests) ? r.rows[0].hidden_tests : []) as HiddenTest[];
   const language = r.rows[0]?.language === "cpp" ? ("cpp" as const) : ("python" as const);
   const path = language === "cpp" ? "main.cpp" : "main.py";

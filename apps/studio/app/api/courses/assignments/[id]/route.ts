@@ -54,7 +54,7 @@ export async function GET(request: Request, { params }: Props) {
         headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${name}.csv"`, "Cache-Control": "no-store" },
       });
     }
-    return Response.json({ assignment, state, exercises: exercises.map(({ id, title, points }) => ({ id, title, points })), ...insight, ...(assignment.timeLimitMinutes !== null ? await getSittings(assignment.id) : {}) });
+    return Response.json({ assignment, state, exercises: exercises.map(({ id, title, points, pick }) => ({ id, title, points, pick })), ...insight, ...(assignment.timeLimitMinutes !== null ? await getSittings(assignment.id) : {}) });
   }
 
   return Response.json({ assignment, state, isTeacher, exercises, work: await getOwnWork(assignment.id, userId) });

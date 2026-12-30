@@ -6,11 +6,10 @@ import { Input } from "@wiserfiles/ui/input";
 import { Label } from "@wiserfiles/ui/label";
 import { showToast } from "@wiserfiles/ui/toast";
 import type { Assignment } from "@/lib/assignment-store";
-import type { Exercise } from "@/lib/assignments";
+import ChoiceQuestionForm, { type LibraryExercise } from "./choice-question-form";
 import { formatDue } from "@/lib/due";
 
-type Listed = Assignment & { total: number; solved: number; score: number | null; sitting: "none" | "writing" | "done"; state: "upcoming" | "open" | "late" | "closed" };
-type LibraryExercise = Exercise & { statement: string; difficulty: string };
+type Listed = Assignment & { marksHidden: boolean; total: number; solved: number; score: number | null; sitting: "none" | "writing" | "done"; state: "upcoming" | "open" | "late" | "closed" };
 type Draft = {
   id: number | null; kind: Assignment["kind"]; instructions: string; maxMarks: string; title: string; opensAt: string; dueAt: string;
   allowLate: boolean; partMarks: boolean; timed: boolean; minutes: string; exerciseIds: number[];
@@ -18,7 +17,10 @@ type Draft = {
 
 const EMPTY: Draft = { id: null, kind: "code", instructions: "", maxMarks: "100", title: "", opensAt: "", dueAt: "", allowLate: false, partMarks: true, timed: false, minutes: "60", exerciseIds: [] };
 const FIELD = "w-full rounded-md border border-input bg-background p-2 text-sm";
-const languageName = (l: string) => (l === "cpp" ? "C++" : "Python");
+type Tab = "python" | "cpp" | "choice";
+const languageName = (l: string) => (l === "choice" ? "Multiple choice" : l === "cpp" ? "C++" : "Python");
+const tabOf = (e: LibraryExercise): Tab => (e.pick ? "choice" : e.language);
+const marksText = (n: number) => plural(n, "mark");
 
 /** An ISO time as the value a datetime-local field expects, in local time. */
 function toField(iso: string | null): string {
@@ -41,7 +43,7 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 /** What is in it, for whoever marks it. */
 function contents(a: Listed): string {
   if (a.kind === "report") return `Report, out of ${a.maxMarks}`;
-  return `${a.timeLimitMinutes !== null ? `${plural(a.timeLimitMinutes, "minute")}, ` : ""}${plural(a.total, "exercise")}`;
+  return `${a.timeLimitMinutes !== null ? `${plural(a.timeLimitMinutes, "minute")}, ` : ""}${plural(a.total, a.timeLimitMinutes !== null ? "question" : "exercise")}`;
 }
 /** What a student reads after the date. A test says nothing of marks until it closes. */
 function progress(a: Listed): string {
@@ -49,7 +51,7 @@ function progress(a: Listed): string {
   if (a.timeLimitMinutes === null) return `${a.solved} of ${a.total} solved`;
   if (a.sitting === "writing") return "Your time is running";
   if (a.sitting === "none") return a.state === "closed" ? "You didn't take it" : `${plural(a.timeLimitMinutes, "minute")} once you start`;
-  return a.state === "closed" ? `${a.solved} of ${a.total} solved` : "Handed in";
+  return a.marksHidden ? "Handed in" : `${a.solved} of ${a.total} right`;
 }
 function openLabel(a: Listed): string {
   if (a.kind === "report") return a.solved || a.state === "closed" ? "View" : "Hand in";
@@ -152,7 +154,8 @@ export default function CourseAssignmentsPanel({ courseId, isTeacher, isAssistan
 function AssignmentForm({ courseId, initial, onClose, onSaved }: { courseId: number; initial: Draft; onClose: () => void; onSaved: () => void }) {
   const [draft, setDraft] = useState(initial);
   const [library, setLibrary] = useState<LibraryExercise[] | null>(null);
-  const [language, setLanguage] = useState<"python" | "cpp">("python");
+  const [picked, setLanguage] = useState<Tab>("python");
+  const [changing, setChanging] = useState<LibraryExercise | null>(null);
   const [search, setSearch] = useState("");
   const [writing, setWriting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -165,15 +168,24 @@ function AssignmentForm({ courseId, initial, onClose, onSaved }: { courseId: num
       .then((d) => {
         setLibrary(d.exercises);
         const first = (d.exercises as LibraryExercise[]).find((e) => e.id === initial.exerciseIds[0]);
-        if (first) setLanguage(first.language);
+        if (first) setLanguage(tabOf(first));
       })
       .catch(() => setError("The exercise library could not be loaded. Close this and try again."));
   }, [courseId, initial.exerciseIds]);
 
+  const report = draft.kind === "report";
+  const timed = draft.timed && !report;
+  // Multiple choice is only for timed tests.
+  const language = picked === "choice" && !timed ? "python" : picked;
   const byId = new Map((library ?? []).map((e) => [e.id, e]));
   const chosen = draft.exerciseIds.map((id) => byId.get(id)).filter((e): e is LibraryExercise => Boolean(e));
   const query = search.trim().toLowerCase();
-  const shown = (library ?? []).filter((e) => e.language === language && (!query || `${e.title} ${e.statement}`.toLowerCase().includes(query)));
+  const shown = (library ?? []).filter((e) => tabOf(e) === language && (!query || `${e.title} ${e.statement}`.toLowerCase().includes(query)));
+
+  function closeForm() {
+    setWriting(false);
+    setChanging(null);
+  }
 
   function toggle(id: number) {
     set({ exerciseIds: draft.exerciseIds.includes(id) ? draft.exerciseIds.filter((x) => x !== id) : [...draft.exerciseIds, id] });
@@ -205,8 +217,7 @@ function AssignmentForm({ courseId, initial, onClose, onSaved }: { courseId: num
     }
   }
 
-  const report = draft.kind === "report";
-  const timed = draft.timed && !report;
+  const misplaced = timed ? 0 : chosen.filter((e) => e.pick).length;
   return (
     <div className="flex flex-col gap-4 rounded-lg border border-input p-4">
       {draft.id === null ? (
@@ -271,18 +282,18 @@ function AssignmentForm({ courseId, initial, onClose, onSaved }: { courseId: num
       <label className="flex min-h-6 items-start gap-2 text-sm">
         <input type="checkbox" className="mt-1" checked={draft.partMarks} onChange={(e) => set({ partMarks: e.target.checked })} />
         <span>
-          Give part marks for passing some tests
-          <span className="block text-xs text-muted-foreground">Turn this off for yes-or-no questions, where a guess can pass some of them.</span>
+          {timed ? "Give part marks for a partly right answer" : "Give part marks for passing some tests"}
+          <span className="block text-xs text-muted-foreground">Turn this off for yes-or-no exercises, where a guess can pass some tests.{timed ? " In a multiple choice question with several right answers, each wrong pick takes a right one away." : ""}</span>
         </span>
       </label>
 
       <div>
-        <p className="mb-2 text-sm font-semibold">Exercises{chosen.length ? `: ${chosen.length} chosen, ${chosen.reduce((n, e) => n + e.points, 0)} marks` : ""}</p>
+        <p className="mb-2 text-sm font-semibold">{timed ? "Questions" : "Exercises"}{chosen.length ? `: ${chosen.length} chosen, ${marksText(chosen.reduce((n, e) => n + e.points, 0))}` : ""}</p>
         {chosen.length ? (
           <ol className="mb-3 flex flex-col divide-y divide-input rounded-lg border border-input">
             {chosen.map((e, i) => (
               <li key={e.id} className="flex items-center justify-between gap-2 px-3 py-1.5 text-sm">
-                <span className="min-w-0 truncate">{i + 1}. {e.title} <span className="text-xs text-muted-foreground">{languageName(e.language)}, {e.points} marks</span></span>
+                <span className="min-w-0 truncate">{i + 1}. {e.title} <span className="text-xs text-muted-foreground">{languageName(tabOf(e))}, {marksText(e.points)}</span></span>
                 <span className="flex shrink-0">
                   <Button size="sm" variant="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label={`Move ${e.title} up`}>↑</Button>
                   <Button size="sm" variant="ghost" disabled={i === chosen.length - 1} onClick={() => move(i, 1)} aria-label={`Move ${e.title} down`}>↓</Button>
@@ -292,7 +303,20 @@ function AssignmentForm({ courseId, initial, onClose, onSaved }: { courseId: num
             ))}
           </ol>
         ) : null}
-        {writing ? (
+        {misplaced ? <p role="alert" className="mb-3 text-sm text-destructive">Multiple choice questions only work in a timed test. Tick &quot;Make this a timed test&quot;, or remove {misplaced === 1 ? "the one" : `the ${misplaced}`} above.</p> : null}
+        {(writing && language === "choice") || changing ? (
+          <ChoiceQuestionForm
+            key={changing?.id ?? "new"}
+            courseId={courseId}
+            question={changing}
+            onClose={closeForm}
+            onSaved={(q, another) => {
+              setLibrary((l) => (changing ? (l ?? []).map((e) => (e.id === q.id ? q : e)) : [q, ...(l ?? [])]));
+              if (!changing) setDraft((d) => ({ ...d, exerciseIds: [...d.exerciseIds, q.id] }));
+              if (!another) closeForm();
+            }}
+          />
+        ) : writing && language !== "choice" ? (
           <OwnExerciseForm
             courseId={courseId}
             language={language}
@@ -306,27 +330,28 @@ function AssignmentForm({ courseId, initial, onClose, onSaved }: { courseId: num
         ) : (
           <>
             <div className="mb-2 flex flex-wrap items-center gap-2">
-              {(["python", "cpp"] as const).map((l) => (
+              {(["python", "cpp", ...(timed ? ["choice" as const] : [])] as const).map((l) => (
                 <Button key={l} size="sm" variant={language === l ? "default" : "outline"} aria-pressed={language === l} onClick={() => setLanguage(l)}>{languageName(l)}</Button>
               ))}
-              <Input className="min-w-40 flex-1" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search exercises" aria-label="Search exercises" />
-              <Button size="sm" variant="outline" onClick={() => setWriting(true)}>Write your own</Button>
+              <Input className="min-w-40 flex-1" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={language === "choice" ? "Search questions" : "Search exercises"} aria-label={language === "choice" ? "Search questions" : "Search exercises"} />
+              <Button size="sm" variant="outline" onClick={() => setWriting(true)}>{language === "choice" ? "Write a question" : "Write your own"}</Button>
             </div>
             <ul className="flex max-h-72 flex-col divide-y divide-input overflow-y-auto rounded-lg border border-input">
               {library === null && !error ? <li className="px-3 py-2 text-xs text-muted-foreground">Loading exercises…</li> : null}
               {shown.map((e) => (
-                <li key={e.id}>
-                  <label className="flex cursor-pointer items-start gap-3 px-3 py-2 hover:bg-muted">
+                <li key={e.id} className="flex items-start hover:bg-muted">
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 px-3 py-2">
                     <input type="checkbox" className="mt-1" checked={draft.exerciseIds.includes(e.id)} onChange={() => toggle(e.id)} />
                     <span className="min-w-0">
                       <span className="text-sm font-medium">{e.title}</span>{" "}
-                      <span className="text-xs text-muted-foreground">{e.own ? "Yours" : e.difficulty}, {e.points} marks</span>
-                      <span className="line-clamp-2 block text-xs text-muted-foreground">{e.statement.replace(/[`*]/g, "")}</span>
+                      <span className="text-xs text-muted-foreground">{e.own ? "Yours" : e.difficulty}, {marksText(e.points)}</span>
+                      <span className="line-clamp-2 block text-xs text-muted-foreground">{e.right ? `Right: ${e.right.map((i) => e.options?.[i].replaceAll("`", "")).join("; ")}` : e.statement.replace(/[`*]/g, "")}</span>
                     </span>
                   </label>
+                  {e.pick ? <Button size="sm" variant="ghost" className="m-1 shrink-0" aria-label={`Change ${e.title}`} onClick={() => setChanging(e)}>Change</Button> : null}
                 </li>
               ))}
-              {library && !shown.length ? <li className="px-3 py-2 text-xs text-muted-foreground">Nothing matches.</li> : null}
+              {library && !shown.length ? <li className="px-3 py-2 text-xs text-muted-foreground">{language === "choice" && !query ? "No multiple choice questions in this course yet. Write the first one." : "Nothing matches."}</li> : null}
             </ul>
           </>
         )}
@@ -334,7 +359,7 @@ function AssignmentForm({ courseId, initial, onClose, onSaved }: { courseId: num
       </>}
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
       <div className="flex gap-2">
-        <Button onClick={() => void save()} disabled={busy || (writing && !report)}>{busy ? "Saving…" : timed ? "Save test" : "Save assignment"}</Button>
+        <Button onClick={() => void save()} disabled={busy || ((writing || changing !== null) && !report)}>{busy ? "Saving…" : timed ? "Save test" : "Save assignment"}</Button>
         <Button variant="outline" onClick={onClose}>Cancel</Button>
       </div>
     </div>

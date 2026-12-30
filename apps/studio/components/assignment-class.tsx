@@ -13,7 +13,7 @@ import { formatDue } from "@/lib/due";
 type Data = ReturnType<typeof classInsight> & {
   assignment: Assignment;
   state: "upcoming" | "open" | "late" | "closed";
-  exercises: { id: number; title: string; points: number }[];
+  exercises: { id: number; title: string; points: number; pick?: "one" | "many" }[];
   /** Only for a timed test. */
   sittings?: Record<string, SittingRow>;
   waiting?: number;
@@ -97,10 +97,10 @@ export default function AssignmentClass({ courseId, id }: { courseId: number; id
         ) : (
           <>
             <section className={`${styles.panel} ${styles.main}`}>
-              <h2 style={{ fontSize: 20 }}>Exercises</h2>
+              <h2 style={{ fontSize: 20 }}>{sittings ? "Questions" : "Exercises"}</h2>
               <div className={styles.scroll}>
                 <table className={styles.table}>
-                  <thead><tr><th scope="col">Exercise</th><th scope="col" style={{ width: "42%" }}>Solved by</th>{sittings ? null : <th scope="col" className={styles.num}>Stuck</th>}<th scope="col" className={styles.num}>{sittings ? "No marked answer" : "Not started"}</th></tr></thead>
+                  <thead><tr><th scope="col">{sittings ? "Question" : "Exercise"}</th><th scope="col" style={{ width: "42%" }}>{sittings ? "Right" : "Solved by"}</th>{sittings ? null : <th scope="col" className={styles.num}>Stuck</th>}<th scope="col" className={styles.num}>{sittings ? "No marked answer" : "Not started"}</th></tr></thead>
                   <tbody>
                     {perExercise.map((e) => (
                       <tr key={e.id}>
@@ -159,8 +159,8 @@ export default function AssignmentClass({ courseId, id }: { courseId: number; id
                     {marks.map((m) => (
                       <tr key={m.userId}>
                         <th scope="row">{m.name}{m.studentId && m.studentId !== m.name ? <span className={styles.rowNote} style={{ display: "block", fontWeight: 400 }}>{m.studentId}</span> : null}</th>
-                        {sittings ? <td>{sittingText(sittings[m.userId])}<MoreTime id={id} userId={m.userId} name={m.name} finished={sittings[m.userId]?.status === "done"} onDone={load} /></td> : null}
-                        {m.cells.map((c, i) => <td key={i} className={c === "solved" ? styles.cellSolved : c === "stuck" ? styles.cellStuck : undefined}>{sittings && c === "none" ? <span className={styles.soft}>{sittings[m.userId]?.status === "done" ? "No mark" : ""}</span> : sittings && c === "trying" ? "Not solved" : CELL[c as keyof typeof CELL] || <span className={styles.soft}>Not started</span>}</td>)}
+                        {sittings ? <td>{sittingText(sittings[m.userId])}<MoreTime id={id} userId={m.userId} name={m.name} finished={sittings[m.userId]?.status === "done"} closed={data.state === "closed"} onDone={load} /></td> : null}
+                        {m.cells.map((c, i) => <td key={i} className={c === "solved" ? styles.cellSolved : c === "stuck" ? styles.cellStuck : undefined}>{sittings && c === "none" ? <span className={styles.soft}>{sittings[m.userId]?.status === "done" ? "No mark" : ""}</span> : data.exercises[i].pick && c !== "none" ? (c === "solved" ? "Right" : "Not right") : sittings && c === "trying" ? "Not solved" : CELL[c as keyof typeof CELL] || <span className={styles.soft}>Not started</span>}</td>)}
                         <td className={styles.num}>{sittings && sittings[m.userId]?.status !== "done" ? "" : m.mark}{m.late ? <span className={styles.rowNote} style={{ display: "block" }}>some late</span> : null}</td>
                       </tr>
                     ))}

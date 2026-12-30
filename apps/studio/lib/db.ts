@@ -915,6 +915,9 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (problem_set_id, challenge_id, user_id)
   )`,
   `CREATE INDEX IF NOT EXISTS wiserfiles_test_answers_waiting_idx ON wiserfiles_test_answers (saved_at) WHERE marked_at IS NULL`,
+  // A multiple choice question has test_mode 'choice'. What students choose
+  // from is here; which are right is in hidden_tests, as {"right": [0, 2]}.
+  `ALTER TABLE wiserfiles_challenges ADD COLUMN IF NOT EXISTS choices JSONB NOT NULL DEFAULT '[]'::jsonb`,
 
   // Which file a partner is in, so their cursor only shows in that file.
   `ALTER TABLE wiserfiles_collab_presence ADD COLUMN IF NOT EXISTS file_path TEXT NOT NULL DEFAULT ''`,

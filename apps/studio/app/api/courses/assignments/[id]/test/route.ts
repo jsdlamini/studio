@@ -1,6 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 import { getAssignment } from "@/lib/assignment-store";
+import { MAX_QUESTIONS } from "@/lib/multiple-choice";
 import { closedToStudents } from "@/lib/course-period-store";
 import { getTestView, giveEveryoneTime, giveTime, handIn, saveAnswers, startTest, type Answer } from "@/lib/timed-test-store";
 import { isCourseMember, isCourseTeacher } from "@/lib/user-roles";
@@ -35,7 +36,7 @@ export async function GET(_request: Request, { params }: Props) {
 
 /** Postgres text can't hold a zero byte, and no program needs one. */
 function readAnswers(value: unknown): Answer[] {
-  return (Array.isArray(value) ? value : []).slice(0, 30)
+  return (Array.isArray(value) ? value : []).slice(0, MAX_QUESTIONS)
     .filter((x) => Number.isInteger(x?.challengeId) && typeof x?.code === "string")
     .map((x) => ({ challengeId: x.challengeId, code: x.code.replaceAll("\0", "") }));
 }

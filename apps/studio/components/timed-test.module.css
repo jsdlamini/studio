@@ -23,3 +23,37 @@
 }
 /* On a phone the whole page scrolls, so the clock has to stick to the screen. */
 @media (max-width: 860px) { .writing.writing { overflow: visible; } }
+
+/* Multiple choice. The whole row is the target, for thumbs on phones. */
+.single { flex: 1; min-height: 0; overflow-y: auto; padding: 32px 36px 48px; }
+.single > div { max-width: 720px; margin: 0 auto; }
+.single h1 { font-size: 28px; line-height: 1.2; }
+.choices { min-width: 0; margin: 26px 0 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 10px; }
+.choices legend { margin-bottom: 10px; padding: 0; font-weight: 600; }
+.choices label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-height: 52px; padding: 12px 18px; border: 1px solid var(--node); border-radius: 10px; background: var(--panel); cursor: pointer; }
+.choices label:hover:not(:has(:disabled)) { border-color: var(--ink); }
+.choices label:has(:disabled) { cursor: default; }
+.choices label:has(:checked) { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); background: var(--code); }
+.choices label:has(:focus-visible) { outline: 3px solid var(--ring); outline-offset: 2px; }
+.choices input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--ink); }
+.choices input:focus-visible { outline: none; }
+.choices label.good { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); }
+.choices label.notGood { border-color: #cb5450; box-shadow: inset 0 0 0 1px #cb5450; }
+.choiceText { flex: 1 1 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.choiceText code { padding: 1px 6px; border-radius: 5px; background: var(--code); font-family: "JetBrains Mono", monospace; font-size: 0.9em; }
+.choices label:has(:checked) code { background: var(--panel); }
+.verdict { font-weight: 600; color: var(--ink); }
+.turn { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 28px; }
+
+/* A long test has a row of numbers, because names would not fit. */
+.numbers { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 28px; background: var(--ground); border-bottom: 1px solid var(--line); }
+.numbers button { flex: none; min-width: 44px; height: 44px; padding: 0 6px; border: 1px solid var(--node); border-radius: 8px; background: var(--panel); color: var(--ink); font-variant-numeric: tabular-nums; cursor: pointer; }
+.numbers button:hover { border-color: var(--ink); }
+.numbers .answered { background: var(--track); border-color: var(--track); font-weight: 600; }
+.numbers .lost { border-color: #cb5450; }
+.numbers [aria-current] { outline: 3px solid var(--ink); outline-offset: -1px; }
+@media (max-width: 860px) {
+  .single { overflow: visible; padding: 20px 16px 32px; }
+  .numbers { flex-wrap: nowrap; overflow-x: auto; padding: 8px 16px; }
+}
+@media (max-width: 480px) { .choices .verdict { flex-basis: 100%; padding-left: 34px; } }

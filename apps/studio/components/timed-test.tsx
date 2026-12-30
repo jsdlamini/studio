@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import type { EditorView } from "@codemirror/view";
 import ThemeToggle from "@wiserfiles/ui/theme-toggle";
+import ChoiceOptions from "./choice-options";
 import { LatexEditor } from "./latex-editor";
 import { TouchKeys } from "./touch-keys";
 import base from "./learn-studio.module.css";
@@ -123,7 +124,7 @@ export default function TimedTest({ courseId, id }: { courseId: number; id: numb
                 <p><strong>{view.isTeacher ? "That was the end of your try. Nothing was saved."
                   : `${view.ranOut ? "Time ran out, and your saved answers were handed in" : "You handed in"} ${formatDue(view.handedInAt!)}.`}</strong></p>
                 {view.isTeacher ? <button type="button" className={base.secondary} style={{ marginTop: 20 }} onClick={() => setTried("")}>Start over</button>
-                  : <p className={base.soft} style={{ marginTop: 8 }}>{view.marking ? "Your answers are being marked. Your mark appears here in a few minutes." : t.dueAt ? `Your mark appears here after the test closes, ${formatDue(t.dueAt)}.` : "Your mark appears here after the test closes."}</p>}
+                  : <p className={base.soft} style={{ marginTop: 8 }}>{view.othersWriting ? "The test has closed, but someone with extra time is still writing. Your mark appears here when they have finished." : view.marking ? "Your answers are being marked. Your mark appears here in a few minutes." : t.dueAt ? `Your mark appears here after the test closes, ${formatDue(t.dueAt)}.` : "Your mark appears here after the test closes."}</p>}
               </div>
             ) : phase === "missed" ? (
               <p style={{ marginTop: 16 }}>This test closed {t.dueAt ? formatDue(t.dueAt) : "already"} and you didn&apos;t take it. If something stopped you, talk to your lecturer.</p>
@@ -138,7 +139,8 @@ export default function TimedTest({ courseId, id }: { courseId: number; id: numb
                 <ul className={styles.rules}>
                   <li>The clock starts when you press Start. It keeps running if you close the page.</li>
                   <li>Your answers are saved as you type. When the time is up, they are handed in for you.</li>
-                  <li>You can run your code as often as you like. Marks are shown after the test closes.</li>
+                  {t.choices < t.questions ? <li>You can run your code as often as you like.</li> : null}
+                  <li>Marks are shown after the test closes.</li>
                 </ul>
                 {phase === "upcoming" ? <p><strong>Opens {formatDue(t.opensAt!)}.</strong> This page changes by itself when it does.</p> : (
                   <>
@@ -265,7 +267,9 @@ function Writing({ courseId, url, view, onDone }: { courseId: number; url: strin
   }
 
   const item = exercises[index];
-  const blank = exercises.filter((e) => !plain(codes[e.id]) || plain(codes[e.id]) === plain(e.starter)).length;
+  const answered = (e: Item) => Boolean(plain(codes[e.id])) && plain(codes[e.id]) !== plain(e.starter);
+  const blank = exercises.filter((e) => !answered(e)).length;
+  const next = index + 1 < exercises.length ? () => setIndex(index + 1) : undefined;
   const minutes = Math.ceil(left / 60_000);
   return (
     <main className={`${base.root} ${base.lesson} ${styles.writing}`}>
@@ -283,15 +287,16 @@ function Writing({ courseId, url, view, onDone }: { courseId: number; url: strin
         {/* Said once at five minutes and once at one, not every second. */}
         <span className="sr-only" role="alert">{left > 0 && minutes === 5 ? "5 minutes left." : left > 0 && minutes === 1 ? "1 minute left." : ""}</span>
       </header>
-      <nav className={base.tabs} aria-label="Questions">
-        {exercises.map((e, i) => (
-          <button key={e.id} type="button" aria-current={i === index ? "step" : undefined} onClick={() => setIndex(i)}>
-            <span className={base.tabName}>{i + 1}. {e.title}</span>
-            <span className={base.rowNote}>{plain(codes[e.id]) && plain(codes[e.id]) !== plain(e.starter) ? "Answered" : count(e.points, "mark")}</span>
-          </button>
-        ))}
-      </nav>
-      <Question key={item.id} item={item} partMarks={view.test.partMarks} code={codes[item.id]} locked={handing || left <= 0} onChange={(c) => change(item.id, c)} onNext={index + 1 < exercises.length ? () => setIndex(index + 1) : undefined} />
+      <QuestionNav exercises={exercises} index={index} onPick={setIndex} note={(e) => (answered(e) ? "Answered" : count(e.points, "mark"))} look={(e) => (answered(e) ? styles.answered : "")} />
+      {item.pick ? (
+        <Choice key={item.id} item={item} number={index + 1}>
+          <ChoiceOptions id={item.id} options={item.options ?? []} pick={item.pick} code={codes[item.id]} locked={handing || left <= 0} onChange={(c) => change(item.id, c)} />
+          <div className={styles.turn}>
+            {index ? <button type="button" className={base.secondary} onClick={() => setIndex(index - 1)}>Back</button> : null}
+            {next ? <button type="button" className={base.primary} onClick={next}>Next question</button> : null}
+          </div>
+        </Choice>
+      ) : <Question key={item.id} item={item} partMarks={view.test.partMarks} code={codes[item.id]} locked={handing || left <= 0} onChange={(c) => change(item.id, c)} onNext={next} />}
       <dialog ref={dialog} className={base.dialog} aria-labelledby="hand-in-title">
         <h2 id="hand-in-title">Hand in now?</h2>
         <p>{blank ? `${blank === exercises.length ? "You haven't answered any question" : `${count(blank, "question")} ${blank === 1 ? "has" : "have"} no answer`} yet. ` : ""}You have {clockText(left)} left, and you can&apos;t change your answers after this.</p>
@@ -301,6 +306,38 @@ function Writing({ courseId, url, view, onDone }: { courseId: number; url: strin
         </div>
       </dialog>
     </main>
+  );
+}
+
+/** Names while they fit, numbers in a long test. */
+function QuestionNav({ exercises, index, onPick, note, look }: { exercises: Item[]; index: number; onPick: (i: number) => void; note: (e: Item) => string; look: (e: Item) => string }) {
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => { nav.current?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [index]);
+  const long = exercises.length > 8;
+  return (
+    <nav ref={nav} className={long ? styles.numbers : base.tabs} aria-label="Questions">
+      {exercises.map((e, i) => long ? (
+        <button key={e.id} type="button" className={look(e)} aria-label={`Question ${i + 1}, ${note(e)}`} aria-current={i === index ? "step" : undefined} onClick={() => onPick(i)}>{i + 1}</button>
+      ) : (
+        <button key={e.id} type="button" aria-current={i === index ? "step" : undefined} onClick={() => onPick(i)}>
+          <span className={base.tabName}>{i + 1}. {e.title}</span>
+          <span className={base.rowNote}>{note(e)}</span>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+function Choice({ item, number, children }: { item: Item; number: number; children: React.ReactNode }) {
+  return (
+    <section className={styles.single} aria-label="Question">
+      <div>
+        <h1>Question {number}</h1>
+        <p className={base.soft}>{count(item.points, "mark")}</p>
+        <div className={`challenge-markdown ${base.prose}`} style={{ marginTop: 14 }}><ReactMarkdown>{item.statement}</ReactMarkdown></div>
+        {children}
+      </div>
+    </section>
   );
 }
 
@@ -385,15 +422,13 @@ function Results({ courseId, view }: { courseId: number; view: TestView }) {
         <span className={base.soft}>{view.ranOut ? "Handed in when time ran out" : `Handed in ${formatDue(view.handedInAt!)}`}</span>
         <span className={base.barEnd}><strong style={{ fontVariantNumeric: "tabular-nums" }}>{total} of {test.marks} marks</strong> <ThemeToggle /></span>
       </header>
-      <nav className={base.tabs} aria-label="Questions">
-        {exercises.map((e, i) => (
-          <button key={e.id} type="button" aria-current={i === index ? "step" : undefined} onClick={() => setIndex(i)}>
-            <span className={base.tabName}>{i + 1}. {e.title}</span>
-            <span className={base.rowNote}>{mark(e)} of {count(e.points, "mark")}</span>
-          </button>
-        ))}
-      </nav>
-      <div className={base.columns}>
+      <QuestionNav exercises={exercises} index={index} onPick={setIndex} note={(e) => `${mark(e)} of ${count(e.points, "mark")}`} look={(e) => (mark(e) === e.points ? styles.answered : styles.lost)} />
+      {item.pick ? (
+        <Choice key={item.id} item={item} number={index + 1}>
+          <ChoiceOptions id={item.id} options={item.options ?? []} pick={item.pick} code={view.answers.find((a) => a.challengeId === item.id)?.code ?? ""} right={view.key?.[item.id] ?? []} />
+          <p style={{ marginTop: 20 }}><strong>{mark(item)} of {count(item.points, "mark")}</strong>{w ? "" : ". You didn't answer this one."}</p>
+        </Choice>
+      ) : <div className={base.columns}>
         <Task item={item} />
         <section className={base.work} aria-label="Your answer">
           <div className={base.editor}>
@@ -404,7 +439,7 @@ function Results({ courseId, view }: { courseId: number; view: TestView }) {
             <p>{mark(item)} of {count(item.points, "mark")}</p>
           </div>
         </section>
-      </div>
+      </div>}
     </main>
   );
 }
