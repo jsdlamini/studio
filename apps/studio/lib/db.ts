@@ -845,6 +845,30 @@ export const MIGRATIONS: string[] = [
     sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
   `CREATE INDEX IF NOT EXISTS wiserfiles_admin_emails_user_idx ON wiserfiles_admin_emails (user_id, sent_at DESC)`,
+
+  // ── Comments and suggested changes on a project's text ──────────
+  // quote and the text around it say where a comment belongs, so it can be
+  // found again after edits; first_quote is what the writer saw. replacement
+  // is set for a suggested change.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_project_comments (
+    id SERIAL PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    parent_id INTEGER REFERENCES wiserfiles_project_comments(id) ON DELETE CASCADE,
+    file_path TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    replacement TEXT,
+    quote TEXT NOT NULL DEFAULT '',
+    first_quote TEXT NOT NULL DEFAULT '',
+    context_before TEXT NOT NULL DEFAULT '',
+    context_after TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open',
+    closed_by TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_project_comments_project_idx ON wiserfiles_project_comments (project_id, id)`,
 ];
 
 let migrationPromise: Promise<void> | null = null;

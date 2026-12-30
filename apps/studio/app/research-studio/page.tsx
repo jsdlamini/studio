@@ -24,6 +24,11 @@ import { addToLibrary, confirmReference, libraryPath, markForReview, papersToRev
 import { citeCommand, citeEdit, citeSpot, hasReferenceList, removeCitation, withReferenceList, type CiteSpot } from "@/lib/cite-context";
 import type { Paper } from "@/lib/scholar";
 import { ReferencePanel } from "@/components/reference-panel";
+import { CommentsPanel } from "@/components/comments-panel";
+import { PaperCheckPanel } from "@/components/paper-check-panel";
+import { useProjectComments, type Thread as CommentThread } from "@/components/use-project-comments";
+import { findAnchor } from "@/lib/comment-anchor";
+import type { Finding } from "@/lib/paper-check";
 import { citeStars, refreshStars } from "@/components/cite-stars";
 import { applyResults, figurePathFor, planLiveResults, resultNames, RESULTS_FILE, writeResultsInto, type LiveAnswer } from "@/lib/live-results";
 import { readsInput, runCommandFor } from "@/lib/run-command";
@@ -1493,6 +1498,11 @@ export default function ResearchStudioPage() {
   const [suggested, setSuggested] = useState<{ documentKey: string; spot: CiteSpot; papers: Paper[] } | null>(null);
   const [referenceView, setReferenceView] = useState<"suggest" | "review" | null>(null);
   const [citingDoi, setCitingDoi] = useState("");
+  // What lies over the PDF, beside the text.
+  const [sidePanel, setSidePanel] = useState<"comments" | "check" | null>(null);
+  const [paperLimits, setPaperLimits] = useState({ words: 0, abstractWords: 0 });
+  const [editorBuilt, setEditorBuilt] = useState(0);
+  const refreshCommentsRef = useRef<() => void>(() => {});
   const lastPaperSearchRef = useRef("");
   const paperSearchRef = useRef(0);
   const sentFilesRef = useRef<ReadonlyMap<string, string>>(new Map());
@@ -2199,8 +2209,9 @@ export default function ResearchStudioPage() {
     let es: EventSource | null = null;
     try {
       es = new EventSource(`/api/collab-stream?projectId=${encodeURIComponent(activeProjectId)}`);
-      es.onmessage = () => {
-        void pullRemote();
+      es.onmessage = (event) => {
+        if (String(event.data).includes('"comments"')) refreshCommentsRef.current();
+        else void pullRemote();
       };
     } catch {
       es = null;
@@ -3460,6 +3471,76 @@ export default function ResearchStudioPage() {
     reviewKeysRef.current = new Set(reviewKeys ? reviewKeys.split(",") : []);
     editorViewRef.current?.dispatch({ effects: refreshStars.of(null) });
   }, [reviewKeys, activePath, activeProjectId]);
+
+  // ── Comments, and the check before submitting ─────
+  function openSidePanel(panel: "comments" | "check") {
+    setSidePanel(panel);
+    if (isPhone) showOnPhone("output");
+    else setRightPaneCollapsed(false);
+  }
+  const comments = useProjectComments({
+    projectId: workspaceScreen === "editor" && !isCodeMode ? activeProjectId : "",
+    signedIn: Boolean(userId),
+    entries: projectEntries,
+    activePath,
+    getView: () => editorViewRef.current,
+    viewKey: editorBuilt,
+    open: sidePanel === "comments",
+    offer: Boolean(userId) && !isCodeMode && (!isPhone || phoneTab === "code") && (sidePanel === "comments" || currentAccessLevel === "read"),
+    onOpen: () => openSidePanel("comments"),
+  });
+  const { refresh: refreshComments, extension: commentExtension } = comments;
+  useEffect(() => { refreshCommentsRef.current = () => void refreshComments(); }, [refreshComments]);
+  const editorExtensions = useMemo(() => [starExtension, commentExtension], [starExtension, commentExtension]);
+  // The PDF comes back when another project opens.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSidePanel(null);
+    let saved: { journal?: string; words?: number; abstractWords?: number } | null = null;
+    try { saved = JSON.parse(localStorage.getItem(`studio-paper-limits:${activeProjectId}`) || "null"); } catch { /* start without limits */ }
+    setTargetJournal(saved?.journal ?? "");
+    setPaperLimits({ words: Number(saved?.words) || 0, abstractWords: Number(saved?.abstractWords) || 0 });
+  }, [activeProjectId]);
+  function savePaperLimits(limits: { words: number; abstractWords: number }, journal = targetJournal) {
+    setPaperLimits(limits);
+    try { localStorage.setItem(`studio-paper-limits:${activeProjectId}`, JSON.stringify({ ...limits, journal })); } catch { /* kept until the page closes */ }
+  }
+  function chooseJournal(slug: string) {
+    const preset = JOURNAL_PRESETS.find((j) => j.slug === slug);
+    setTargetJournal(slug);
+    savePaperLimits({ words: preset?.totalWords ?? 0, abstractWords: preset?.abstractWords ?? 0 }, slug);
+  }
+  function showComment(thread: CommentThread) {
+    comments.setActiveId(thread.id);
+    if (!thread.place || isPhone) return;
+    const text = projectEntries.find((e) => e.path === thread.place!.path)?.content ?? "";
+    goToLine(thread.place.path, text.slice(0, thread.place.span.from).split("\n").length);
+  }
+  // The server says yes to one person only, so a change can't go in twice.
+  async function acceptChange(thread: CommentThread) {
+    const path = thread.place?.path;
+    if (!path || thread.replacement === null || !(await comments.setStatus(thread.id, "accepted"))) return;
+    const view = path === activePathRef.current ? editorViewRef.current : null;
+    const text = view ? view.state.doc.toString() : projectEntries.find((e) => e.path === path)?.content ?? "";
+    const span = findAnchor(text, thread);
+    if (!span) {
+      await comments.setStatus(thread.id, "open");
+      return;
+    }
+    if (view) view.dispatch({ changes: { ...span, insert: thread.replacement }, userEvent: "input.accept" });
+    else setFileContent(path, (now) => { const at = findAnchor(now, thread); return at ? now.slice(0, at.from) + thread.replacement + now.slice(at.to) : now; });
+  }
+  function openFinding(finding: Finding) {
+    if (finding.open === "comments") return openSidePanel("comments");
+    if (finding.open === "review") {
+      setReferenceView("review");
+      if (isPhone) showOnPhone("code");
+      return;
+    }
+    if (!finding.path) return;
+    if (isPhone) showOnPhone("code");
+    goToLine(finding.path, finding.line ?? 1);
+  }
 
   const findPapers = useEffectEvent(async (asked: boolean) => {
     const view = editorViewRef.current;
@@ -6722,6 +6803,12 @@ export default function ResearchStudioPage() {
       return;
     }
 
+    if (isMod && event.altKey && event.code === "KeyM" && !isCodeMode) {
+      event.preventDefault();
+      comments.start();
+      return;
+    }
+
     if (isMod && event.key.toLowerCase() === "f") {
       event.preventDefault();
       setFindPanelOpen(true);
@@ -8398,6 +8485,7 @@ export default function ResearchStudioPage() {
               } }] : []),
               { label: <>Download ZIP</>, action: () => { setOpenMenu(""); void downloadProjectBundle(); } },
               ...(!isCodeMode ? [
+                { label: "Check before submitting", action: () => { setOpenMenu(""); openSidePanel("check"); } },
                 { label: "Clean build", action: () => { setOpenMenu(""); cleanBuildNextRef.current = true; void compileProject(); } },
                 "-",
                 { label: <>Export to Word (.docx)</>, action: () => { setOpenMenu(""); void exportDocument("docx"); } },
@@ -8435,6 +8523,8 @@ export default function ResearchStudioPage() {
               "-",
               { label: "Figure", action: () => { setOpenMenu(""); insertEditorSnippet({ block: "\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=0.8\\linewidth]{}\n  \\caption{}\n  \\label{}\n\\end{figure}\n", cursorOffset: 62 }); } },
               { label: "Table", action: () => { setOpenMenu(""); insertEditorSnippet({ block: "\\begin{table}[htbp]\n  \\centering\n  \\caption{}\n  \\begin{tabular}{lcc}\n    \\toprule\n     &  & \\\\\n    \\midrule\n     &  & \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}\n", cursorOffset: 41 }); } },
+              "-",
+              { label: <>Comment or suggestion <kbd className="studio-menu-kbd">Ctrl+Alt+M</kbd></>, action: () => { setOpenMenu(""); comments.start(); } },
               "-",
               { label: "Symbols", action: () => { setOpenMenu(""); setLatexTool("symbols"); } },
               { label: "Result from your Python code", action: () => { setOpenMenu(""); insertEditorSnippet({ before: "\\fromcode{", after: "}" }); setTimeout(() => { if (editorViewRef.current) startCompletion(editorViewRef.current); }, 60); } },
@@ -8484,6 +8574,7 @@ export default function ResearchStudioPage() {
           }] as any[] : []),
           {
             label: "View", key: "view", items: [
+              ...(!isCodeMode ? [{ label: sidePanel === "comments" ? "Hide Comments" : "Show Comments", action: () => { setOpenMenu(""); if (sidePanel === "comments") setSidePanel(null); else openSidePanel("comments"); } }] as any[] : []),
               ...(!isCodeMode ? [{ label: rightPaneCollapsed ? "Show PDF Preview" : "Hide PDF Preview", action: () => { setOpenMenu(""); setRightPaneCollapsed(!rightPaneCollapsed); } }] as any[] : []),
               { label: leftPaneCollapsed ? "Show File Tree" : "Hide File Tree", action: () => { setOpenMenu(""); setLeftPaneCollapsed(!leftPaneCollapsed); } },
               "-",
@@ -8606,7 +8697,7 @@ export default function ResearchStudioPage() {
 
       {currentAccessLevel === "read" ? (
         <div className="studio-readonly-banner">
-          <span>Read-only access — you can view and copy this project, but not edit it.</span>
+          <span>{isCodeMode ? "You can read and copy this project, but not edit it." : userId ? "You can read this project, comment on it and suggest changes. Select some text to start." : "You can read and copy this project. Sign in to comment on it."}</span>
         </div>
       ) : null}
 
@@ -8846,7 +8937,7 @@ export default function ResearchStudioPage() {
               {!isCodeMode ? (
                 <div className="studio-journal-target">
                   <label>Target journal</label>
-                  <select value={targetJournal} onChange={(e) => setTargetJournal(e.target.value)}>
+                  <select value={targetJournal} onChange={(e) => chooseJournal(e.target.value)}>
                     {JOURNAL_PRESETS.map((j) => (
                       <option key={j.slug} value={j.slug}>{j.name}</option>
                     ))}
@@ -9063,6 +9154,7 @@ export default function ResearchStudioPage() {
                 onViewReady={(view) => {
                   editorViewRef.current = view;
                   editorRef.current = view ? createEditorAdapter(() => editorViewRef.current) : null;
+                  if (view) setEditorBuilt((n) => n + 1);
                 }}
                 onKeyDown={onEditorKeyDown}
                 onMouseMove={onEditorMouseMove}
@@ -9080,7 +9172,7 @@ export default function ResearchStudioPage() {
                 onFontSizeChange={setEditorFontSize}
                 completionContext={completionContext}
                 spellcheckEnabled={spellcheckEnabled}
-                extensions={starExtension}
+                extensions={editorExtensions}
                 className="studio-editor-codemirror"
               />
               {collabCursors.length > 0 ? (
@@ -9128,10 +9220,22 @@ export default function ResearchStudioPage() {
             />
           ) : null}
 
+          {/* The status bar is hidden on phones, so comments get a line of their own. */}
+          {isPhone && !typing && !isCodeMode && userId && (comments.openCount || currentAccessLevel === "read") ? (
+            <button type="button" className="studio-phone-comments" onClick={() => openSidePanel("comments")}>
+              {comments.openCount ? `${comments.openCount} ${comments.openCount === 1 ? "comment" : "comments"}` : "Comments"}
+            </button>
+          ) : null}
+
           {/* Status bar */}
           <div className="studio-statusbar">
             <div className="studio-statusbar-left">
               <span>Line {cursorLine}, column {cursorColumn}</span>
+              {!isCodeMode && userId ? (
+                <button type="button" className={comments.openCount ? "studio-status-comments studio-status-has" : "studio-status-comments"} aria-pressed={sidePanel === "comments"} onClick={() => (sidePanel === "comments" && !isPhone ? setSidePanel(null) : openSidePanel("comments"))}>
+                  {comments.openCount ? `${comments.openCount} ${comments.openCount === 1 ? "comment" : "comments"}` : "Comments"}
+                </button>
+              ) : null}
               <span className="studio-hide-phone">Words: {wordCount.words}</span>
               <span className="studio-hide-phone studio-status-extra">Chars: {wordCount.chars}</span>
               {wordCount.abstractWords > 0 ? (
@@ -9252,6 +9356,10 @@ export default function ResearchStudioPage() {
                   { label: "AI Rewrite selection", action: () => { setPaletteOpen(false); void runAiWriting("rewrite"); } },
                   { label: "AI Summarize selection", action: () => { setPaletteOpen(false); void runAiWriting("summarize"); } },
                   { label: "AI Improve grammar", action: () => { setPaletteOpen(false); void runAiWriting("improve"); } },
+                ]),
+                ...(isCodeMode ? [] : [
+                  { label: "Check before submitting", action: () => { setPaletteOpen(false); openSidePanel("check"); } },
+                  { label: "Comments", action: () => { setPaletteOpen(false); openSidePanel("comments"); } },
                 ]),
                 { label: "Import citation from DOI", action: () => { setPaletteOpen(false); void importCitationFromDoi(); } },
                 { label: "CSV to LaTeX table", action: () => { setPaletteOpen(false); void generateLatexTableFromCsv(); } },
@@ -9477,6 +9585,42 @@ export default function ResearchStudioPage() {
             </button>
           ) : (
             <>
+              {sidePanel === "comments" ? (
+                <CommentsPanel
+                  threads={comments.threads}
+                  draft={comments.draft}
+                  activeId={comments.activeId}
+                  me={comments.me}
+                  canEdit={comments.canEdit && currentAccessLevel !== "read"}
+                  canDeleteAny={comments.canDeleteAny}
+                  error={comments.error}
+                  signedIn={Boolean(userId)}
+                  onClose={() => { setSidePanel(null); if (isPhone) showOnPhone("code"); }}
+                  onStart={comments.start}
+                  onAdd={comments.add}
+                  onCancel={comments.cancelDraft}
+                  onSelect={showComment}
+                  onStatus={comments.setStatus}
+                  onAccept={acceptChange}
+                  onReply={comments.reply}
+                  onEdit={comments.edit}
+                  onRemove={comments.remove}
+                />
+              ) : sidePanel === "check" ? (
+                <PaperCheckPanel
+                  entries={projectEntries}
+                  root={rootDocument(editableFiles, activeEntry?.path) || "main.tex"}
+                  limits={paperLimits}
+                  onLimits={(limits) => savePaperLimits(limits)}
+                  journals={JOURNAL_PRESETS}
+                  journal={targetJournal}
+                  onJournal={chooseJournal}
+                  openComments={comments.openCount}
+                  compileErrors={problems.filter((p) => p.severity === "error").length}
+                  onOpen={openFinding}
+                  onClose={() => { setSidePanel(null); if (isPhone) showOnPhone("code"); }}
+                />
+              ) : null}
               <div className="studio-preview-header">
                 <span className="studio-preview-title">{isCodeMode ? "Output" : "PDF Preview"}</span>
                 <div style={{ display: "flex", gap: 4 }}>
@@ -9684,7 +9828,7 @@ export default function ResearchStudioPage() {
 
           <div className="grid gap-2 rounded-lg border p-3">
             <Label>Share link</Label>
-            <p className="text-xs text-muted-foreground">Anyone with the link can view and copy this project.</p>
+            <p className="text-xs text-muted-foreground">Anyone with the link can view and copy this project. Once signed in, they can also comment on it.</p>
             <Button variant="secondary" onClick={() => void copyShareLink()} disabled={shareBusy}>
               {shareBusy ? "Copying…" : "Copy share link"}
             </Button>
@@ -9705,7 +9849,7 @@ export default function ResearchStudioPage() {
               aria-label="Access level"
               className="rounded-lg border border-[var(--border,#cbd5e1)] bg-transparent px-3 py-2 text-sm"
             >
-              <option value="read">Read only — can view and compile</option>
+              <option value="read">Comment: can read, comment and suggest changes</option>
               <option value="write">Write — can edit files</option>
               <option value="admin">Admin — full access</option>
             </select>
@@ -9802,7 +9946,7 @@ export default function ResearchStudioPage() {
               type="button"
               className={tab === "menu" ? "studio-mobile-menu-btn" : undefined}
               aria-current={phoneTab === tab ? "page" : undefined}
-              onClick={() => showOnPhone(tab === phoneTab && tab !== "output" ? "code" : tab)}
+              onClick={() => { if (tab === "output") setSidePanel(null); showOnPhone(tab === phoneTab && tab !== "output" ? "code" : tab); }}
             >
               <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icon} /></svg>
               {label}
