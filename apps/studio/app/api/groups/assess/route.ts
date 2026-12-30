@@ -5,8 +5,10 @@ import { getGroupCourseId, listAssignedStaffGroupIds } from "@/lib/groups-store"
 import {
   getAssessment,
   getAssessmentForClass,
+  readScheme,
   saveAssessment,
   saveAssessmentForClass,
+  saveScheme,
   setMaxMarks,
   type AssessMark,
 } from "@/lib/assess-store";
@@ -34,8 +36,9 @@ async function canAssessGroup(assessor: { userId: string; role: string; assigned
   return courseId != null && (await isCourseTeacher(assessor.userId, courseId));
 }
 
-/** What a test is out of holds for the whole course, so assistants can't change it. */
-async function canSetMaxIn(assessor: { userId: string; role: string }, courseId: number | null): Promise<boolean> {
+/** What there is to mark, what it is out of and how CA is worked out hold for
+ *  the whole course: only its teacher and admins can change them. */
+async function canSetUpIn(assessor: { userId: string; role: string }, courseId: number | null): Promise<boolean> {
   return assessor.role === "admin" || (courseId != null && (await isCourseTeacher(assessor.userId, courseId)));
 }
 
@@ -54,13 +57,14 @@ export async function GET(request: Request) {
     const courseId = Number(url.searchParams.get("courseId"));
     if (!courseId) return jsonError("courseId is required.", 400);
     if (!(await isCourseTeacher(assessor.userId, courseId))) return jsonError("Teacher access required.", 403);
-    return Response.json({ ...(await getAssessmentForClass(courseId)), canSetMax: true });
+    return Response.json({ ...(await getAssessmentForClass(courseId)), canSetUp: true });
   }
   if (!groupId) return jsonError("Group required.", 400);
   if (!(await canAssessGroup(assessor, groupId))) return jsonError("Assessor access required.", 403);
 
   const data = await getAssessment(groupId);
-  return Response.json({ ...data, canSetMax: await canSetMaxIn(assessor, await getGroupCourseId(groupId)) });
+  const courseId = await getGroupCourseId(groupId);
+  return Response.json({ ...data, canSetUp: courseId != null && (await canSetUpIn(assessor, courseId)) });
 }
 
 export async function POST(request: Request) {
@@ -73,6 +77,7 @@ export async function POST(request: Request) {
     marks?: unknown;
     itemId?: number;
     maxMarks?: number;
+    scheme?: unknown;
   } | null;
   if (!body || typeof body.groupId !== "string") return jsonError("Invalid payload.", 400);
 
@@ -85,9 +90,19 @@ export async function POST(request: Request) {
     return jsonError("Assessor access required.", 403);
   }
 
+  if (body.scheme !== undefined) {
+    if (courseId == null || !(await canSetUpIn(assessor, courseId))) return jsonError("Only the course's teacher or an admin can change this.", 403);
+    const scheme = readScheme(body.scheme);
+    if (!scheme) return jsonError("That setup could not be read.", 400);
+    const saved = await saveScheme(courseId, scheme);
+    if (!saved.ok) return Response.json(saved, { status: "removing" in saved ? 409 : 400 });
+    const sheet = wholeClass ? await getAssessmentForClass(courseId) : await getAssessment(body.groupId);
+    return Response.json({ ok: true, sheet: { ...sheet, canSetUp: true } });
+  }
+
   let result;
   if (body.maxMarks !== undefined) {
-    if (!(await canSetMaxIn(assessor, courseId))) return jsonError("Only the lecturer can change this.", 403);
+    if (!(await canSetUpIn(assessor, courseId))) return jsonError("Only the lecturer can change this.", 403);
     result = await setMaxMarks({ courseId, groupId: wholeClass ? null : body.groupId, itemId: Number(body.itemId) }, Number(body.maxMarks));
   } else {
     const marks = body.marks;

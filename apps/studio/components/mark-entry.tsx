@@ -4,15 +4,16 @@ import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useSta
 import { showToast } from "@wiserfiles/ui/toast";
 import { CheckIcon, CornerDownLeftIcon, PencilIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon } from "lucide-react";
 import styles from "@/components/mark-entry.module.css";
-import { capTest3, computeContinuousAssessment, formatCa, TEST3_CAP, toPercent } from "@/lib/assessment-ca";
+import AssessmentSetup, { type SetupDraft } from "@/components/assessment-setup";
+import { countedPercent, describeRule, formatCa, KIND_NAMES, KINDS, toPercent, workOutCa } from "@/lib/assessment-ca";
 import {
-  checkPaste, doubtfulMarks, doubtfulMaximums, filterStudents, findStudents, missingMarks, NO_MARK, otherPercents, readMark, readPaste, sameEntry, showEntry, unusualMark,
+  checkPaste, doubtfulMarks, doubtfulMaximums, filterStudents, findStudents, missingMarks, NO_MARK, readEntry, readMark, readPaste, sameEntry, showEntry, untouchedItems, unusualFor, type unusualMark,
   type Entry, type MarkItem, type MarkStudent, type PastedGrid, type Sheet,
 } from "@/lib/mark-check";
 
-export type MarkSheetData = Sheet & { lockedItemIds: number[]; canSetMax?: boolean };
+export type MarkSheetData = Sheet & { lockedItemIds: number[]; schemeVersion: number; canSetUp?: boolean };
 type Change = { itemId: number; studentId: string; entry: Entry };
-type Tab = "quick" | "paste" | "sheet" | "check";
+type Tab = "quick" | "paste" | "sheet" | "check" | "setup";
 
 const fullName = (s: MarkStudent) => `${s.name} ${s.surname}`.trim();
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -30,9 +31,11 @@ type MarkEntryProps = {
 /** Entering marks for a group or a whole class: in the table, one script at a
  *  time, or from a pasted list. Every way checks a mark before it is saved. */
 export default function MarkEntry({ groupId, courseId, data, onData, onEditStudent, onDeleteStudent }: MarkEntryProps) {
-  const items = useMemo(() => [...data.practicals, ...data.tests, ...data.exams], [data]);
+  const items = data.items;
   const locked = useMemo(() => new Set(data.lockedItemIds), [data.lockedItemIds]);
   const [tab, setTab] = useState<Tab>("sheet");
+  // Kept here, so that looking at the table does not lose an unfinished setup.
+  const [draft, setDraft] = useState<SetupDraft | null>(null);
   // Start on what is being marked now: the newest one with marks but not finished.
   const [itemId, setItemId] = useState<number | null>(() => {
     const count = (i: MarkItem) => data.marks.filter((m) => m.itemId === i.id && (m.score != null || m.absent)).length;
@@ -72,20 +75,25 @@ export default function MarkEntry({ groupId, courseId, data, onData, onEditStude
   const setMax = useCallback(async (id: number, maxMarks: number) => {
     const wrong = await post({ itemId: id, maxMarks });
     if (wrong) return wrong;
-    const set = (list: MarkItem[]) => list.map((i) => (i.id === id ? { ...i, maxMarks } : i));
-    onData((now) => ({ ...now, practicals: set(now.practicals), tests: set(now.tests), exams: set(now.exams) }));
+    // A saved setup gets a new version on the server too.
+    onData((now) => ({ ...now, schemeVersion: now.schemeVersion && now.schemeVersion + 1, items: now.items.map((i) => (i.id === id ? { ...i, maxMarks } : i)) }));
+    setDraft(null);
     return null;
   }, [post, onData]);
 
   const doubts = useMemo(() => doubtfulMarks(data), [data]);
   const maximums = useMemo(() => doubtfulMaximums(data), [data]);
-  const toCheck = doubts.length + maximums.length;
+  const untouched = useMemo(() => untouchedItems(data), [data]);
+  const toCheck = doubts.length + maximums.length + untouched.length;
 
-  if (!item) return <p className={styles.pad}>This group has no practicals, tests or exams to mark. Add them with Edit on the group.</p>;
-  if (!data.students.length) return <p className={styles.pad}>No students have joined yet. Their names appear here when they do.</p>;
+  const nothing = !item ? "There is nothing to mark yet." : !data.students.length ? "No students have joined yet. Their names appear here when they do." : null;
+  const setup = data.canSetUp ? (
+    <AssessmentSetup groupId={groupId} courseId={courseId} data={data} draft={draft} setDraft={setDraft} onSaved={(sheet) => { onData(() => sheet); setDraft(null); }} />
+  ) : null;
+  if (nothing && !setup) return <p className={styles.pad}>{nothing}</p>;
 
-  const tabs: [Tab, string][] = [["sheet", "Table"], ["quick", "Quick marking"], ["paste", "Paste a list"], ["check", "Check marks"]];
-  const isLocked = locked.has(item.id);
+  const tabs: [Tab, string][] = [["sheet", "Table"], ["quick", "Quick marking"], ["paste", "Paste a list"], ["check", "Check marks"], ...(setup ? [["setup", "Assessment setup"] as [Tab, string]] : [])];
+  const isLocked = item ? locked.has(item.id) : false;
   return (
     <div className={styles.root}>
       <div className={styles.bar}>
@@ -96,7 +104,7 @@ export default function MarkEntry({ groupId, courseId, data, onData, onEditStude
             </button>
           ))}
         </div>
-        {tab === "quick" || tab === "paste" ? (
+        {item && !nothing && (tab === "quick" || tab === "paste") ? (
           <div className={styles.pick}>
             <label>
               Marking
@@ -104,14 +112,14 @@ export default function MarkEntry({ groupId, courseId, data, onData, onEditStude
                 {items.map((i) => <option key={i.id} value={i.id}>{i.title}{locked.has(i.id) ? " (closed)" : ""}</option>)}
               </select>
             </label>
-            <OutOf key={`${item.id}:${item.maxMarks}`} item={item} canSet={Boolean(data.canSetMax) && !isLocked} setMax={setMax} />
+            <OutOf key={`${item.id}:${item.maxMarks}`} item={item} canSet={Boolean(data.canSetUp) && !isLocked} setMax={setMax} />
           </div>
         ) : null}
       </div>
-      {tab === "sheet" ? (
+      {tab === "setup" ? setup : nothing || !item ? <p className={styles.pad}>{nothing}{setup && !item ? " Choose Assessment setup to add practicals and tests." : ""}</p> : tab === "sheet" ? (
         <FullSheet data={data} locked={locked} entryOf={entryOf} save={save} setMax={setMax} onEditStudent={onEditStudent} onDeleteStudent={onDeleteStudent} />
       ) : tab === "check" ? (
-        <Checks data={data} doubts={doubts} maximums={maximums} locked={locked} save={save} mark={(id) => { setItemId(id); setTab("quick"); }} />
+        <Checks data={data} doubts={doubts} maximums={maximums} untouched={untouched} locked={locked} save={save} mark={(id) => { setItemId(id); setTab("quick"); }} setUp={setup ? () => setTab("setup") : undefined} />
       ) : isLocked ? (
         <p className={styles.pad}>{item.title} is closed for editing. Choose another one above.</p>
       ) : tab === "quick" ? (
@@ -131,7 +139,7 @@ function OutOf({ item, canSet, setMax }: { item: MarkItem; canSet: boolean; setM
     if (wrong) {
       showToast(wrong, "error");
       setText(String(item.maxMarks));
-    } else showToast(`${item.title} is now out of ${Number(text)}. The marks stay as they are, and CA is worked out again.`, "success");
+    } else showToast(`${item.title} is now out of ${Number(text)}. The marks stay as they are, and the percentages and CA are worked out again.`, "success");
   }
   if (!canSet) return <span className={styles.muted}>Out of <b>{item.maxMarks}</b></span>;
   return (
@@ -190,7 +198,7 @@ function Quick({ item, data, entryOf, save }: { item: MarkItem; data: MarkSheetD
       setBusy(false);
       if (wrong) return setProblem(wrong);
     }
-    const odd = entry.score == null ? null : unusualMark(entry.score, item.maxMarks, otherPercents(data, student.studentId, item.id));
+    const odd = entry.score == null ? null : unusualFor(data, student.studentId, item, entry.score);
     setSaved((list) => [{ student, entry, before, odd }, ...list.filter((x) => x.student.studentId !== student.studentId)]);
     setQuery("");
     setChosen(null);
@@ -246,7 +254,7 @@ function Quick({ item, data, entryOf, save }: { item: MarkItem; data: MarkSheetD
               <strong>{fullName(student)}</strong>
               <StudentNumber id={student.studentId} typed={query} />
               <span className={styles.id}>{student.group ? `, ${student.group}` : ""}{student.programme ? `, ${student.programme}` : ""}</span>
-              {!sameEntry(before, NO_MARK) ? <p className={styles.warn}>Already has {before.absent ? "Absent" : before.score}. Saving replaces it.</p> : null}
+              {!sameEntry(before, NO_MARK) ? <p className={styles.warn}>Already has {readEntry(before, item.maxMarks)}. Saving replaces it.</p> : null}
             </div>
           </div>
         ) : found.length ? (
@@ -292,7 +300,7 @@ function Quick({ item, data, entryOf, save }: { item: MarkItem; data: MarkSheetD
           {saved.map((x) => (
             <li key={x.student.studentId}>
               <div><strong>{fullName(x.student)}</strong><br /><span className={styles.id}>{x.student.studentId}</span></div>
-              <span className={styles.num}>{showEntry(x.entry)}</span>
+              <span className={styles.num}>{readEntry(x.entry, item.maxMarks)}</span>
               <button type="button" className={styles.undo} title="Undo" aria-label={`Undo ${fullName(x.student)}`} onClick={() => void replace(x, x.before)}><Undo2Icon size={17} aria-hidden="true" /></button>
               {x.odd ? (
                 <div className={styles.note}>
@@ -382,7 +390,7 @@ function Paste({ item, data, save }: { item: MarkItem; data: MarkSheetData; save
                   <td>
                     {r.status === "problem" || changed ? (
                       <input className={`${styles.box} ${styles.markBox}`} aria-label={`Mark for ${r.source}`} value={r.text} onChange={(e) => fix(r.key, { text: e.target.value })} />
-                    ) : <b>{r.entry ? showEntry(r.entry) : ""}</b>}
+                    ) : <b>{r.entry ? readEntry(r.entry, item.maxMarks) : ""}</b>}
                   </td>
                   <td>
                     {r.status === "problem" ? <span className={`${styles.warn} ${styles.icon}`}><TriangleAlertIcon size={15} aria-hidden="true" />{r.problem}</span>
@@ -406,19 +414,21 @@ function Paste({ item, data, save }: { item: MarkItem; data: MarkSheetData; save
 }
 
 /** Marks already saved that deserve a second look. */
-function Checks({ data, doubts, maximums, locked, save, mark }: {
+function Checks({ data, doubts, maximums, untouched, locked, save, mark, setUp }: {
   data: MarkSheetData;
   doubts: ReturnType<typeof doubtfulMarks>;
   maximums: ReturnType<typeof doubtfulMaximums>;
+  untouched: MarkItem[];
   locked: Set<number>;
   save: (c: Change[]) => Promise<string | null>;
   mark: (itemId: number) => void;
+  setUp?: () => void;
 }) {
   const missing = useMemo(() => missingMarks(data), [data]);
   return (
     <div className={`${styles.body} ${styles.pad}`}>
       <div className={styles.checks}>
-        {!doubts.length && !maximums.length && !missing.length ? <p className={styles.icon}><CheckIcon size={18} aria-hidden="true" className={styles.ok} />Every saved mark looks right.</p> : null}
+        {!doubts.length && !maximums.length && !missing.length && !untouched.length ? <p className={styles.icon}><CheckIcon size={18} aria-hidden="true" className={styles.ok} />Every saved mark looks right.</p> : null}
         {doubts.length || maximums.length ? (
           <section>
             <h3>Marks that look wrong</h3>
@@ -433,9 +443,23 @@ function Checks({ data, doubts, maximums, locked, save, mark }: {
                 <li key={`${d.item.id}:${d.student.studentId}`}>
                   <div>
                     <strong>{fullName(d.student)}</strong> <span className={styles.id}>{d.student.studentId}</span>
-                    <p>{d.item.title}: <b>{d.score}</b>. <span className={d.impossible ? styles.bad : styles.muted}>{d.reason}</span></p>
+                    <p>{d.item.title}: <b>{d.impossible ? d.score : readEntry({ score: d.score, absent: false }, d.item.maxMarks)}</b>. <span className={d.impossible ? styles.bad : styles.muted}>{d.reason}</span></p>
                   </div>
                   {locked.has(d.item.id) ? <span className={styles.muted}>Closed for editing</span> : <CheckFix key={d.score} doubt={d} save={save} />}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+        {untouched.length ? (
+          <section>
+            <h3>Nobody has a mark here</h3>
+            <p className={styles.muted}>Until marks are entered, {untouched.length === 1 ? "this counts" : "these count"} as zero and {untouched.length === 1 ? "pulls" : "pull"} every CA down.{setUp ? " If you are not using it, remove it in Assessment setup, or let blank marks be left out." : ""}</p>
+            <ul>
+              {untouched.map((item) => (
+                <li key={item.id}>
+                  <div><strong>{item.title}</strong></div>
+                  {setUp ? <button type="button" className={styles.link} onClick={setUp}>Open Assessment setup</button> : null}
                 </li>
               ))}
             </ul>
@@ -444,7 +468,7 @@ function Checks({ data, doubts, maximums, locked, save, mark }: {
         {missing.length ? (
           <section>
             <h3>No mark yet</h3>
-            <p className={styles.muted}>Most of the class has a mark here, but these students don’t. An empty mark counts as zero in CA.</p>
+            <p className={styles.muted}>Most of the class has a mark here, but these students don’t. {data.rule.blanks === "zero" ? "An empty mark counts as zero in CA." : "An empty mark is left out of CA."}</p>
             <ul>
               {missing.map(({ item, students }) => (
                 <li key={item.id}>
@@ -501,12 +525,12 @@ function FullSheet({ data, locked, entryOf, save, setMax, onEditStudent, onDelet
     [data.students, group, query]
   );
   const all = show === "all";
-  const pick = (kind: string, items: MarkItem[]) => (all || show === kind ? items : items.filter((i) => String(i.id) === show));
-  const practicals = pick("practicals", data.practicals);
-  const tests = pick("tests", data.tests);
-  const exams = pick("exams", data.exams);
-  const only = [...data.practicals, ...data.tests, ...data.exams].find((i) => String(i.id) === show);
-  const percents = (items: MarkItem[], s: MarkStudent) => items.map((i) => toPercent(entryOf(i.id, s.studentId).score, i.maxMarks));
+  const pick = (items: MarkItem[]) => (all ? items : items.filter((i) => i.kind === show || String(i.id) === show));
+  const work = pick(data.items.filter((i) => i.kind !== "exam"));
+  const exams = pick(data.items.filter((i) => i.kind === "exam"));
+  const capped = all ? work.filter((i) => i.cap != null) : [];
+  const only = data.items.find((i) => String(i.id) === show);
+  const ruleWords = useMemo(() => describeRule(data.items, data.rule), [data.items, data.rule]);
 
   // Tab goes to the next box, as in any form. Enter and the arrows go down.
   const move = useCallback((row: number, itemId: number, by: number): boolean => {
@@ -515,12 +539,15 @@ function FullSheet({ data, locked, entryOf, save, setMax, onEditStudent, onDelet
     next?.select();
     return Boolean(next);
   }, []);
-  const head = (i: MarkItem) => <th key={i.id} scope="col">{i.title}<small>{locked.has(i.id) ? "closed" : `out of ${i.maxMarks}`}</small></th>;
+  const head = (i: MarkItem) => <th key={i.id} scope="col">{i.title}<small>{locked.has(i.id) ? "closed" : i.maxMarks === 100 ? "percentage" : `out of ${i.maxMarks}`}</small></th>;
   const cell = (i: MarkItem, s: MarkStudent, row: number) => {
     const entry = entryOf(i.id, s.studentId);
     return <td key={i.id}><Cell key={showEntry(entry)} item={i} student={s} entry={entry} row={row} locked={locked.has(i.id)} save={save} move={move} /></td>;
   };
-  const kinds = ([["practicals", "Practicals", data.practicals], ["tests", "Tests", data.tests], ["exams", "Exams", data.exams]] as const).filter(([, , items]) => items.length);
+  const kinds = KINDS.flatMap((kind) => {
+    const items = data.items.filter((i) => i.kind === kind);
+    return items.length ? [[kind, KIND_NAMES[kind].many, items] as const] : [];
+  });
   return (
     <>
       <div className={styles.sheetTools}>
@@ -540,7 +567,7 @@ function FullSheet({ data, locked, entryOf, save, setMax, onEditStudent, onDelet
             </optgroup>
           ))}
         </select>
-        {only ? <span className={styles.pick}><OutOf key={`${only.id}:${only.maxMarks}`} item={only} canSet={Boolean(data.canSetMax) && !locked.has(only.id)} setMax={setMax} /></span> : null}
+        {only ? <span className={styles.pick}><OutOf key={`${only.id}:${only.maxMarks}`} item={only} canSet={Boolean(data.canSetUp) && !locked.has(only.id)} setMax={setMax} /></span> : null}
         <span className={styles.muted} role="status">{search.trim() || group ? `${shown.length} of ${plural(data.students.length, "student")}` : plural(data.students.length, "student")}</span>
         {onEditStudent || onDeleteStudent ? <button type="button" className={styles.link} aria-pressed={editing} onClick={() => setEditing((v) => !v)}>{editing ? "Done" : "Edit students"}</button> : null}
       </div>
@@ -549,16 +576,16 @@ function FullSheet({ data, locked, entryOf, save, setMax, onEditStudent, onDelet
           <thead>
             <tr>
               <th scope="col">Student</th>
-              {practicals.map(head)}
-              {tests.map(head)}
-              {all && data.tests.length >= 3 ? <th scope="col">Test 3 capped<small>at {TEST3_CAP}%</small></th> : null}
-              {all ? <th scope="col" title="60% from the best two tests (Test 3 counts up to 50%) and 40% from the average of the practicals">CA<small>out of 100</small></th> : null}
+              {work.map(head)}
+              {capped.map((i) => <th key={`cap-${i.id}`} scope="col">{i.title} capped<small>at {i.cap}%</small></th>)}
+              {all ? <th scope="col" title={ruleWords}>CA<small>percentage</small></th> : null}
               {exams.map(head)}
             </tr>
           </thead>
           <tbody>
             {shown.map((s, row) => {
-              const t = percents(data.tests, s);
+              const ca = all ? workOutCa(data.items, (i) => entryOf(i.id, s.studentId), data.rule).ca : null;
+              const short = ca != null && data.rule.needed != null && Number(formatCa(ca)) < data.rule.needed;
               return (
                 <tr key={s.userId}>
                   <td>
@@ -568,16 +595,16 @@ function FullSheet({ data, locked, entryOf, save, setMax, onEditStudent, onDelet
                     {editing && onEditStudent ? <button type="button" className={styles.undo} style={{ display: "inline-grid", height: 26, width: 30 }} title="Edit student details" aria-label={`Edit ${fullName(s)}`} onClick={() => onEditStudent(s)}><PencilIcon size={13} aria-hidden="true" /></button> : null}
                     {editing && onDeleteStudent ? <button type="button" className={styles.undo} style={{ display: "inline-grid", height: 26, width: 30 }} title="Delete student" aria-label={`Delete ${fullName(s)}`} onClick={() => onDeleteStudent(s)}><Trash2Icon size={13} aria-hidden="true" /></button> : null}
                   </td>
-                  {practicals.map((i) => cell(i, s, row))}
-                  {tests.map((i) => cell(i, s, row))}
-                  {all && data.tests.length >= 3 ? <td className={styles.derived}>{formatCa(capTest3(t[2]))}</td> : null}
-                  {all ? <td className={styles.derived}>{formatCa(computeContinuousAssessment(t, percents(data.practicals, s)))}</td> : null}
+                  {work.map((i) => cell(i, s, row))}
+                  {capped.map((i) => <td key={`cap-${i.id}`} className={styles.derived}>{formatCa(countedPercent(i, entryOf(i.id, s.studentId)) ?? 0)}</td>)}
+                  {all ? <td className={styles.derived}>{ca == null ? "" : formatCa(ca)}{short ? <small className={styles.short}>under {data.rule.needed}</small> : null}</td> : null}
                   {exams.map((i) => cell(i, s, row))}
                 </tr>
               );
             })}
           </tbody>
         </table>
+        {all && shown.length ? <p className={styles.ruleWords}><b>CA:</b> {ruleWords}</p> : null}
         {!shown.length ? <p className={styles.pad}>No student {group ? `in ${group} ` : ""}fits “{search.trim()}”.</p> : null}
       </div>
     </>
@@ -609,7 +636,10 @@ const Cell = memo(function Cell({ item, student, entry, row, locked, save, move 
       showToast(wrong, "error");
     }
   }
+  // The mark as it is saved, not while it is being typed.
+  const percent = item.maxMarks !== 100 && text.trim() === saved ? toPercent(entry.score, item.maxMarks) : null;
   return (
+    <>
     <input
       value={text}
       disabled={locked}
@@ -635,5 +665,7 @@ const Cell = memo(function Cell({ item, student, entry, row, locked, save, move 
         }
       }}
     />
+    {item.maxMarks !== 100 ? <span className={`${styles.percent} ${percent != null && percent > 100 ? styles.bad : ""}`}>{percent == null ? "" : percent > 100 ? "too high" : `${formatCa(percent)}%`}</span> : null}
+    </>
   );
 }, (a, b) => a.item === b.item && a.student === b.student && a.row === b.row && a.locked === b.locked && a.save === b.save && sameEntry(a.entry, b.entry));

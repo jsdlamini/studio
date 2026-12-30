@@ -309,9 +309,6 @@ describe("groups route create/update/delete gating", () => {
       name: "Group A",
       schedule: "",
       capacity: 50,
-      sessionCount: 4,
-      testCount: 1,
-      examCount: 1,
       courseId: 1,
     });
   });
@@ -381,48 +378,6 @@ describe("groups route create/update/delete gating", () => {
 
     expect(res.status).toBe(403);
     expect(deleteGroupMock).not.toHaveBeenCalled();
-  });
-
-  it("defaults testCount to 3 on create when omitted", async () => {
-    isCourseTeacherMock.mockResolvedValue(true);
-    createGroupMock.mockResolvedValue({ ok: true, id: "group-a" });
-
-    const res = await POST(postRequest({
-      action: "create",
-      groupId: "group-a",
-      courseId: 1,
-      name: "Group A",
-      schedule: "",
-      capacity: 50,
-      sessionCount: 4,
-      examCount: 1,
-    }));
-
-    expect(res.status).toBe(200);
-    expect(createGroupMock).toHaveBeenCalledWith(
-      expect.objectContaining({ testCount: 3 })
-    );
-  });
-
-  it("defaults testCount to 3 on update when omitted", async () => {
-    isCourseTeacherMock.mockResolvedValue(true);
-    updateGroupMock.mockResolvedValue(true);
-
-    const res = await POST(postRequest({
-      action: "update",
-      groupId: "group-a",
-      name: "Group A",
-      schedule: "",
-      capacity: 50,
-      sessionCount: 4,
-      examCount: 1,
-    }));
-
-    expect(res.status).toBe(200);
-    expect(updateGroupMock).toHaveBeenCalledWith(
-      "group-a",
-      expect.objectContaining({ testCount: 3 })
-    );
   });
 });
 

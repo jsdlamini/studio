@@ -30,10 +30,10 @@ beforeEach(() => {
   });
   getStudentMarksVisibilityMock.mockResolvedValue(CONFIG);
   setStudentMarksVisibilityMock.mockResolvedValue(undefined);
-  listAssessmentSessionsMock.mockResolvedValue({
-    practicals: [{ order: 1, title: "Practical 1" }],
-    tests: [{ order: 1, title: "Test 1" }],
-  });
+  listAssessmentSessionsMock.mockResolvedValue([
+    { kind: "practical", order: 1, title: "Practical 1" },
+    { kind: "test", order: 1, title: "Test 1" },
+  ]);
 });
 
 describe("student marks visibility GET", () => {
@@ -42,27 +42,16 @@ describe("student marks visibility GET", () => {
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.config).toEqual(CONFIG);
-    expect(json.practicals).toEqual([{ order: 1, title: "Practical 1" }]);
-    expect(json.tests).toEqual([{ order: 1, title: "Test 1" }]);
+    expect(json.sessions.map((x: { title: string }) => x.title)).toEqual(["Practical 1", "Test 1"]);
   });
 
   it("falls back to default session lists when none exist yet", async () => {
-    listAssessmentSessionsMock.mockResolvedValue({ practicals: [], tests: [] });
+    listAssessmentSessionsMock.mockResolvedValue([]);
 
     const res = await GET();
     expect(res.status).toBe(200);
     const json = await res.json();
-    expect(json.practicals).toEqual([
-      { order: 1, title: "Practical 1" },
-      { order: 2, title: "Practical 2" },
-      { order: 3, title: "Practical 3" },
-      { order: 4, title: "Practical 4" },
-    ]);
-    expect(json.tests).toEqual([
-      { order: 1, title: "Test 1" },
-      { order: 2, title: "Test 2" },
-      { order: 3, title: "Test 3" },
-    ]);
+    expect(json.sessions.map((x: { title: string }) => x.title)).toEqual(["Practical 1", "Practical 2", "Practical 3", "Practical 4", "Test 1", "Test 2", "Test 3"]);
   });
 
   it("rejects non-admins with 403", async () => {

@@ -23,7 +23,7 @@ function getRequest(url: string) {
 }
 
 const SCORES_PAYLOAD = {
-  practicals: [{ id: 11, title: "Practical 1", maxMarks: 10, score: 8 }],
+  items: [{ id: 11, title: "Practical 1", maxMarks: 10, score: 8 }],
   tests: [{ id: 21, title: "Test 1", maxMarks: 10, score: 7 }],
 };
 

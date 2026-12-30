@@ -2,13 +2,12 @@ import { auth } from "@clerk/nextjs/server";
 import { getUserRole, isCourseTeacher } from "@/lib/user-roles";
 import { getGroupCourseId, getGroupRecord } from "@/lib/groups-store";
 import { buildMarksSheetTable, getRosterWithMarks, type RosterColumn, type RosterMarkRow } from "@/lib/assess-store";
+import { KIND_NAMES, showScore } from "@/lib/assessment-ca";
 import { db } from "@/lib/db";
-import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { PDFDocument, StandardFonts, rgb, type PDFFont } from "pdf-lib";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const fmt = (score: number | null) => String(score ?? 0);
 
 export async function GET(request: Request) {
   const { userId } = await auth();
@@ -35,7 +34,7 @@ export async function GET(request: Request) {
     const title = course
       ? `${course.code} — ${course.title}${course.period ? ` — ${course.period}` : ""} — Assessment Marks Sheet`
       : "Assessment Marks Sheet";
-    const subtitle = `${data.rows.length} student${data.rows.length !== 1 ? "s" : ""} · Signature is completed manually`;
+    const subtitle = `${data.rows.length} student${data.rows.length !== 1 ? "s" : ""} · Marks are followed by their percentage · Signature is completed manually`;
     const filename = course ? `${[course.code, course.period.replace(/[^\w]+/g, "-")].filter(Boolean).join("-")}-assessment-marks-sheet.pdf` : "assessment-marks-sheet.pdf";
     return buildMarksSheetPdf(title, subtitle, filename, data);
   }
@@ -50,7 +49,12 @@ export async function GET(request: Request) {
 }
 
 function shortLabel(c: RosterColumn): string {
-  return c.kind === "practical" ? `P${c.order}` : c.kind === "test" ? `T${c.order}` : `E${c.order}`;
+  return `${KIND_NAMES[c.kind].short}${c.order}`;
+}
+
+/** The largest size, up to the usual one, at which the text fits its column. */
+function fitSize(font: PDFFont, text: string, width: number, usual: number): number {
+  return Math.max(4.5, Math.min(usual, (usual * width) / Math.max(1, font.widthOfTextAtSize(text, usual))));
 }
 
 async function buildPdf(
@@ -77,9 +81,10 @@ async function buildPdf(
   const progX = showGroup ? margin + 405 : margin + 325;
 
   const itemStartX = showGroup ? margin + 525 : margin + 440;
+  const kinds = [...new Set(data.columns.map((c) => c.kind))].map((k) => `${KIND_NAMES[k].short} = ${KIND_NAMES[k].one}`).join(", ");
   const availableW = pageW - margin - itemStartX;
   const itemW = data.columns.length
-    ? Math.max(30, Math.min(60, availableW / data.columns.length))
+    ? Math.max(18, Math.min(60, availableW / data.columns.length))
     : 60;
 
   let page = pdf.addPage([pageW, pageH]);
@@ -93,7 +98,7 @@ async function buildPdf(
   const drawHeader = () => {
     page.drawText(title, { x: margin, y, size: 16, font: bold, color: rgb(0.1, 0.1, 0.16) });
     y -= 18;
-    page.drawText(`${subtitle} · P = Practical, T = Test, E = Exam`, { x: margin, y, size: 8.5, font, color: rgb(0.42, 0.45, 0.55) });
+    page.drawText(`${subtitle}${kinds ? ` · ${kinds}` : ""}`, { x: margin, y, size: 8.5, font, color: rgb(0.42, 0.45, 0.55) });
     y -= 20;
     if (showGroup) page.drawText("Group", { x: groupX, y, size: 8, font: bold, color: rgb(0.5, 0.52, 0.6) });
     page.drawText("Student ID", { x: sidX, y, size: 8, font: bold, color: rgb(0.5, 0.52, 0.6) });
@@ -129,7 +134,7 @@ async function buildPdf(
       data.columns.forEach((c, ci) => {
         const x = itemStartX + ci * itemW;
         const score = m.scores[ci];
-        page.drawText(fmt(score), { x, y, size: 8, font, color: rgb(0.15, 0.16, 0.22) });
+        page.drawText(showScore(score, c.maxMarks), { x, y, size: fitSize(font, showScore(score, c.maxMarks), itemW - 3, 8), font, color: rgb(0.15, 0.16, 0.22) });
       });
       y -= rowH;
       row += 1;
@@ -146,7 +151,7 @@ async function buildPdf(
 }
 
 /** Signable whole-course marks sheet, landscape: No., Programme, ID, Last
- *  name, First name, practicals, tests, Test 3 capped, CA, exam, Signature. */
+ *  name, First name, the marks with their percentages, CA, exam, Signature. */
 async function buildMarksSheetPdf(
   title: string,
   subtitle: string,
@@ -170,11 +175,11 @@ async function buildMarksSheetPdf(
   const nameX = margin + 264;
   const itemStartX = margin + 329;
 
-  const table = buildMarksSheetTable(data);
-  const dynamicHeaders = table.headers.slice(5); // practicals … Signature
+  const table = buildMarksSheetTable(data, "cells");
+  const dynamicHeaders = table.headers.slice(5); // the marks … Signature
   const itemCount = dynamicHeaders.length;
   const availableW = pageW - margin - itemStartX;
-  const itemW = Math.max(30, Math.min(60, availableW / itemCount));
+  const itemW = Math.max(18, Math.min(60, availableW / itemCount));
 
   let page = pdf.addPage([pageW, pageH]);
   let y = pageH - margin;
@@ -196,7 +201,7 @@ async function buildMarksSheetPdf(
     page.drawText("First name", { x: nameX, y, size: 7, font: bold, color: rgb(0.5, 0.52, 0.6) });
     dynamicHeaders.forEach((label, i) => {
       const x = itemStartX + i * itemW;
-      page.drawText(label, { x, y, size: 7, font: bold, color: rgb(0.5, 0.52, 0.6) });
+      page.drawText(label, { x, y, size: fitSize(bold, label, itemW - 3, 7), font: bold, color: rgb(0.5, 0.52, 0.6) });
     });
     y -= 8;
     page.drawLine({ start: { x: margin, y }, end: { x: pageW - margin, y }, thickness: 1, color: rgb(0.85, 0.86, 0.9) });
@@ -222,7 +227,7 @@ async function buildMarksSheetPdf(
       page.drawText(String(values[4]), { x: nameX, y, size: 8, font, color: rgb(0.15, 0.16, 0.22) });
       values.slice(5).forEach((v, ci) => {
         const x = itemStartX + ci * itemW;
-        page.drawText(String(v), { x, y, size: 8, font, color: rgb(0.15, 0.16, 0.22) });
+        page.drawText(String(v), { x, y, size: fitSize(font, String(v), itemW - 3, 8), font, color: rgb(0.15, 0.16, 0.22) });
       });
       y -= rowH;
       row += 1;

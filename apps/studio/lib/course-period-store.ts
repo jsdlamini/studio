@@ -114,8 +114,8 @@ export async function startCycle(fromId: number, userId: string, p: Period, opti
   try {
     await inTransaction(async (client) => {
       const made = await client.query(
-        `INSERT INTO wiserfiles_courses (code, title, institution, owner_id, group_policy, period, opens_at, closes_at, previous_id, previous_closes_at)
-         SELECT code, title, institution, CASE WHEN owner_id = 'system' OR NOT $6 THEN $2 ELSE owner_id END, group_policy, $3, $4, $5, id, closes_at
+        `INSERT INTO wiserfiles_courses (code, title, institution, owner_id, group_policy, period, opens_at, closes_at, previous_id, previous_closes_at, assessment_scheme)
+         SELECT code, title, institution, CASE WHEN owner_id = 'system' OR NOT $6 THEN $2 ELSE owner_id END, group_policy, $3, $4, $5, id, closes_at, assessment_scheme
          FROM wiserfiles_courses WHERE id = $1 RETURNING id, title`,
         [fromId, userId, p.name, p.opensAt, p.closesAt, options.keepStaff]
       );

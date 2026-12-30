@@ -1,3 +1,4 @@
+import { byKind, isKind, type AssessKind } from "@/lib/assessment-ca";
 import { db, ensureMigrated } from "@/lib/db";
 
 // Admin-controlled editing windows for the shared assessment columns
@@ -13,7 +14,7 @@ import { db, ensureMigrated } from "@/lib/db";
 // is not enforced (the default), editing is always allowed regardless of
 // dates.
 
-export type AssessmentKind = "practical" | "test" | "exam";
+export type AssessmentKind = AssessKind;
 
 export type AssessmentWindow = {
   kind: AssessmentKind;
@@ -26,7 +27,7 @@ export type AssessmentWindow = {
 
 export const ASSESSMENT_WINDOWS_KEY = "assessment_windows";
 
-/** The canonical list of shared assessment columns the admin can gate. */
+/** The columns every install starts with. Others are added from what courses set up. */
 export const ASSESSMENT_ITEMS: ReadonlyArray<{
   kind: AssessmentKind;
   order: number;
@@ -57,10 +58,6 @@ export function dateInAssessmentTimezone(now: Date): string {
   return shifted.toISOString().slice(0, 10);
 }
 
-function isKind(v: unknown): v is AssessmentKind {
-  return v === "practical" || v === "test" || v === "exam";
-}
-
 function sanitizeDate(v: unknown): string | null {
   if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
   return null;
@@ -68,7 +65,10 @@ function sanitizeDate(v: unknown): string | null {
 
 const windowKey = (kind: AssessmentKind, order: number) => `${kind}:${order}`;
 
-export async function getAssessmentWindows(): Promise<AssessmentWindow[]> {
+const openWindow = (kind: AssessmentKind, order: number): AssessmentWindow => ({ kind, order, startDate: null, endDate: null, enforced: false });
+
+/** The windows, with an open one for each column in `also` that has none yet. */
+export async function getAssessmentWindows(also: { kind: AssessmentKind; order: number }[] = []): Promise<AssessmentWindow[]> {
   await ensureMigrated();
   const r = await db.query(`SELECT value FROM wiserfiles_settings WHERE key = $1`, [
     ASSESSMENT_WINDOWS_KEY,
@@ -99,32 +99,22 @@ export async function getAssessmentWindows(): Promise<AssessmentWindow[]> {
     }
   }
 
-  return ASSESSMENT_ITEMS.map(
-    (a) => stored.get(windowKey(a.kind, a.order)) ?? {
-      kind: a.kind,
-      order: a.order,
-      startDate: null,
-      endDate: null,
-      enforced: false,
-    }
-  );
+  for (const a of [...ASSESSMENT_ITEMS, ...also]) {
+    if (!stored.has(windowKey(a.kind, a.order))) stored.set(windowKey(a.kind, a.order), openWindow(a.kind, a.order));
+  }
+  return [...stored.values()].sort(byKind);
 }
 
 export async function setAssessmentWindows(windows: AssessmentWindow[]): Promise<void> {
   await ensureMigrated();
   const list = Array.isArray(windows) ? windows : [];
-  const sanitized: AssessmentWindow[] = ASSESSMENT_ITEMS.map((a) => {
-    const w = list.find(
-      (x) => x && x.kind === a.kind && Number(x.order) === a.order
-    );
-    return {
-      kind: a.kind,
-      order: a.order,
-      startDate: w ? sanitizeDate(w.startDate) : null,
-      endDate: w ? sanitizeDate(w.endDate) : null,
-      enforced: w ? w.enforced === true : false,
-    };
-  });
+  const all = new Map(ASSESSMENT_ITEMS.map((a) => [windowKey(a.kind, a.order), openWindow(a.kind, a.order)]));
+  for (const w of list) {
+    const order = Number(w?.order);
+    if (!w || !isKind(w.kind) || !Number.isInteger(order) || order < 1 || order > 999) continue;
+    all.set(windowKey(w.kind, order), { kind: w.kind, order, startDate: sanitizeDate(w.startDate), endDate: sanitizeDate(w.endDate), enforced: w.enforced === true });
+  }
+  const sanitized = [...all.values()].sort(byKind);
   await db.query(
     `INSERT INTO wiserfiles_settings (key, value) VALUES ($1, $2)
      ON CONFLICT (key) DO UPDATE SET value = $2`,

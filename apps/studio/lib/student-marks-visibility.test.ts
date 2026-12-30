@@ -170,9 +170,9 @@ describe("listAssessmentSessions", () => {
       ],
       rowCount: 2,
     });
-    expect(await listAssessmentSessions()).toEqual({
-      practicals: [{ order: 1, title: "Practical 1" }],
-      tests: [{ order: 2, title: "Test 2" }],
-    });
+    expect(await listAssessmentSessions()).toEqual([
+      { kind: "practical", order: 1, title: "Practical 1" },
+      { kind: "test", order: 2, title: "Test 2" },
+    ]);
   });
 });

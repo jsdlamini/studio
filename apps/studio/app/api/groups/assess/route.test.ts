@@ -8,6 +8,7 @@ const getAssessmentForClassMock = vi.hoisted(() => vi.fn());
 const saveAssessmentMock = vi.hoisted(() => vi.fn());
 const saveAssessmentForClassMock = vi.hoisted(() => vi.fn());
 const setMaxMarksMock = vi.hoisted(() => vi.fn());
+const saveSchemeMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@clerk/nextjs/server", () => ({
   auth: authMock,
@@ -30,6 +31,8 @@ vi.mock("@/lib/assess-store", () => ({
   saveAssessment: saveAssessmentMock,
   saveAssessmentForClass: saveAssessmentForClassMock,
   setMaxMarks: setMaxMarksMock,
+  saveScheme: saveSchemeMock,
+  readScheme: (v: unknown) => (v === "bad" ? null : v),
 }));
 
 import { GET, POST } from "./route";
@@ -54,8 +57,8 @@ beforeEach(() => {
   authMock.mockResolvedValue({ userId: "u1" });
   getUserRoleMock.mockResolvedValue("assistant");
   listAssignedStaffGroupIdsMock.mockResolvedValue(new Set(["group-a"]));
-  getAssessmentMock.mockResolvedValue({ students: [], practicals: [], tests: [], exams: [], marks: [] });
-  getAssessmentForClassMock.mockResolvedValue({ students: [], practicals: [], tests: [], exams: [], marks: [] });
+  getAssessmentMock.mockResolvedValue({ students: [], items: [], marks: [] });
+  getAssessmentForClassMock.mockResolvedValue({ students: [], items: [], marks: [] });
   saveAssessmentMock.mockResolvedValue({ ok: true });
   saveAssessmentForClassMock.mockResolvedValue({ ok: true });
   setMaxMarksMock.mockResolvedValue({ ok: true });
@@ -164,11 +167,31 @@ describe("assess route checks", () => {
   it("lets the lecturer, not an assistant, change what a test is out of", async () => {
     const body = { groupId: "group-a", itemId: 11, maxMarks: 40 };
     expect((await POST(postRequest(body))).status).toBe(403);
-    expect((await (await GET(getRequest("group-a"))).json()).canSetMax).toBe(false);
+    expect((await (await GET(getRequest("group-a"))).json()).canSetUp).toBe(false);
     expect(setMaxMarksMock).not.toHaveBeenCalled();
     authMock.mockResolvedValue({ userId: "owner" });
     expect((await POST(postRequest(body))).status).toBe(200);
-    expect((await (await GET(getRequest("group-a"))).json()).canSetMax).toBe(true);
+    expect((await (await GET(getRequest("group-a"))).json()).canSetUp).toBe(true);
     expect(setMaxMarksMock).toHaveBeenCalledWith({ courseId: 1, groupId: "group-a", itemId: 11 }, 40);
+  });
+
+  it("lets only the course's teacher and admins change the setup", async () => {
+    const body = { groupId: "group-a", scheme: { version: 0 } };
+    saveSchemeMock.mockResolvedValue({ ok: true });
+    expect((await POST(postRequest(body))).status).toBe(403);
+    getUserRoleMock.mockResolvedValue("user");
+    expect((await POST(postRequest(body))).status).toBe(403);
+    expect((await POST(postRequest({ ...body, groupId: CLASS_ASSESS_GROUP, courseId: 1 }))).status).toBe(403);
+    expect(saveSchemeMock).not.toHaveBeenCalled();
+    getUserRoleMock.mockResolvedValue("admin");
+    expect((await POST(postRequest(body))).status).toBe(200);
+    getUserRoleMock.mockResolvedValue("user");
+    authMock.mockResolvedValue({ userId: "owner" });
+    expect((await POST(postRequest(body))).status).toBe(200);
+    expect(saveSchemeMock).toHaveBeenCalledWith(1, { version: 0 });
+    expect((await POST(postRequest({ ...body, scheme: "bad" }))).status).toBe(400);
+    saveSchemeMock.mockResolvedValue({ ok: false, error: "x", removing: { titles: ["Test 3"], marks: 4 } });
+    const asked = await POST(postRequest(body));
+    expect([asked.status, (await asked.json()).removing.marks]).toEqual([409, 4]);
   });
 });

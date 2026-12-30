@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { averageSoFar, checkPaste, doubtfulMarks, doubtfulMaximums, filterStudents, findStudents, missingMarks, readMark, readPaste, unusualMark, type Mark, type Sheet } from "./mark-check";
+import { averageSoFar, checkPaste, doubtfulMarks, doubtfulMaximums, filterStudents, findStudents, missingMarks, readMark, readPaste, untouchedItems, unusualMark, type Mark, type Sheet } from "./mark-check";
+import { DEFAULT_RULE, defaultCap, type AssessKind } from "./assessment-ca";
 import { earlySigns, signEmail } from "./early-signs";
 
 const student = (name: string, surname: string, studentId: string) => ({ userId: `u-${studentId}`, name, surname, studentId, programme: "" });
@@ -7,11 +8,15 @@ const nomcebo = student("Nomcebo", "Dlamini", "202304417");
 const thandeka = student("Thandeka", "Simelane", "202304471");
 const bongani = student("Bongani", "Mamba", "202302265");
 const students = [nomcebo, thandeka, bongani];
-const item = (id: number, title: string, maxMarks = 100) => ({ id, title, maxMarks });
+const item = (id: number, title: string, maxMarks = 100) => {
+  const kind = title.split(" ")[0].toLowerCase() as AssessKind;
+  const order = Number(title.split(" ")[1]);
+  return { id, kind, order, title, maxMarks, cap: defaultCap(kind, order), share: 0 };
+};
 const test1 = item(1, "Test 1");
 const test2 = item(2, "Test 2");
 const practical1 = item(11, "Practical 1", 20);
-const sheet = (marks: Mark[], more: Partial<Sheet> = {}): Sheet => ({ students, practicals: [practical1], tests: [test1, test2], exams: [], marks, ...more });
+const sheet = (marks: Mark[], more: Partial<Sheet> = {}): Sheet => ({ students, items: [practical1, test1, test2], marks, rule: DEFAULT_RULE, ...more });
 const m = (itemId: number, s: { studentId: string }, score: number | null, absent = false): Mark => ({ itemId, studentId: s.studentId, score, absent });
 
 describe("readMark", () => {
@@ -83,12 +88,31 @@ describe("safety check", () => {
     const five = Array.from({ length: 5 }, (_, i) => student("S", String(i), `90${i}`));
     const s = sheet(five.map((x, i) => m(1, x, 5 + i)), { students: five });
     expect(doubtfulMaximums(s)).toEqual([{ item: test1, highest: 9 }]);
-    expect(doubtfulMaximums({ ...s, tests: [{ ...test1, maxMarks: 10 }] })).toEqual([]);
+    expect(doubtfulMaximums({ ...s, items: [{ ...test1, maxMarks: 10 }] })).toEqual([]);
   });
   it("does not suggest changing marks when it is the maximum that is wrong", () => {
     const five = Array.from({ length: 5 }, (_, i) => student("S", String(i), `90${i}`));
     const s = sheet(five.flatMap((x, i) => [m(1, x, 5 + i), m(2, x, 70), m(11, x, 14)]), { students: five });
     expect(doubtfulMarks(s)).toEqual([]);
+  });
+  it("does not take good practicals out of 10 and weaker tests in percent for mistakes", () => {
+    const many = Array.from({ length: 12 }, (_, i) => student("S", String(i), `90${i}`));
+    const p = [11, 12, 13].map((id, i) => item(id, `Practical ${i + 1}`, 10));
+    const marks = many.flatMap((x, i) => [...p.map((q) => m(q.id, x, 8 + (i % 3))), m(1, x, 42 + i), m(2, x, 40 + i)]);
+    const s = sheet(marks, { students: many, items: [...p, test1, test2] });
+    expect(doubtfulMaximums(s)).toEqual([]);
+    expect(doubtfulMarks(s)).toEqual([]);
+    // A real slip still shows: 5 where about 50 is usual, and 85 out of 10.
+    const slips = marks.map((x) => (x.studentId === "9011" && x.itemId === 1 ? { ...x, score: 5 } : x.studentId === "902" && x.itemId === 12 ? { ...x, score: 85 } : x));
+    expect(doubtfulMarks({ ...s, marks: slips }).map((d) => [d.student.studentId, d.item.title, d.score, d.impossible])).toEqual([["902", "Practical 2", 85, true], ["9011", "Test 1", 5, false]]);
+  });
+  it("points out a practical nobody has a mark for, but not a spare test", () => {
+    const four = [1, 2, 3, 4].map((n) => item(10 + n, `Practical ${n}`, 10));
+    const items = [...four, test1, test2, item(3, "Test 3")];
+    const marks = [m(11, nomcebo, 8), m(12, nomcebo, 8), m(13, nomcebo, 8), m(1, nomcebo, 60), m(2, nomcebo, 60)];
+    expect(untouchedItems(sheet(marks, { items })).map((i) => i.title)).toEqual(["Practical 4"]);
+    expect(untouchedItems(sheet(marks, { items, rule: { ...DEFAULT_RULE, blanks: "skip" } }))).toEqual([]);
+    expect(untouchedItems(sheet([], { items }))).toEqual([]);
   });
   it("names who is missing once most of the class is marked", () => {
     expect(missingMarks(sheet([m(1, nomcebo, 50), m(1, bongani, null, true)]))).toEqual([{ item: test1, students: [thandeka] }]);

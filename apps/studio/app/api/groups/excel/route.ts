@@ -7,6 +7,7 @@ import { auth } from "@clerk/nextjs/server";
 import { getUserRole, isCourseTeacher } from "@/lib/user-roles";
 import { getGroupCourseId, getGroupRecord } from "@/lib/groups-store";
 import { buildMarksSheetTable, getRosterWithMarks, type RosterColumn, type RosterMarkRow } from "@/lib/assess-store";
+import { formatCa, toPercent } from "@/lib/assessment-ca";
 import { db } from "@/lib/db";
 
 const execFileAsync = promisify(execFile);
@@ -19,8 +20,6 @@ type SheetPayload = {
   headers: string[];
   rows: (string | number)[][];
 };
-
-const fmt = (score: number | null) => score ?? 0;
 
 export async function GET(request: Request) {
   const { userId } = await auth();
@@ -85,7 +84,7 @@ export async function GET(request: Request) {
 }
 
 /** Signable whole-course marks sheet: No., Programme, ID, Last name, First
- *  name, practicals, tests, Test 3 capped, CA, exam, then empty Signature. */
+ *  name, the marks with their percentages, CA, exam, then empty Signature. */
 function buildMarksSheet(
   title: string,
   data: { columns: RosterColumn[]; rows: RosterMarkRow[] }
@@ -95,14 +94,14 @@ function buildMarksSheet(
 }
 
 function buildRoster(data: { columns: RosterColumn[]; rows: RosterMarkRow[] }): SheetPayload {
-  const headers = ["Group", "Student ID", "Name", "Surname", "Programme", ...data.columns.map((c) => c.title)];
+  const headers = ["Group", "Student ID", "Name", "Surname", "Programme", ...data.columns.flatMap((c) => (c.maxMarks === 100 ? [`${c.title} (%)`] : [`${c.title} (out of ${c.maxMarks})`, `${c.title} (%)`]))];
   const rows = data.rows.map((r) => [
     r.group,
     r.studentId,
     r.name,
     r.surname,
     r.programme,
-    ...r.scores.map(fmt),
+    ...r.scores.flatMap((score, i) => (data.columns[i].maxMarks === 100 ? [score] : [score, Number(formatCa(toPercent(score, data.columns[i].maxMarks) as number))])),
   ]);
   return { headers, rows };
 }
