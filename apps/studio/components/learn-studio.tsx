@@ -8,6 +8,7 @@ import { LatexEditor } from "./latex-editor";
 import { TouchKeys } from "./touch-keys";
 import type { EditorView } from "@codemirror/view";
 import { trackEvent } from "./analytics";
+import { readStorage, writeStorage } from "@/lib/browser-store";
 import styles from "./learn-studio.module.css";
 import { explainError, type ErrorHelp } from "@/lib/error-help";
 import { challengeTests } from "@/lib/learn-check";
@@ -54,16 +55,6 @@ async function postJson(url: string, body: unknown) {
   const data = await res.json().catch(() => null);
   if (!res.ok || !data) throw new Error(data?.error || "Something went wrong. Try again.");
   return data;
-}
-
-function readStorage(key: string): string | null {
-  try { return localStorage.getItem(key); } catch { return null; }
-}
-function writeStorage(key: string, value: string | null) {
-  try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
-  } catch { /* storage blocked: only the convenience is lost */ }
 }
 
 export function LearnStudio({ onBack, isSignedIn, userId, resume = false }: { onBack: () => void; isSignedIn: boolean; userId?: string | null; resume?: boolean }) {

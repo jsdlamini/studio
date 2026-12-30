@@ -18,7 +18,8 @@ type Entry = { path: string; kind: string; content: string };
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 const KEY = "wiserfiles-project-list";
-export const LIST_LIMIT = 20;
+/** Far more than anyone has: only there so that a list can never grow without end. */
+export const LIST_LIMIT = 1000;
 
 export function summarizeFiles(entries: Entry[]): { fileCount: number; snippet: string } {
   const files = entries.filter((e) => e.kind === "file");
