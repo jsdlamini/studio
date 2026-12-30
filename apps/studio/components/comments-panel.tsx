@@ -19,7 +19,11 @@ export function when(iso: string, now = new Date()): string {
   return `${at.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) })}, ${time}`;
 }
 
-const short = (text: string, max = 180) => (text.length > max ? `${text.slice(0, max).trimEnd()}…` : text);
+const short = (words: string, max = 180) => {
+  // One line break is only where the source line ends.
+  const text = words.replace(/([^\n])\n(?!\n)[ \t]*/g, "$1 ");
+  return text.length > max ? `${text.slice(0, max).trimEnd()}…` : text;
+};
 
 function Change({ from, to }: { from: string; to: string }) {
   return (
