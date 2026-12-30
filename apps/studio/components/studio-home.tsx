@@ -18,7 +18,7 @@ import { paperDone, PAPER_STOPS } from "@/lib/first-paper";
 import type { LearnProgress } from "@/lib/learn-store";
 import styles from "./studio-home.module.css";
 
-export type DueWork = { id: number; courseId: number; courseCode: string; title: string; dueAt: string | null; state: string; solved: number; total: number };
+export type DueWork = { id: number; courseId: number; courseCode: string; title: string; dueAt: string | null; state: string; solved: number; total: number; timeLimitMinutes: number | null };
 
 
 /** Said under the greeting, so nobody wonders why the page has changed. */

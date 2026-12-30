@@ -1,0 +1,25 @@
+/* The clock is the one thing a student looks for, so it is the largest thing in the bar. */
+.clock { font-family: var(--font-display); font-size: 24px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; min-width: 3.2em; text-align: center; }
+.hand { white-space: nowrap; }
+.low { padding: 6px 12px; border-radius: 8px; background: #a83236; color: #fff; }
+.saved { min-width: 9.5em; text-align: right; }
+.bar { position: sticky; top: 0; z-index: 5; }
+.start { max-width: 620px; margin: 0 auto; padding: 48px 24px 64px; }
+.start h1 { font-size: 36px; line-height: 1.12; letter-spacing: -0.01em; }
+.facts { display: flex; flex-wrap: wrap; gap: 12px 40px; margin: 28px 0; padding: 20px 0; border-block: 1px solid var(--line); }
+.facts dt { color: var(--soft); font-size: 15px; }
+.facts dd { margin: 0; font-family: var(--font-display); font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rules { margin: 0 0 28px; padding: 0 0 0 1.1em; list-style: disc; max-width: 34em; }
+.rules li { margin-bottom: 8px; }
+.short { margin-bottom: 24px !important; padding: 14px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.where { white-space: nowrap; }
+.time { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.time input { width: 5em; min-height: 44px; padding: 0 10px; border: 1px solid var(--node); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; }
+.more { min-height: 32px; padding: 0; border: 0; background: none; color: var(--link); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+@media (max-width: 640px) {
+  .start { padding: 28px 16px 48px; }
+  .start h1 { font-size: 28px; }
+  .saved { min-width: 0; }
+}
+/* On a phone the whole page scrolls, so the clock has to stick to the screen. */
+@media (max-width: 860px) { .writing.writing { overflow: visible; } }

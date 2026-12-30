@@ -26,6 +26,7 @@ async function overdueWork(courseId: number): Promise<Overdue[]> {
      WHERE p.course_id = $1 AND p.due_at < NOW()
        AND EXISTS (SELECT 1 FROM wiserfiles_problem_set_challenges x WHERE x.problem_set_id = p.id)
        AND NOT EXISTS (SELECT 1 FROM wiserfiles_assignment_work w WHERE w.problem_set_id = p.id AND w.user_id = m.user_id)
+       AND NOT EXISTS (SELECT 1 FROM wiserfiles_test_sittings s WHERE s.problem_set_id = p.id AND s.user_id = m.user_id AND s.started_at IS NOT NULL)
      GROUP BY p.id, p.title, p.allow_late, p.due_at ORDER BY p.due_at`,
     [courseId]
   );
