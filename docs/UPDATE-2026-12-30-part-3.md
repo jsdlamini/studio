@@ -1,6 +1,9 @@
 # Third update of 30 December 2026: instructions for the Pi agent
 
-Deploy the current `main` to the server. **Start with this file.** It adds pull request 46, the new look of the emails.
+**Replaced by `docs/UPDATE-2026-12-30-part-4.md`.** Use that file, from its first step, even if you are in the middle of
+this one. It covers everything here and pull requests 47 and 48.
+
+Deploy the current `main` to the server. It adds pull request 46, the new look of the emails.
 Step 1 tells you whether you also need `docs/UPDATE-2026-12-30-part-2.md`.
 
 You already know the local repository, the remote and how you reach the server. Follow the steps in order.

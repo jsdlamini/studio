@@ -1,6 +1,6 @@
 # Second update of 30 December 2026: instructions for the Pi agent
 
-**Start with `docs/UPDATE-2026-12-30-part-3.md`.** Its first step tells you whether you need this file.
+**This update is live since 30 December.** For the next one, use `docs/UPDATE-2026-12-30-part-4.md`.
 
 Deploy the current `main` to the server. This file replaces `docs/UPDATE-2026-12-30.md` and
 `docs/UPDATE-2026-12-29-part-3.md`, and works whether or not you ran either of them. The second update of 29 December
