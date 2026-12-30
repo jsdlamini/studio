@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import ThemeToggle from "@wiserfiles/ui/theme-toggle";
+import SendMarks from "./send-marks";
 import styles from "./learn-studio.module.css";
 import type { classInsight } from "@/lib/assignments";
 import type { Assignment } from "@/lib/assignment-store";
@@ -69,6 +70,7 @@ export default function AssignmentClass({ courseId, id }: { courseId: number; id
         </a>
         <span className={styles.barEnd}>
           <a className={styles.secondary} href={`/course/${courseId}/assignment/${id}?view=try`}>Try it</a>
+          <SendMarks id={id} />
           <a className={styles.secondary} href={`/api/courses/assignments/${id}?view=csv`} download>Download marks</a>
           <ThemeToggle />
         </span>

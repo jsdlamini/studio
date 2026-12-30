@@ -1,15 +1,9 @@
-import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { promisify } from "node:util";
 import { auth } from "@clerk/nextjs/server";
 import { getUserRole, isCourseTeacher } from "@/lib/user-roles";
 import { getGroupRecord, listAssignedStaffGroupIds, getGroupCourseId } from "@/lib/groups-store";
 import { getAssessment } from "@/lib/assess-store";
 import { formatCa, toPercent, workOutCa } from "@/lib/assessment-ca";
-
-const execFileAsync = promisify(execFile);
+import { xlsxResponse } from "@/lib/xlsx-table";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -53,26 +47,5 @@ export async function GET(request: Request) {
       return [s.studentId, s.name, s.surname, s.programme, ...work.flatMap((i) => cells(i, s.studentId)), ca == null ? null : Number(formatCa(ca)), ...exams.flatMap((i) => cells(i, s.studentId))];
     }),
   };
-  const dir = await mkdtemp(join(tmpdir(), "assess-export-"));
-  const jsonPath = join(dir, "data.json");
-  const xlsxPath = join(dir, "marks.xlsx");
-
-  try {
-    await writeFile(jsonPath, JSON.stringify(payload), "utf8");
-    await execFileAsync("python3", [join(process.cwd(), "scripts", "roster-export.py"), jsonPath, xlsxPath], {
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    const bytes = await readFile(xlsxPath);
-    return new Response(new Uint8Array(bytes), {
-      headers: {
-        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "Content-Disposition": `attachment; filename="${group.id}-marks.xlsx"`,
-      },
-    });
-  } catch (error) {
-    console.error("[assess-export] failed:", error);
-    return Response.json({ error: "Could not build the spreadsheet." }, { status: 500 });
-  } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => { /* best-effort cleanup */ });
-  }
+  return xlsxResponse(payload, `${group.id}-marks.xlsx`);
 }

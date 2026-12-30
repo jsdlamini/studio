@@ -74,11 +74,16 @@ export async function POST(request: Request) {
     const opensAt = readDate(body.opensAt);
     const dueAt = readDate(body.dueAt);
     if (!title) return jsonError("Give the assignment a name.", 400);
-    if (!exerciseIds.length || exerciseIds.length > 30) return jsonError("Choose between 1 and 30 exercises.", 400);
+    const isReport = body.kind === "report";
+    const maxMarks = Number(body.maxMarks);
+    if (isReport && (!Number.isInteger(maxMarks) || maxMarks < 1 || maxMarks > 1000)) return jsonError("Mark the report out of a whole number from 1 to 1000.", 400);
+    const report = isReport ? { instructions: String(body.instructions || "").trim().slice(0, 10_000), maxMarks } : undefined;
+    if (isReport) exerciseIds.length = 0;
+    else if (!exerciseIds.length || exerciseIds.length > 30) return jsonError("Choose between 1 and 30 exercises.", 400);
     if (opensAt === undefined || dueAt === undefined) return jsonError("One of the dates can't be read.", 400);
     if (opensAt && dueAt && opensAt >= dueAt) return jsonError("The deadline must be after the opening time.", 400);
     try {
-      const id = await saveAssignment(courseId, userId, Number(body.id) || null, { title, opensAt, dueAt, allowLate: body.allowLate === true, partMarks: body.partMarks !== false, exerciseIds });
+      const id = await saveAssignment(courseId, userId, Number(body.id) || null, { title, opensAt, dueAt, allowLate: body.allowLate === true, partMarks: body.partMarks !== false, exerciseIds, report });
       return Response.json({ id });
     } catch (error) {
       return jsonError(error instanceof Error ? error.message : "Could not save the assignment.", 400);

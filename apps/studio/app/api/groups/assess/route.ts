@@ -8,10 +8,12 @@ import {
   readScheme,
   saveAssessment,
   saveAssessmentForClass,
+  saveFinalRule,
   saveScheme,
   setMaxMarks,
   type AssessMark,
 } from "@/lib/assess-store";
+import { readFinalRule } from "@/lib/final-mark";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -78,6 +80,7 @@ export async function POST(request: Request) {
     itemId?: number;
     maxMarks?: number;
     scheme?: unknown;
+    final?: unknown;
   } | null;
   if (!body || typeof body.groupId !== "string") return jsonError("Invalid payload.", 400);
 
@@ -98,6 +101,14 @@ export async function POST(request: Request) {
     if (!saved.ok) return Response.json(saved, { status: "removing" in saved ? 409 : 400 });
     const sheet = wholeClass ? await getAssessmentForClass(courseId) : await getAssessment(body.groupId);
     return Response.json({ ok: true, sheet: { ...sheet, canSetUp: true } });
+  }
+
+  if (body.final !== undefined) {
+    if (courseId == null || !(await canSetUpIn(assessor, courseId))) return jsonError("Only the course's teacher or an admin can change this.", 403);
+    const rule = body.final === null ? null : readFinalRule(body.final);
+    if (body.final !== null && !rule) return jsonError("Those numbers could not be used. Every one is a percentage.", 400);
+    const saved = await saveFinalRule(courseId, rule);
+    return saved.ok ? Response.json({ ok: true }) : jsonError(saved.error, 400);
   }
 
   let result;

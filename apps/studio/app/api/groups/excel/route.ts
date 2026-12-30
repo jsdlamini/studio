@@ -1,25 +1,13 @@
-import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { promisify } from "node:util";
 import { auth } from "@clerk/nextjs/server";
 import { getUserRole, isCourseTeacher } from "@/lib/user-roles";
 import { getGroupCourseId, getGroupRecord } from "@/lib/groups-store";
 import { buildMarksSheetTable, getRosterWithMarks, type RosterColumn, type RosterMarkRow } from "@/lib/assess-store";
 import { formatCa, toPercent } from "@/lib/assessment-ca";
 import { db } from "@/lib/db";
-
-const execFileAsync = promisify(execFile);
+import { xlsxResponse, type SheetTable } from "@/lib/xlsx-table";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-type SheetPayload = {
-  title?: string;
-  headers: string[];
-  rows: (string | number)[][];
-};
 
 export async function GET(request: Request) {
   const { userId } = await auth();
@@ -39,7 +27,7 @@ export async function GET(request: Request) {
   }
 
   let filename: string;
-  let payload: SheetPayload;
+  let payload: SheetTable;
 
   if (all) {
     const data = await getRosterWithMarks(null, courseId);
@@ -59,28 +47,7 @@ export async function GET(request: Request) {
     payload = buildRoster(data);
   }
 
-  const dir = await mkdtemp(join(tmpdir(), "roster-export-"));
-  const jsonPath = join(dir, "data.json");
-  const xlsxPath = join(dir, "roster.xlsx");
-
-  try {
-    await writeFile(jsonPath, JSON.stringify(payload), "utf8");
-    await execFileAsync("python3", [join(process.cwd(), "scripts", "roster-export.py"), jsonPath, xlsxPath], {
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    const bytes = await readFile(xlsxPath);
-    return new Response(new Uint8Array(bytes), {
-      headers: {
-        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "Content-Disposition": `attachment; filename="${filename}"`,
-      },
-    });
-  } catch (error) {
-    console.error("[roster-export] failed:", error);
-    return Response.json({ error: "Could not build the spreadsheet." }, { status: 500 });
-  } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => { /* best-effort cleanup */ });
-  }
+  return xlsxResponse(payload, filename);
 }
 
 /** Signable whole-course marks sheet: No., Programme, ID, Last name, First
@@ -88,12 +55,12 @@ export async function GET(request: Request) {
 function buildMarksSheet(
   title: string,
   data: { columns: RosterColumn[]; rows: RosterMarkRow[] }
-): SheetPayload {
+): SheetTable {
   const table = buildMarksSheetTable(data);
   return { title, headers: table.headers, rows: table.rows };
 }
 
-function buildRoster(data: { columns: RosterColumn[]; rows: RosterMarkRow[] }): SheetPayload {
+function buildRoster(data: { columns: RosterColumn[]; rows: RosterMarkRow[] }): SheetTable {
   const headers = ["Group", "Student ID", "Name", "Surname", "Programme", ...data.columns.flatMap((c) => (c.maxMarks === 100 ? [`${c.title} (%)`] : [`${c.title} (out of ${c.maxMarks})`, `${c.title} (%)`]))];
   const rows = data.rows.map((r) => [
     r.group,

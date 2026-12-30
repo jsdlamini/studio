@@ -5,15 +5,17 @@ import { showToast } from "@wiserfiles/ui/toast";
 import { CheckIcon, CornerDownLeftIcon, PencilIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon } from "lucide-react";
 import styles from "@/components/mark-entry.module.css";
 import AssessmentSetup, { type SetupDraft } from "@/components/assessment-setup";
+import FinalMarks from "@/components/final-marks";
+import { OUTCOMES, workOutFinal, type FinalRule } from "@/lib/final-mark";
 import { countedPercent, describeRule, formatCa, KIND_NAMES, KINDS, toPercent, workOutCa } from "@/lib/assessment-ca";
 import {
   checkPaste, doubtfulMarks, doubtfulMaximums, filterStudents, findStudents, missingMarks, NO_MARK, readEntry, readMark, readPaste, sameEntry, showEntry, untouchedItems, unusualFor, type unusualMark,
   type Entry, type MarkItem, type MarkStudent, type PastedGrid, type Sheet,
 } from "@/lib/mark-check";
 
-export type MarkSheetData = Sheet & { lockedItemIds: number[]; schemeVersion: number; canSetUp?: boolean };
+export type MarkSheetData = Sheet & { lockedItemIds: number[]; schemeVersion: number; canSetUp?: boolean; final?: FinalRule | null };
 type Change = { itemId: number; studentId: string; entry: Entry };
-type Tab = "quick" | "paste" | "sheet" | "check" | "setup";
+type Tab = "quick" | "paste" | "sheet" | "check" | "final" | "setup";
 
 const fullName = (s: MarkStudent) => `${s.name} ${s.surname}`.trim();
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -92,7 +94,7 @@ export default function MarkEntry({ groupId, courseId, data, onData, onEditStude
   ) : null;
   if (nothing && !setup) return <p className={styles.pad}>{nothing}</p>;
 
-  const tabs: [Tab, string][] = [["sheet", "Table"], ["quick", "Quick marking"], ["paste", "Paste a list"], ["check", "Check marks"], ...(setup ? [["setup", "Assessment setup"] as [Tab, string]] : [])];
+  const tabs: [Tab, string][] = [["sheet", "Table"], ["quick", "Quick marking"], ["paste", "Paste a list"], ["check", "Check marks"], ...(setup ? [["final", "Final marks"], ["setup", "Assessment setup"]] as [Tab, string][] : [])];
   const isLocked = item ? locked.has(item.id) : false;
   return (
     <div className={styles.root}>
@@ -116,7 +118,9 @@ export default function MarkEntry({ groupId, courseId, data, onData, onEditStude
           </div>
         ) : null}
       </div>
-      {tab === "setup" ? setup : nothing || !item ? <p className={styles.pad}>{nothing}{setup && !item ? " Choose Assessment setup to add practicals and tests." : ""}</p> : tab === "sheet" ? (
+      {tab === "setup" ? setup : nothing || !item ? <p className={styles.pad}>{nothing}{setup && !item ? " Choose Assessment setup to add practicals and tests." : ""}</p> : tab === "final" ? (
+        <FinalMarks data={data} courseId={courseId} post={post} onData={onData} setUp={() => setTab("setup")} />
+      ) : tab === "sheet" ? (
         <FullSheet data={data} locked={locked} entryOf={entryOf} save={save} setMax={setMax} onEditStudent={onEditStudent} onDeleteStudent={onDeleteStudent} />
       ) : tab === "check" ? (
         <Checks data={data} doubts={doubts} maximums={maximums} untouched={untouched} locked={locked} save={save} mark={(id) => { setItemId(id); setTab("quick"); }} setUp={setup ? () => setTab("setup") : undefined} />
@@ -580,11 +584,13 @@ function FullSheet({ data, locked, entryOf, save, setMax, onEditStudent, onDelet
               {capped.map((i) => <th key={`cap-${i.id}`} scope="col">{i.title} capped<small>at {i.cap}%</small></th>)}
               {all ? <th scope="col" title={ruleWords}>CA<small>percentage</small></th> : null}
               {exams.map(head)}
+              {all && data.final ? <th scope="col">Final<small>percentage</small></th> : null}
             </tr>
           </thead>
           <tbody>
             {shown.map((s, row) => {
               const ca = all ? workOutCa(data.items, (i) => entryOf(i.id, s.studentId), data.rule).ca : null;
+              const final = all && data.final ? workOutFinal(data.items, (i) => entryOf(i.id, s.studentId), data.rule, data.final) : null;
               const short = ca != null && data.rule.needed != null && Number(formatCa(ca)) < data.rule.needed;
               return (
                 <tr key={s.userId}>
@@ -599,6 +605,7 @@ function FullSheet({ data, locked, entryOf, save, setMax, onEditStudent, onDelet
                   {capped.map((i) => <td key={`cap-${i.id}`} className={styles.derived}>{formatCa(countedPercent(i, entryOf(i.id, s.studentId)) ?? 0)}</td>)}
                   {all ? <td className={styles.derived}>{ca == null ? "" : formatCa(ca)}{short ? <small className={styles.short}>under {data.rule.needed}</small> : null}</td> : null}
                   {exams.map((i) => cell(i, s, row))}
+                  {final ? <td className={styles.derived}>{final.final ?? ""}{final.final != null && final.outcome !== "pass" ? <small className={styles.short}>{OUTCOMES[final.outcome].split(",")[0]}</small> : null}</td> : null}
                 </tr>
               );
             })}

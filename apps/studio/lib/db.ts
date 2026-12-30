@@ -845,6 +845,51 @@ export const MIGRATIONS: string[] = [
     sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
   `CREATE INDEX IF NOT EXISTS wiserfiles_admin_emails_user_idx ON wiserfiles_admin_emails (user_id, sent_at DESC)`,
+  // ── Reports, and what an assignment sends to the marks table ─────
+  // kind 'report': students hand in a PDF, and a person marks it. mark_item is
+  // the column it was last sent to, such as 'test:1'.
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'code'`,
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS instructions TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS max_marks INTEGER`,
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS mark_item TEXT`,
+  // One report for each student. A new file raises the version, so a comment
+  // can never land on a file the teacher has not seen.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_reports (
+    id SERIAL PRIMARY KEY,
+    problem_set_id INTEGER NOT NULL REFERENCES wiserfiles_problem_sets(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    file_name TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    project_name TEXT NOT NULL DEFAULT '',
+    has_source BOOLEAN NOT NULL DEFAULT FALSE,
+    late BOOLEAN NOT NULL DEFAULT FALSE,
+    handed_in_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    score NUMERIC,
+    feedback TEXT NOT NULL DEFAULT '',
+    marked_by TEXT,
+    marked_at TIMESTAMPTZ,
+    returned_at TIMESTAMPTZ,
+    reopened BOOLEAN NOT NULL DEFAULT FALSE,
+    UNIQUE (problem_set_id, user_id)
+  )`,
+  // Where on the page, as a share of its width and height.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_report_comments (
+    id SERIAL PRIMARY KEY,
+    report_id INTEGER NOT NULL REFERENCES wiserfiles_reports(id) ON DELETE CASCADE,
+    author_id TEXT NOT NULL,
+    page INTEGER NOT NULL,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    w REAL NOT NULL DEFAULT 0,
+    h REAL NOT NULL DEFAULT 0,
+    body TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_report_comments_report_idx ON wiserfiles_report_comments (report_id)`,
+  // How CA and the exam make the final mark (lib/final-mark.ts). Empty until
+  // the teacher sets it, and nothing about final marks shows until then.
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS final_rule JSONB`,
 ];
 
 let migrationPromise: Promise<void> | null = null;

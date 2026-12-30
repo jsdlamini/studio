@@ -114,8 +114,8 @@ export async function startCycle(fromId: number, userId: string, p: Period, opti
   try {
     await inTransaction(async (client) => {
       const made = await client.query(
-        `INSERT INTO wiserfiles_courses (code, title, institution, owner_id, group_policy, period, opens_at, closes_at, previous_id, previous_closes_at, assessment_scheme)
-         SELECT code, title, institution, CASE WHEN owner_id = 'system' OR NOT $6 THEN $2 ELSE owner_id END, group_policy, $3, $4, $5, id, closes_at, assessment_scheme
+        `INSERT INTO wiserfiles_courses (code, title, institution, owner_id, group_policy, period, opens_at, closes_at, previous_id, previous_closes_at, assessment_scheme, final_rule)
+         SELECT code, title, institution, CASE WHEN owner_id = 'system' OR NOT $6 THEN $2 ELSE owner_id END, group_policy, $3, $4, $5, id, closes_at, assessment_scheme, final_rule
          FROM wiserfiles_courses WHERE id = $1 RETURNING id, title`,
         [fromId, userId, p.name, p.opensAt, p.closesAt, options.keepStaff]
       );
@@ -192,8 +192,8 @@ async function copyAssignments(client: PoolClient, fromId: number, toId: number,
   const sets = await client.query(`SELECT id FROM wiserfiles_problem_sets WHERE course_id = $1 ORDER BY id`, [fromId]);
   for (const { id } of sets.rows) {
     const made = await client.query(
-      `INSERT INTO wiserfiles_problem_sets (course_id, created_by, title, opens_at, due_at, allow_late, part_marks)
-       SELECT $2, $3, title, opens_at + make_interval(days => $4), due_at + make_interval(days => $4), allow_late, part_marks
+      `INSERT INTO wiserfiles_problem_sets (course_id, created_by, title, opens_at, due_at, allow_late, part_marks, kind, instructions, max_marks, mark_item)
+       SELECT $2, $3, title, opens_at + make_interval(days => $4), due_at + make_interval(days => $4), allow_late, part_marks, kind, instructions, max_marks, mark_item
        FROM wiserfiles_problem_sets WHERE id = $1 RETURNING id`,
       [id, toId, userId, days]
     );
