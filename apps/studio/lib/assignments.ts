@@ -5,6 +5,9 @@ export type Exercise = {
   language: "python" | "cpp";
   points: number;
   own: boolean;
+  /** Only for a multiple choice question: what to choose from, and how many. */
+  options?: string[];
+  pick?: "one" | "many";
 };
 
 export type WorkRow = {

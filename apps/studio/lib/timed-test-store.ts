@@ -3,14 +3,14 @@
 // The clock is the database's, never the browser's. Handing in only closes the
 // sitting; marking happens in the background, a few answers at a time, so a
 // whole class can finish at the same moment.
-import { assignmentState, codeHash, getExercises, getOwnWork, gradeExercise, type Assignment } from "@/lib/assignment-store";
+import { assignmentState, codeHash, getChoiceKey, getExercises, getOwnWork, gradeExercise, STILL_WRITING, type Assignment } from "@/lib/assignment-store";
 import { db, ensureMigrated, inTransaction } from "@/lib/db";
 import { GRACE_SECONDS, isBlank, questionOrder } from "@/lib/timed-tests";
 
 export type TestPhase = "upcoming" | "ready" | "writing" | "finished" | "missed";
 type Exercises = Awaited<ReturnType<typeof getExercises>>;
 export type TestView = {
-  test: { id: number; title: string; minutes: number; opensAt: string | null; dueAt: string | null; questions: number; marks: number; partMarks: boolean };
+  test: { id: number; title: string; minutes: number; opensAt: string | null; dueAt: string | null; questions: number; choices: number; marks: number; partMarks: boolean };
   phase: TestPhase;
   isTeacher: boolean;
   /** While writing. startedAt also tells one sitting from another in the browser. */
@@ -24,6 +24,10 @@ export type TestView = {
   /** After the test closes. Null until then, or while marking goes on. */
   results: Awaited<ReturnType<typeof getOwnWork>> | null;
   marking: boolean;
+  /** The test has closed, but someone with extra time is still writing. */
+  othersWriting: boolean;
+  /** The right answers to multiple choice questions, sent with the results. */
+  key: Record<number, number[]> | null;
 };
 
 const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
@@ -65,19 +69,22 @@ export async function getTestView(a: Assignment, userId: string, isTeacher: bool
     : state === "upcoming" ? "upcoming"
     : state === "closed" ? "missed"
     : "ready";
-  const closed = phase === "finished" && state === "closed";
+  const over = phase === "finished" && state === "closed";
+  const othersWriting = over && Boolean((await db.query(`SELECT ${STILL_WRITING} AS yes FROM wiserfiles_problem_sets ps WHERE ps.id = $1`, [a.id])).rows[0]?.yes);
+  const closed = over && !othersWriting;
   const answers = phase === "writing" || closed ? await getAnswers(a.id, userId) : [];
   const marking = closed && answers.some((x) => !x.marked);
   return {
     test: {
       id: a.id, title: a.title, minutes: (a.timeLimitMinutes ?? 0) + (isTeacher ? 0 : s.extra), opensAt: a.opensAt, dueAt: a.dueAt,
-      questions: all.length, marks: all.reduce((n, e) => n + e.points, 0), partMarks: a.partMarks,
+      questions: all.length, choices: all.filter((e) => e.pick).length, marks: all.reduce((n, e) => n + e.points, 0), partMarks: a.partMarks,
     },
     phase, isTeacher, remainingMs: s.remaining, startedAt: s.started, handedInAt: s.handedIn, ranOut: s.ranOut,
     exercises: isTeacher || phase === "writing" || closed ? questionOrder(all, a.id, userId) : [],
     answers: answers.map(({ challengeId, code }) => ({ challengeId, code })),
     results: closed && !marking ? await getOwnWork(a.id, userId) : null,
-    marking,
+    key: closed && !marking ? await getChoiceKey(a.id) : null,
+    marking, othersWriting,
   };
 }
 
@@ -207,7 +214,7 @@ const CHECK_EVERY = 15_000;
 /** The code runner takes four programs at once. One place stays free. */
 const AT_ONCE = 3;
 
-type Waiting = { testId: number; challengeId: number; userId: string; code: string; starter: string };
+type Waiting = { testId: number; challengeId: number; userId: string; code: string; starter: string; tests: string };
 
 async function markOne(w: Waiting): Promise<boolean> {
   const key = [w.testId, w.challengeId, w.userId];
@@ -225,8 +232,10 @@ async function markOne(w: Waiting): Promise<boolean> {
         [...key, g.passed, g.total, w.code, codeHash(w.code)]
       );
     }
-    // Changed meanwhile, by a student who was given more time: mark it again.
-    await db.query(`UPDATE wiserfiles_test_answers SET marked_at = NOW() WHERE problem_set_id = $1 AND challenge_id = $2 AND user_id = $3 AND code = $4`, [...key, w.code]);
+    // Changed meanwhile, by a student who was given more time or a lecturer who
+    // corrected the right answer: mark it again.
+    await db.query(`UPDATE wiserfiles_test_answers SET marked_at = NOW() WHERE problem_set_id = $1 AND challenge_id = $2 AND user_id = $3 AND code = $4
+      AND EXISTS (SELECT 1 FROM wiserfiles_challenges c WHERE c.id = $2 AND c.hidden_tests::text = $5)`, [...key, w.code, w.tests]);
     return true;
   } catch (error) {
     console.error("[timed-tests] not marked yet:", error instanceof Error ? error.message : error);
@@ -250,11 +259,11 @@ export async function markWaiting(): Promise<void> {
         `UPDATE wiserfiles_test_sittings SET handed_in_at = ends_at
          WHERE handed_in_at IS NULL AND ends_at + make_interval(secs => $1) < NOW()`, [GRACE_SECONDS + 5]);
       const r = await db.query(
-        `SELECT a.problem_set_id, a.challenge_id, a.user_id, a.code, c.starter_code
+        `SELECT a.problem_set_id, a.challenge_id, a.user_id, a.code, c.starter_code, c.hidden_tests::text AS tests
          FROM wiserfiles_test_answers a JOIN wiserfiles_test_sittings s USING (problem_set_id, user_id)
          JOIN wiserfiles_challenges c ON c.id = a.challenge_id
          WHERE a.marked_at IS NULL AND s.handed_in_at IS NOT NULL ORDER BY a.tries, a.saved_at LIMIT 30`);
-      const batch: Waiting[] = r.rows.map((x) => ({ testId: Number(x.problem_set_id), challengeId: Number(x.challenge_id), userId: x.user_id, code: x.code, starter: String(x.starter_code ?? "") }));
+      const batch: Waiting[] = r.rows.map((x) => ({ testId: Number(x.problem_set_id), challengeId: Number(x.challenge_id), userId: x.user_id, code: x.code, starter: String(x.starter_code ?? ""), tests: String(x.tests) }));
       if (!batch.length) return;
       let marked = 0;
       await Promise.all(Array.from({ length: AT_ONCE }, async () => {

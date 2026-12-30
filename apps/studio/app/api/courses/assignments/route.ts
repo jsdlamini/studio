@@ -1,8 +1,10 @@
 import { auth } from "@clerk/nextjs/server";
 import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 import { db, ensureMigrated, VISIBLE_TO_MEMBER } from "@/lib/db";
-import { createOwnExercise, deleteAssignment, listAssignments, listAvailableExercises, saveAssignment } from "@/lib/assignment-store";
+import { createOwnExercise, deleteAssignment, listAssignments, listAvailableExercises, saveAssignment, saveChoice } from "@/lib/assignment-store";
+import { MAX_EXERCISES, MAX_QUESTIONS, readChoice } from "@/lib/multiple-choice";
 import { callSandbox } from "@/lib/sandbox-client";
+import { markWaiting } from "@/lib/timed-test-store";
 import { isCourseMember, isCourseTeacher } from "@/lib/user-roles";
 
 export const runtime = "nodejs";
@@ -81,7 +83,10 @@ export async function POST(request: Request) {
     if (isReport && (!Number.isInteger(maxMarks) || maxMarks < 1 || maxMarks > 1000)) return jsonError("Mark the report out of a whole number from 1 to 1000.", 400);
     const report = isReport ? { instructions: String(body.instructions || "").trim().slice(0, 10_000), maxMarks } : undefined;
     if (isReport) exerciseIds.length = 0;
-    else if (!exerciseIds.length || exerciseIds.length > 30) return jsonError("Choose between 1 and 30 exercises.", 400);
+    else {
+      const most = body.timeLimitMinutes == null ? MAX_EXERCISES : MAX_QUESTIONS;
+      if (!exerciseIds.length || exerciseIds.length > most) return jsonError(`Choose between 1 and ${most} exercises.`, 400);
+    }
     if (opensAt === undefined || dueAt === undefined) return jsonError("One of the dates can't be read.", 400);
     if (opensAt && dueAt && opensAt >= dueAt) return jsonError("The deadline must be after the opening time.", 400);
     const timeLimitMinutes = isReport || body.timeLimitMinutes == null ? null : Number(body.timeLimitMinutes);
@@ -101,6 +106,18 @@ export async function POST(request: Request) {
   if (body.action === "delete") {
     await deleteAssignment(courseId, Number(body.id));
     return Response.json({ ok: true });
+  }
+
+  if (body.action === "save-choice") {
+    const question = readChoice(body);
+    if (typeof question === "string") return jsonError(question, 400);
+    try {
+      const saved = await saveChoice(courseId, Number(body.id) || null, question);
+      if (saved.remarked) void markWaiting();
+      return Response.json({ ...question, ...saved, language: "python", pick: question.right.length > 1 ? "many" : "one", own: true, difficulty: "medium" });
+    } catch (error) {
+      return jsonError(error instanceof Error ? error.message : "Could not save the question.", 400);
+    }
   }
 
   // The lecturer's own solution works out the expected outputs, so they can't

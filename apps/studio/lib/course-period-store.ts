@@ -182,8 +182,8 @@ async function copyAssignments(client: PoolClient, fromId: number, toId: number,
   const copyOf = new Map<number, number>();
   for (const { id } of own.rows) {
     const made = await client.query(
-      `INSERT INTO wiserfiles_challenges (slug, title, language, difficulty, statement_md, starter_code, hidden_tests, time_limit_ms, points, test_mode, sample_input, hints, hint_cost, course_id)
-       SELECT $2, title, language, difficulty, statement_md, starter_code, hidden_tests, time_limit_ms, points, test_mode, sample_input, hints, hint_cost, $3
+      `INSERT INTO wiserfiles_challenges (slug, title, language, difficulty, statement_md, starter_code, hidden_tests, time_limit_ms, points, test_mode, sample_input, hints, hint_cost, choices, course_id)
+       SELECT $2, title, language, difficulty, statement_md, starter_code, hidden_tests, time_limit_ms, points, test_mode, sample_input, hints, hint_cost, choices, $3
        FROM wiserfiles_challenges WHERE id = $1 RETURNING id`,
       [id, `course-${toId}-${randomBytes(6).toString("hex")}`, toId]
     );

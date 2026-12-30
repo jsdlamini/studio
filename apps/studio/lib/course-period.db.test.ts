@@ -23,7 +23,7 @@ import { POST as cohorts } from "@/app/api/cohorts/route";
 import { GET as listGroups, POST as groups } from "@/app/api/groups/route";
 import { GET as joinInfo } from "@/app/api/join/route";
 import { getAssessmentForClass, saveAssessmentForClass } from "./assess-store";
-import { createOwnExercise } from "./assignment-store";
+import { createOwnExercise, saveChoice } from "./assignment-store";
 import { readCoursePhoto, saveCoursePhoto } from "./course-photo";
 import { courseFolder, materialFile } from "./course-teaching";
 import { db, ensureMigrated, MIGRATIONS } from "./db";
@@ -56,6 +56,7 @@ async function taught(period?: Record<string, unknown>) {
   await db.query(`INSERT INTO wiserfiles_enrollments (user_id, cohort_id, role) VALUES ($1, $2, 'assistant')`, [assistant, cohort]);
   expect((await join(student, course)).status).toBe(200);
   const exercise = await createOwnExercise(course, { title: "Hello", language: "python", statement: "Say hello", starter: "", points: 5, tests: [{ input: "", expected: "hello" }] });
+  await saveChoice(course, null, { statement: "1 + 1?", options: ["1", "2"], right: [1], points: 1 });
   const set = Number((await call(teacher, assignments, { action: "save", courseId: course, title: "Sheet 1", dueAt: inDays(3), exerciseIds: [exercise] })).json.id);
   expect((await submit(student, set, exercise)).status).toBe(200);
   await call(teacher, groups, { action: "set-policy", courseId: course, policy: "open" });
@@ -164,6 +165,9 @@ describe.skipIf(!process.env.DATABASE_URL)("when a course runs", () => {
     expect(sheet.items.filter((i) => i.kind === "practical")).toHaveLength(4);
     expect((await call(t.teacher, listStarters, `courseId=${next}`)).json.starterProjects.map((s: { name: string }) => s.name)).toEqual(["By teacher"]);
     expect(await codeOf(next)).not.toBe(await codeOf(t.course));
+
+    const question = await one(`SELECT choices, hidden_tests, test_mode FROM wiserfiles_challenges WHERE course_id = $1 AND test_mode = 'choice'`, [next]);
+    expect(question).toEqual({ choices: ["1", "2"], hidden_tests: { right: [1] }, test_mode: "choice" });
 
     // Not open yet: last year goes on, and its students see nothing new.
     expect(await stateOf(t.student, t.course)).toBe("open");
