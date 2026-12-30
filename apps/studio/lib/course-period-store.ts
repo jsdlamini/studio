@@ -84,8 +84,8 @@ export async function closeNow(courseId: number): Promise<void> {
 
 /** Before a cycle that never opened is deleted: the one it would have replaced
  *  goes back to its own last day. */
-export async function handBack(courseId: number): Promise<void> {
-  await db.query(
+export async function handBack(courseId: number, on: Pick<PoolClient, "query"> = db as unknown as PoolClient): Promise<void> {
+  await on.query(
     `UPDATE wiserfiles_courses old SET closes_at = c.previous_closes_at FROM wiserfiles_courses c
      WHERE c.id = $1 AND old.id = c.previous_id AND c.opens_at > NOW() AND old.closes_at = c.opens_at`,
     [courseId]

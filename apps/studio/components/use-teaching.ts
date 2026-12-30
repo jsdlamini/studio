@@ -5,8 +5,9 @@ import { showToast } from "@wiserfiles/ui/toast";
 import type { Notice, Question, Session } from "@/lib/course-teaching";
 
 export type Teaching = {
-  data: { sessions: Session[]; notices: Notice[]; questions: Question[] } | null;
+  data: { sessions: Session[]; notices: Notice[]; questions: Question[]; noticeEmails: { ready: boolean; on: boolean } | null } | null;
   busy: boolean;
+  reload: () => Promise<void>;
   post: (body: Record<string, unknown>, done?: string) => Promise<Record<string, unknown> | null>;
 };
 
@@ -52,5 +53,5 @@ export function useTeaching(courseId: number): Teaching {
     }
   }, [courseId, load]);
 
-  return { data, busy, post };
+  return { data, busy, post, reload: load };
 }

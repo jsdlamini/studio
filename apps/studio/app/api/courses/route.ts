@@ -1,10 +1,10 @@
 import { auth } from "@clerk/nextjs/server";
 import { randomBytes } from "node:crypto";
 import { photoAddress } from "@/lib/course-photo";
-import { removeCourseFiles } from "@/lib/course-teaching";
+import { binCourse } from "@/lib/bin";
 import { db, ensureMigrated, VISIBLE_TO_MEMBER } from "@/lib/db";
 import { readPeriod } from "@/lib/course-period";
-import { closeNow, handBack, openNow, periodTaken, startCycle, setPeriod, toTiming } from "@/lib/course-period-store";
+import { closeNow, openNow, periodTaken, startCycle, setPeriod, toTiming } from "@/lib/course-period-store";
 import { newJoinCode } from "@/lib/join-code";
 import { claimClassListPlaces } from "@/lib/course-enrolment";
 import { readJoinPolicy } from "@/lib/class-list";
@@ -318,7 +318,7 @@ export async function POST(request: Request) {
     return Response.json({ courseId: await startCycle(courseId, userId, period, { days, keepStaff: body.keepStaff !== false }) });
   }
 
-  // ── Delete a course + its cohort/enrollments/group-staff (cascade) ──
+  // ── Delete a course: it goes to the bin for 30 days, marks and all ──
   // teacher/admin of that course only, with a server-side confirmation flag.
   if (body.action === "delete") {
     const courseId = Number(body.courseId);
@@ -332,15 +332,7 @@ export async function POST(request: Request) {
       return jsonError("Teacher access required.", 403);
     }
 
-    // Delete the course's cohorts first: cohorts.course_id is ON DELETE SET
-    // NULL (not CASCADE), so an explicit delete is what removes enrollments
-    // (and roster/leaderboard/submission rows that cascade from the cohort).
-    // The course delete then cascades to groups → group_staff and problem sets.
-    await handBack(courseId);
-    await db.query(`DELETE FROM wiserfiles_cohorts WHERE course_id = $1`, [courseId]);
-    await db.query(`DELETE FROM wiserfiles_courses WHERE id = $1`, [courseId]);
-    await removeCourseFiles(courseId).catch((error) => console.error("[courses] files:", error));
-    return Response.json({ ok: true });
+    return (await binCourse(courseId, userId)) ? Response.json({ ok: true }) : jsonError("Course not found.", 404);
   }
 
   return jsonError("Unknown action.", 400);

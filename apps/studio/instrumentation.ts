@@ -5,5 +5,9 @@ export async function register() {
     startSignEmails();
     const { startTestMarking } = await import("@/lib/timed-test-store");
     startTestMarking();
+    const { startReminders } = await import("@/lib/reminders");
+    startReminders();
+    const { startBinClock } = await import("@/lib/bin");
+    startBinClock();
   }
 }

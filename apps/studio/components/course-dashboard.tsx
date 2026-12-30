@@ -22,6 +22,7 @@ import CourseCycle, { CycleState } from "@/components/course-cycle";
 import type { CourseTiming } from "@/lib/course-period";
 import type { Cycle } from "@/lib/course-period-store";
 import CourseInvite from "@/components/course-invite";
+import CourseReminders from "@/components/course-reminders";
 import CourseEarlySigns from "@/components/course-early-signs";
 import CoursePath, { type PathStop } from "@/components/course-path";
 import GroupWire from "@/components/group-wire";
@@ -166,6 +167,8 @@ export default function CourseDashboard({
           </CardContent>
         </Card>
       ) : null}
+
+      {closed ? null : <CourseReminders courseId={course.id} isTeacher={isTeacher} isStudent={!isTeacher && role === "student"} onChanged={() => void teaching.reload()} />}
 
         <div className="space-y-5">
           <section id="live" className="scroll-mt-6">
