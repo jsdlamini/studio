@@ -1,7 +1,8 @@
 // The words of the reminder emails, and the calendar file. No database here.
 import { LOCAL_ZONE } from "@/lib/admin-analytics";
-import { emailHtml, greetingName } from "@/lib/admin-email";
-import { escapeHtml } from "@/lib/email";
+import { bodyHtml, greetingName } from "@/lib/admin-email";
+import { courseLook } from "@/lib/course-look";
+import { box, button, courseTheme, emailPage, escapeHtml, paragraph, siteUrl, workCard, type Theme, type WorkCard } from "@/lib/email-look";
 
 export type Course = { id: number; code: string; title: string };
 /** Exercises to solve, a report to hand in, or a timed test to take. */
@@ -11,9 +12,9 @@ export type Due = {
   /** Never says how a test is going: that would give the mark away. */
   test?: { opensAt: string | null; minutes: number } | null;
 };
-export type Reminder = { subject: string; body: string; action: { url: string; label: string } };
+/** `body` is the plain version. */
+export type Reminder = { subject: string; body: string; action: { url: string; label: string }; title: string; content: (theme: Theme) => string };
 
-export const siteUrl = () => (process.env.NEXT_PUBLIC_SITE_URL || "https://studio.spanway.si").replace(/\/+$/, "");
 const line = (text: string) => text.replace(/\s+/g, " ").trim();
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
 
@@ -37,25 +38,35 @@ export function deadlineEmail(course: Course, fullName: string, work: Due[], now
     return { short: `${near || `on ${date}`} at ${time}`, long: `${near ? `${near}, ${date},` : `on ${date}`} at ${time}` };
   };
   const when = work.map((w) => tell(w.dueAt));
+  const url = `${siteUrl()}/course/${course.id}`;
+  const cards: WorkCard[] = [];
   const parts = work.map((w, i) => {
+    const at = new Date(w.dueAt);
+    const card = { title: line(w.title), url: `${url}/assignment/${w.id}`, weekday: local(at, { weekday: "long" }).slice(0, 3), day: local(at, { day: "numeric" }), month: local(at, { month: "long" }).slice(0, 3) };
     if (w.test) {
       const opens = w.test.opensAt && new Date(w.test.opensAt) > now ? `opens ${tell(w.test.opensAt).long} and ` : "";
+      cards.push({ ...card, when: `Closes ${when[i].short}`, notes: [...(opens ? [`It opens ${tell(w.test.opensAt!).long}.`] : []), `You have ${w.test.minutes} minutes once you start. You can’t take it after it closes.`] });
       return `${line(w.title)}, a timed test, ${opens}closes ${when[i].long}. You have ${w.test.minutes} minutes once you start. You can’t take it after it closes.`;
     }
     const done = w.report ? "It is still waiting for you to hand it in." : w.solved ? `You have solved ${w.solved} of its ${w.total} exercises.` : `You have not solved any of its ${w.total === 1 ? "one exercise" : `${w.total} exercises`} yet.`;
     const after = w.allowLate ? "You can still hand in after that, but your work is marked as late." : "You can’t hand in after that.";
+    cards.push({ ...card, when: `Due ${when[i].short}`, notes: [...(w.report ? [done] : []), after], progress: w.report || !w.total ? undefined : { done: w.solved, of: w.total } });
     return `${line(w.title)} is due ${when[i].long}. ${done} ${after}`;
   });
-  const url = `${siteUrl()}/course/${course.id}`;
+  const hello = name ? `Hello ${name},` : "Hello,";
   return {
+    title: work.length > 1 ? `${work.length} assignments are due soon` : `${cut(line(work[0].title), 60)} ${work[0].test ? "closes" : "is due"} ${nearDay(new Date(work[0].dueAt), now) || "soon"}`,
+    content: (theme) => paragraph(escapeHtml(hello)) + paragraph(work.length > 1 ? "Here is what is still open, with the earliest first." : work[0].test ? "Here is what to know before you start." : "Here is where you are, and how long you have.") + cards.map((c) => workCard(c, theme)).join("\n"),
     subject: `${course.code}: ${work.length === 1 ? `${cut(line(work[0].title), 60)} ${work[0].test ? "closes" : "is due"} ${when[0].short}` : `${work.length} assignments are due soon`}`,
-    body: [name ? `Hello ${name},` : "Hello,", ...parts].join("\n\n"),
+    body: [hello, ...parts].join("\n\n"),
     action: work.length === 1 ? { url: `${url}/assignment/${work[0].id}`, label: work[0].test ? "Open the test" : "Open the assignment" } : { url: `${url}#assignments`, label: "See your assignments" },
   };
 }
 
 export function noticeEmail(course: Course, notice: string): Reminder {
   return {
+    title: "A new notice for your class",
+    content: (theme) => box(bodyHtml(notice.trim(), theme), theme, 2),
     subject: `${course.code}: ${cut(line(notice.trim().split("\n")[0]), 70)}`,
     body: `A new notice in ${line(course.title)} (${course.code}):\n\n${notice.trim()}`,
     action: { url: `${siteUrl()}/course/${course.id}#notices`, label: "Open the course" },
@@ -65,10 +76,16 @@ export function noticeEmail(course: Course, notice: string): Reminder {
 /** Everything the mail service needs. `stopToken` is the reader's own. */
 export function toMessage(email: Reminder, course: Course, stopToken: string) {
   const stop = `${siteUrl()}/reminders?token=${stopToken}`;
+  const theme = courseTheme(courseLook(course));
   const why = `You got this email because you are in ${course.code} on Studio.`;
   return {
     subject: email.subject,
-    html: emailHtml(email, { action: email.action, footer: `${escapeHtml(why)} <a href="${escapeHtml(stop)}" style="color:#53607b">Stop these emails</a>.` }),
+    html: emailPage({
+      theme, title: email.title, under: `${line(course.title)}, ${course.code}`,
+      preview: line(email.body.split("\n\n").slice(1).join(" ")).slice(0, 140),
+      content: email.content(theme) + button(email.action.url, email.action.label, theme.buttons[0]),
+      footer: `${escapeHtml(why)} <a href="${escapeHtml(stop)}" style="color:#53607b">Stop these emails</a>.`,
+    }),
     text: `${email.body}\n\n${email.action.label}: ${email.action.url}\n\n${why} Stop these emails: ${stop}`,
     // Gmail and others show their own "Unsubscribe" button for these.
     headers: { "List-Unsubscribe": `<${siteUrl()}/api/reminders/stop?token=${stopToken}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },

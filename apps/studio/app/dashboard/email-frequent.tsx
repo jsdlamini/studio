@@ -5,8 +5,9 @@ import { useRef, useState } from "react";
 import { Button } from "@wiserfiles/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@wiserfiles/ui/dialog";
 import { showToast } from "@wiserfiles/ui/toast";
-import { ADDRESS_CHANGE, emailHtml, personal, type Message } from "@/lib/admin-email";
+import { addressChange, emailHtml, personal, type Message } from "@/lib/admin-email";
 import type { FrequentUser } from "@/lib/frequent-users";
+import EmailPreview from "@/components/email-preview";
 import { Card, Choice, field, linkButton, Table, useLoad, Waiting, when } from "./parts";
 
 const API = "/api/admin-email-frequent";
@@ -24,7 +25,7 @@ export default function EmailFrequent({ onPerson }: { onPerson: (p: { id: string
   const [openedAt] = useState(() => Date.now());
   const [writing, setWriting] = useState<FrequentUser[] | null>(null);
   // Kept here so that closing the window does not lose what was written.
-  const [message, setMessage] = useState<Message>(ADDRESS_CHANGE);
+  const [message, setMessage] = useState<Message>(() => addressChange());
   const [own, setOwn] = useState<Record<string, Message>>({});
 
   const shown = (data?.users ?? []).slice(0, top);
@@ -179,6 +180,7 @@ function Composer({ to, me, message, setMessage, own, setOwn, onClose }: {
                 </div>
                 <label className="block font-semibold">Subject<input required maxLength={200} value={draft.subject} onChange={(e) => edit({ ...draft, subject: e.target.value })} className={`${field} mt-1 w-full font-normal`} /></label>
                 <label className="block font-semibold">Message<textarea required maxLength={20000} rows={16} value={draft.body} onChange={(e) => edit({ ...draft, body: e.target.value })} className={`${field} mt-1 h-auto w-full py-2 font-normal leading-relaxed`} /></label>
+                <div className="flex flex-wrap items-center gap-3"><span className="font-semibold">Look</span><Choice label="Look of the email" options={[["everyday", "Everyday"], ["festive", "New Year"]]} value={draft.look ?? "everyday"} onChange={(look) => edit({ ...draft, look })} /></div>
                 <p className="text-muted-foreground">{"{name}"} becomes each person’s name. A web address on its own line becomes a button.</p>
               </div>
               <div className="min-w-0 space-y-4">
@@ -194,7 +196,7 @@ function Composer({ to, me, message, setMessage, own, setOwn, onClose }: {
                 </div>
                 <div className="overflow-hidden rounded-lg border border-border">
                   <p className="border-b border-border px-4 py-2.5"><span className="block break-all text-muted-foreground">To {person.email}</span><span className="font-semibold">{seen.subject || "No subject yet"}</span></p>
-                  <iframe title={`Email to ${called(person)}`} sandbox="" srcDoc={emailHtml(seen)} className="block h-[27rem] w-full bg-white" />
+                  <EmailPreview title={`Email to ${called(person)}`} html={emailHtml(seen)} className="h-[33rem]" />
                 </div>
                 {theirs ? null : <button type="button" className={linkButton} onClick={() => setOwn({ ...own, [person.user_id]: message })}>Write something different for {called(person)}</button>}
               </div>

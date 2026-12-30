@@ -3,7 +3,9 @@
 import { decodeClassItemId, getAssessmentForClass } from "@/lib/assess-store";
 import { db, ensureMigrated, inTransaction } from "@/lib/db";
 import { earlySigns, signEmail, type EarlySign, type Overdue, type SignEmail } from "@/lib/early-signs";
-import { emailReady, escapeHtml, sendEmail } from "@/lib/email";
+import { courseLook } from "@/lib/course-look";
+import { emailReady, sendEmail } from "@/lib/email";
+import { box, button, courseTheme, emailPage, escapeHtml, paragraph, siteUrl } from "@/lib/email-look";
 import type { Sheet } from "@/lib/mark-check";
 import { getStudentMarksVisibility, isCaVisible, isSessionVisible, type StudentMarksVisibility } from "@/lib/student-marks-visibility";
 import { getEmailsForUsers } from "@/lib/user-roles";
@@ -45,10 +47,12 @@ function forStudents(sheet: Sheet, overdue: Overdue[], shown: StudentMarksVisibi
     .filter((s) => s.reasons.length);
 }
 
+const courseLink = (courseId: number) => `${siteUrl()}/course/${courseId}`;
+
 export type SignsView = {
   total: number;
   signs: (EarlySign & { emailedAt: string | null })[];
-  emails: { on: boolean; ready: boolean; example: SignEmail | null };
+  emails: { on: boolean; ready: boolean; example: { subject: string; html: string } | null };
 };
 
 /** For the lecturer. */
@@ -59,13 +63,15 @@ export async function getSigns(courseId: number): Promise<SignsView> {
   const sent = await db.query(`SELECT user_id, MAX(sent_at) AS at FROM wiserfiles_sign_emails WHERE course_id = $1 AND sent_at IS NOT NULL GROUP BY user_id`, [courseId]);
   const sentAt = new Map(sent.rows.map((x) => [x.user_id as string, new Date(x.at).toISOString()]));
   const first = forStudents(sheet, overdue, shown)[0];
+  const about = { id: courseId, code: String(course.code), title: String(course.title) };
+  const example = first ? signEmail(about, first.student.name, first.reasons.map((r) => r.message)) : null;
   return {
     total: sheet.students.length,
     signs: earlySigns(sheet, overdue).map((s) => ({ ...s, emailedAt: sentAt.get(s.student.userId) ?? null })),
     emails: {
       on: course.sign_emails === true,
       ready: emailReady(),
-      example: first ? signEmail({ code: String(course.code), title: String(course.title) }, first.student.name, first.reasons.map((r) => r.message)) : null,
+      example: example ? { subject: example.subject, html: toHtml(example, about, courseLink(courseId)) } : null,
     },
   };
 }
@@ -77,15 +83,16 @@ export async function setSignEmails(courseId: number, on: boolean): Promise<void
   if (!on) await db.query(`DELETE FROM wiserfiles_sign_emails WHERE course_id = $1 AND sent_at IS NULL`, [courseId]);
 }
 
-export function toHtml(email: SignEmail, courseUrl: string): string {
-  const p = (text: string) => `<p style="margin:0 0 14px">${escapeHtml(text)}</p>`;
-  return `<div style="font-family:Figtree,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.55;color:#1c2b4a;max-width:520px">
-${p(email.greeting)}
-${email.messages.map(p).join("\n")}
-${p(email.closing)}
-<p style="margin:22px 0"><a href="${escapeHtml(courseUrl)}" style="background:#1c2b4a;color:#ffffff;padding:11px 20px;border-radius:8px;text-decoration:none;font-weight:600">Open your course</a></p>
-<p style="margin:0;color:#53607b;font-size:13px">Studio sent this because you are in this course. Only you and your lecturers can see your marks.</p>
-</div>`;
+export function toHtml(email: SignEmail, course: { id: number; code: string; title: string }, courseUrl: string): string {
+  const theme = courseTheme(courseLook(course));
+  return emailPage({
+    // No marks in the preview either: it shows on a locked phone.
+    theme, title: "A note about your progress", under: `${course.title}, ${course.code}`, preview: "A short note from Studio, with a way to catch up.",
+    content: paragraph(escapeHtml(email.greeting))
+      + box(email.messages.map((m, i) => `<p style="margin:${i ? "12px 0 0" : "0"};font-weight:600">${escapeHtml(m)}</p>`).join("\n"), theme)
+      + paragraph(escapeHtml(email.closing)) + button(courseUrl, "Open your course", theme.buttons[0]),
+    footer: "Studio sent this because you are in this course. Only you and your lecturers can see your marks.",
+  });
 }
 const toText = (e: SignEmail, url: string) => [e.greeting, ...e.messages, e.closing, `Open your course: ${url}`].join("\n\n");
 
@@ -152,7 +159,8 @@ export async function emailCourse(courseId: number, send: Send = sendEmail, gapM
   const waiting = new Set(due.rows.map((x) => x.user_id as string));
   const users = signs.map((s) => s.student.userId).filter((id) => waiting.has(id));
   const people = await getEmailsForUsers(users);
-  const url = `${process.env.NEXT_PUBLIC_SITE_URL || "https://studio.spanway.si"}/course/${courseId}`;
+  const url = courseLink(courseId);
+  const about = { id: courseId, code: String(course.code), title: String(course.title) };
   let count = 0;
   for (const userId of users) {
     const claimed = await claim(courseId, userId);
@@ -163,8 +171,8 @@ export async function emailCourse(courseId: number, send: Send = sendEmail, gapM
     const to = people.get(userId)?.email;
     let detail = "No email address.";
     if (sign && to) {
-      const email = signEmail({ code: String(course.code), title: String(course.title) }, sign.student.name, sign.reasons.filter((r) => keys.has(r.key)).map((r) => r.message));
-      const result = await send({ to, subject: email.subject, html: toHtml(email, url), text: toText(email, url) });
+      const email = signEmail(about, sign.student.name, sign.reasons.filter((r) => keys.has(r.key)).map((r) => r.message));
+      const result = await send({ to, subject: email.subject, html: toHtml(email, about, url), text: toText(email, url) });
       if (result.ok) {
         count += 1;
         await pause(gapMs); // Resend takes two a second.

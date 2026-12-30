@@ -1,5 +1,5 @@
 import { emailsByToken } from "@/lib/reminders";
-import { siteUrl } from "@/lib/reminder-text";
+import { siteUrl } from "@/lib/email-look";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

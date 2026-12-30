@@ -1,9 +1,7 @@
 // Sends email through Resend.
 export const emailReady = () => Boolean(process.env.RESEND_API_KEY);
 
-export function escapeHtml(value: string) {
-  return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
+export { escapeHtml } from "@/lib/email-look";
 
 export type EmailResult = { ok: true } | { ok: false; detail: string; /** Nobody can be sent anything right now, so it is not about this address. */ later?: boolean; /** Because the mail plan's limit is used up. */ quota?: boolean };
 
