@@ -5,7 +5,8 @@ const SANDBOX_URL = process.env.SANDBOX_URL || "http://sandbox:3100";
 
 export async function callSandbox<T extends object>(
   path: string,
-  body: unknown
+  body: unknown,
+  signal?: AbortSignal
 ): Promise<(T & { error?: string }) | { error: string }> {
   try {
     const res = await fetch(`${SANDBOX_URL}${path}`, {
@@ -15,6 +16,7 @@ export async function callSandbox<T extends object>(
         ...(process.env.SANDBOX_TOKEN ? { "X-Sandbox-Token": process.env.SANDBOX_TOKEN } : {}),
       },
       body: JSON.stringify(body),
+      signal,
     });
     const data = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
     return data ?? { error: "The sandbox is unavailable." };

@@ -1450,6 +1450,14 @@ export default function ResearchStudioPage() {
   const [compileBusy, setCompileBusy] = useState(false);
   const compileAbortRef = useRef<AbortController | null>(null);
   const cleanBuildNextRef = useRef(false);
+  // "Update as I type": quick updates while typing, then one full build when
+  // the numbers or references need it. Neither blocks the Compile button.
+  const [typingBuild, setTypingBuild] = useState<"" | "quick" | "full">("");
+  const [needsFullBuild, setNeedsFullBuild] = useState(false);
+  const compileRunRef = useRef(0);
+  const quickUpdateMsRef = useRef(0);
+  const shownWithErrorsRef = useRef(false);
+  const uploadedPicturesRef = useRef({ projectId: "", pictures: new Map<string, string>() });
   // The code and data as they were at the last run, and at the last run that
   // failed, for this visit.
   const liveInputsRef = useRef({ projectId: "", done: "", failed: "" });
@@ -3148,6 +3156,7 @@ export default function ResearchStudioPage() {
   /** Removes pictures from the account after they were deleted or renamed. */
   async function removeStoredPictures(projectId: string, paths: string[]) {
     if (!userId || !projectId || !paths.length) return;
+    uploadedPicturesRef.current.pictures.clear();
     await fetch("/api/project-assets", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
@@ -5771,7 +5780,8 @@ export default function ResearchStudioPage() {
     };
   }
 
-  async function compileProject(options: { quiet?: boolean } = {}) {
+  async function compileProject(options: { typing?: "quick" | "full" } = {}) {
+    const typing = options.typing ?? "";
     const started = Date.now();
     lastCompiledEntriesRef.current = projectEntries;
     // Guest compile quota: allow 10 free compiles per hour, then prompt sign-in.
@@ -5819,12 +5829,22 @@ export default function ResearchStudioPage() {
     compileAbortRef.current?.abort();
     const controller = new AbortController();
     compileAbortRef.current = controller;
-    setCompileBusy(true);
-    const live = await refreshResults(rootPath, controller.signal, { force: cleanBuildNextRef.current, quiet: Boolean(options.quiet) });
-    if (!live) {
+    // A newer build, or another project, makes this one's result out of date.
+    const run = ++compileRunRef.current;
+    const replaced = () => run !== compileRunRef.current;
+    const finished = () => {
+      if (replaced()) return;
       compileAbortRef.current = null;
       setCompileBusy(false);
-      setCompileNotice("Ready.");
+      setTypingBuild("");
+    };
+    setCompileBusy(!typing);
+    setTypingBuild(typing);
+    if (!typing) setNeedsFullBuild(false);
+    const live = await refreshResults(rootPath, controller.signal, { force: cleanBuildNextRef.current, quiet: Boolean(typing) });
+    if (!live || replaced()) {
+      if (!replaced()) setCompileNotice("Ready.");
+      finished();
       return;
     }
     const compiledFiles = live.entries.filter((entry) => entry.kind === "file");
@@ -5859,13 +5879,15 @@ export default function ResearchStudioPage() {
 
     // Flip into the busy state immediately (before any upload work) so the
     // button instantly shows "Compiling…" and the Stop button appears.
-    setCompileMainLog("");
-    setCompileMainLogFileName("main.log");
-    setPreviewErrorLogs([]);
-    setAiFixError("");
-    setAiFixSummary("");
-    setAiFixSuggestions([]);
-    setCompileNotice("Preparing project…");
+    if (!typing) {
+      setCompileMainLog("");
+      setCompileMainLogFileName("main.log");
+      setPreviewErrorLogs([]);
+      setAiFixError("");
+      setAiFixSummary("");
+      setAiFixSuggestions([]);
+      setCompileNotice("Preparing project…");
+    }
     const timeoutId = setTimeout(() => controller.abort(), 300_000);
 
     try {
@@ -5875,14 +5897,18 @@ export default function ResearchStudioPage() {
       let compileFiles = allFiles;
       if (userId && activeProjectId && imageFiles.length) {
         try {
-          await uploadProjectAssets(activeProjectId, imageFiles);
+          // While typing, only pictures that changed since the last build go up.
+          const sent = uploadedPicturesRef.current;
+          const known = typing && sent.projectId === activeProjectId ? sent.pictures : new Map<string, string>();
+          await uploadProjectAssets(activeProjectId, imageFiles.filter((e) => known.get(e.path) !== e.content));
+          uploadedPicturesRef.current = { projectId: activeProjectId, pictures: new Map(imageFiles.map((e) => [e.path, e.content])) };
           compileFiles = allFiles.filter((e) => !isBinaryAssetPath(e.path));
         } catch {
           // Keep images inline so the compile still has figures.
         }
       }
 
-      setCompileNotice("Compiling on server…");
+      if (!typing) setCompileNotice("Compiling on server…");
 
       let response: Response;
       try {
@@ -5894,6 +5920,8 @@ export default function ResearchStudioPage() {
             files: compileFiles,
             projectId: activeProjectId || undefined,
             clean: cleanBuildNextRef.current,
+            auto: Boolean(typing),
+            quick: typing === "quick",
           }),
           signal: controller.signal,
         });
@@ -5902,14 +5930,29 @@ export default function ResearchStudioPage() {
         throw fetchError;
       } finally {
         clearTimeout(timeoutId);
-        compileAbortRef.current = null;
-        cleanBuildNextRef.current = false;
+        if (!replaced()) cleanBuildNextRef.current = false;
+      }
+      if (replaced()) return;
+
+      if (typing && response.status === 429) {
+        // Too many updates in a minute: try again a little later.
+        lastCompiledEntriesRef.current = null;
+        quickUpdateMsRef.current = 10_000;
+        return;
       }
 
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as
           | { error?: string; mainLog?: string; mainLogFileName?: string }
           | null;
+
+        if (typing) {
+          // Half-typed text often cannot be built. Keep the last good page.
+          setNeedsFullBuild(false);
+          if (payload?.mainLog) setProblems([...latexProblems(payload.mainLog, rootPath), ...live.problems]);
+          setCompileNotice("Showing the last version that worked.");
+          return;
+        }
 
         if (payload?.mainLog) {
           setCompileMainLog(payload.mainLog);
@@ -5922,15 +5965,33 @@ export default function ResearchStudioPage() {
       }
 
       const blob = await response.blob();
-      const previousUrl = compiledPdfUrl;
+      if (replaced()) return;
+      const warningsHeader = response.headers.get("X-Latex-Warnings");
+      let found: Problem[] = [];
+      try {
+        found = JSON.parse(decodeURIComponent(response.headers.get("X-Latex-Problems") || "%5B%5D")) as Problem[];
+      } catch { /* an older server without this header */ }
+      found = [...found, ...live.problems];
+      const wasQuick = response.headers.get("X-Latex-Quick");
+      setNeedsFullBuild(wasQuick === "unsettled");
+      if (typing === "quick") quickUpdateMsRef.current = wasQuick ? Date.now() - started : 0;
+      const hasErrors = response.headers.get("X-Latex-Failed") === "1";
+      if (wasQuick && hasErrors && !shownWithErrorsRef.current) {
+        // A half-typed command can swallow the rest of the paper. Keep the good
+        // page for now; the full build that follows a pause shows what is wrong.
+        setProblems(found);
+        setCompileNotice("Showing the last version that worked.");
+        return;
+      }
+      shownWithErrorsRef.current = hasErrors;
+      // The effect on compiledPdfUrl releases the earlier one.
       const nextUrl = URL.createObjectURL(blob);
-      if (previousUrl) URL.revokeObjectURL(previousUrl);
       setCompiledPdfBlob(blob);
       setCompiledPdfUrl(nextUrl);
 
       // On narrow screens the PDF preview is a slide-in overlay that starts
       // closed; open it automatically so the compiled result is visible.
-      if (isMobile && !options.quiet) setRightPaneCollapsed(false);
+      if (isMobile && !typing) setRightPaneCollapsed(false);
 
       // Name the download after the source file (e.g. main.tex -> main.pdf),
       // not the project name.
@@ -5944,7 +6005,7 @@ export default function ResearchStudioPage() {
       setAiFixSuggestions([]);
 
       // Capture the first page as the project cover (best-effort).
-      try {
+      if (!typing) try {
         const cover = await renderPdfFirstPagePreview(new Uint8Array(await blob.arrayBuffer()));
         setCoverDataUrl(cover);
         setSavedProjects((current) =>
@@ -5955,14 +6016,8 @@ export default function ResearchStudioPage() {
       }
 
       const engine = response.headers.get("X-Latex-Engine") || "server engine";
-      let found: Problem[] = [];
-      try {
-        found = JSON.parse(decodeURIComponent(response.headers.get("X-Latex-Problems") || "%5B%5D")) as Problem[];
-      } catch { /* an older server without this header */ }
-      found = [...found, ...live.problems];
       setProblems(found);
       setProblemsHidden(false);
-      const warningsHeader = response.headers.get("X-Latex-Warnings");
       const compileSeconds = ((Date.now() - started) / 1000).toFixed(1);
       setCompileNotice(
         live.note
@@ -5971,9 +6026,11 @@ export default function ResearchStudioPage() {
           ? found.length
             ? `Compiled ${rootPath} in ${compileSeconds}s. See what to fix below the text.`
             : `Compiled ${rootPath} in ${compileSeconds}s with warnings: ${warningsHeader}`
+          : typing
+          ? `Updated in ${compileSeconds}s.`
           : `Compiled ${rootPath} using ${engine} in ${compileSeconds}s.`
       );
-      trackStudioEvent("compile", "latex", Date.now() - started);
+      if (!typing) trackStudioEvent("compile", "latex", Date.now() - started);
 
       // Increment guest compile counter (10 per hour window)
       if (!userId) {
@@ -5998,6 +6055,7 @@ export default function ResearchStudioPage() {
         if (synctexRes.ok) {
           const synctexBuf = await synctexRes.arrayBuffer();
           const records = await parseSynctexGzBuffer(synctexBuf);
+          if (replaced()) return;
           setSynctexRecords(records);
           if (records.length) {
             setSynctexNotice("");
@@ -6008,6 +6066,8 @@ export default function ResearchStudioPage() {
       } catch {
         setSynctexNotice("SyncTeX not available for this compile.");
       }
+      // Typing is saved by the autosave; the rest belongs to a real compile.
+      if (typing) return;
       const compiledAt = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       setLastCompileAt(compiledAt);
 
@@ -6028,9 +6088,15 @@ export default function ResearchStudioPage() {
         return [meta, ...current.filter((item) => item.id !== snapshot.id)].slice(0, 20);
       });
     } catch (compileError) {
+      if (replaced()) return;
+      if (typing) {
+        setNeedsFullBuild(false);
+        setCompileNotice("Could not update just now.");
+        return;
+      }
       const message = compileError instanceof Error ? compileError.message : "Compile failed.";
       trackStudioEvent("compile-failed", "latex", Date.now() - started);
-      if (!options.quiet) setCompileFailedPrompt(true);
+      setCompileFailedPrompt(true);
       if (message === "Compile stopped.") {
         setCompileNotice("Ready.");
         appendPreviewError("Compile stopped.");
@@ -6043,19 +6109,42 @@ export default function ResearchStudioPage() {
         appendPreviewError(`Compile failed: ${message}`);
       }
     } finally {
-      setCompileBusy(false);
+      finished();
     }
   }
 
-  // "Update as I type": rebuild the PDF once typing pauses.
-  const compileQuietly = useEffectEvent(() => {
-    if (!compileBusy && lastCompiledEntriesRef.current !== projectEntries) void compileProject({ quiet: true });
+  // "Update as I type": a quick update at each short pause. When it moved
+  // numbers or references, a full build follows once typing has stopped, and
+  // typing again stops that build.
+  const updateWhileTyping = useEffectEvent(() => {
+    if (compileBusy) return;
+    if (lastCompiledEntriesRef.current !== projectEntries) void compileProject({ typing: "quick" });
+    else if (needsFullBuild) void compileProject({ typing: "full" });
   });
   useEffect(() => {
-    if (!autoPreview || !isSignedIn || isCodeMode || workspaceScreen !== "editor" || compileBusy) return;
-    const timer = setTimeout(() => compileQuietly(), 2500);
+    if (!autoPreview || !isSignedIn || isCodeMode || workspaceScreen !== "editor" || compileBusy || typingBuild === "quick") return;
+    const changed = lastCompiledEntriesRef.current !== projectEntries;
+    if (typingBuild === "full") {
+      if (!changed) return;
+      compileAbortRef.current?.abort();
+    } else if (!changed && !needsFullBuild) return;
+    // Slow papers and a busy server get longer pauses between updates.
+    const delay = changed ? Math.min(5000, Math.max(500, quickUpdateMsRef.current / 2)) : 1500;
+    const timer = setTimeout(() => updateWhileTyping(), delay);
     return () => clearTimeout(timer);
-  }, [autoPreview, isSignedIn, isCodeMode, workspaceScreen, compileBusy, projectEntries]);
+  }, [autoPreview, isSignedIn, isCodeMode, workspaceScreen, compileBusy, typingBuild, needsFullBuild, projectEntries]);
+
+  // Leaving a project ends its update.
+  useEffect(() => () => {
+    if (!activeProjectId) return;
+    if (compileAbortRef.current) compileAbortRef.current.abort();
+    compileRunRef.current += 1;
+    setCompileBusy(false);
+    setTypingBuild("");
+    setNeedsFullBuild(false);
+    shownWithErrorsRef.current = false;
+    quickUpdateMsRef.current = 0;
+  }, [activeProjectId]);
 
   async function fetchAiFixSuggestions() {
     if (!compileMainLog.trim()) {
@@ -9542,7 +9631,7 @@ export default function ResearchStudioPage() {
                       <span className="studio-spinner" aria-hidden="true" style={{ width: 10, height: 10 }} />
                       Compiling…
                     </span>
-                  ) : compileNotice}
+                  ) : typingBuild ? "Updating…" : compileNotice}
                 </p>
                 {synctexNotice ? <p style={{ padding: "0 12px 4px", fontSize: 10, color: "#f59e0b" }}>{synctexNotice}</p> : null}
 

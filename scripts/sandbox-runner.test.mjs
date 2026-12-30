@@ -152,6 +152,90 @@ test("compiles LaTeX, reuses builds and keeps projects apart", { skip: !has("lat
   }
 });
 
+const pdfText = (r) => {
+  const out = spawnSync("pdftotext", ["-", "-"], { input: Buffer.from(r.pdf, "base64") });
+  return out.stdout.toString();
+};
+const quickReady = has("latexmk") && has("pdftotext") && spawnSync("kpsewhich", ["mylatexformat.ltx"]).status === 0;
+const project = (key, extra = {}) => (files) =>
+  call("/latex", { engine: "latexmk", rootFile: "main.tex", buildKey: key.repeat(64), files: Object.entries(files).map(([path, text]) => ({ path, b64: b64(text) })), ...extra });
+const paper = (body, preamble = "") => `\\documentclass{article}\n\\usepackage{amsmath}\n${preamble}\n\\begin{document}\n${body}\n\\end{document}\n`;
+
+test("quick updates show the change and keep the numbers", { skip: !quickReady }, async () => {
+  const full = project("d"), quick = project("d", { quick: true });
+  const body = (word) => `${word}. See \\ref{two}.\n\\section{One}\n\\section{Two}\\label{two}\n`;
+  const unknown = { buildKey: `${Date.now()}`.padStart(64, "0"), quick: true };
+  assert.equal((await project("d", unknown)({ "main.tex": paper(body("Before")) })).needsFull, true);
+  await project("d", { fresh: true })({ "main.tex": paper(body("Before")) });
+  const first = await quick({ "main.tex": paper(body("After")) });
+  assert.equal(first.failed, false);
+  assert.match(pdfText(first), /After\. See 2\./);
+  assert.ok(first.synctex);
+
+  // A new section moves the numbers, so a full build has to follow.
+  const moved = paper(`\\section{Zero}\n${body("After")}`);
+  await quick({ "main.tex": paper(body("After")) });
+  const unsettled = await quick({ "main.tex": moved });
+  assert.equal(unsettled.settled, false);
+  assert.match(pdfText(await full({ "main.tex": moved })), /See 3\./);
+  assert.equal((await quick({ "main.tex": moved.replace("After", "Later") })).settled, true);
+
+  // Going back to the text of the last full build must not bring back the quick PDF.
+  const again = pdfText(await full({ "main.tex": moved }));
+  assert.match(again, /After/);
+  assert.doesNotMatch(again, /Later/);
+});
+
+test("quick updates survive a half-typed command and name the right line", { skip: !quickReady }, async () => {
+  const good = paper("Fine \\ref{a}.\n\\section{A}\\label{a}");
+  await project("e", { fresh: true })({ "main.tex": good });
+  const quick = project("e", { quick: true });
+  const bad = await quick({ "main.tex": paper("Fine \\ref{a}.\n\\section{A}\\label{a}\n\\section{Half") });
+  assert.equal(bad.failed, true);
+  assert.equal(bad.settled, false);
+  const wrong = await quick({ "main.tex": paper("Fine\n\\nosuch") });
+  assert.match(Buffer.from(wrong.log, "base64").toString(), /main\.tex:6: Undefined control sequence/);
+  const fixed = await quick({ "main.tex": good });
+  assert.equal(fixed.failed, false);
+  assert.match(pdfText(fixed), /Fine 1\./);
+});
+
+test("quick updates follow changes to the preamble and its files", { skip: !quickReady }, async () => {
+  const files = (word, extra = "") => ({ "main.tex": paper("\\hello", `\\usepackage{mine}${extra}`), "mine.sty": `\\newcommand{\\hello}{${word}}` });
+  await project("f", { fresh: true })(files("one"));
+  const quick = project("f", { quick: true });
+  assert.match(pdfText(await quick(files("one"))), /one/);
+  for (let i = 0; i < 3; i++) assert.match(pdfText(await quick(files("two"))), /two/);
+  for (let i = 0; i < 3; i++) assert.match(pdfText(await quick(files("two", "\\renewcommand{\\hello}{three}"))), /three/);
+});
+
+test("a stopped build ends and does not damage the next one", { skip: !quickReady }, async () => {
+  const good = paper("Good \\ref{a}.\n\\section{A}\\label{a}");
+  await project("9", { fresh: true })({ "main.tex": good });
+  const stop = new AbortController();
+  const loop = fetch(`http://127.0.0.1:${PORT}/latex`, {
+    method: "POST", signal: stop.signal,
+    headers: { "content-type": "application/json", "x-sandbox-token": TOKEN },
+    body: JSON.stringify({ engine: "latexmk", rootFile: "main.tex", buildKey: "9".repeat(64), files: [{ path: "main.tex", b64: b64(paper("\\loop\\iftrue\\repeat")) }] }),
+  }).catch(() => "stopped");
+  await sleep(1500);
+  stop.abort();
+  assert.equal(await loop, "stopped");
+  const started = Date.now();
+  assert.match(pdfText(await project("9", { quick: true })({ "main.tex": good })), /Good 1\./);
+  assert.ok(Date.now() - started < 10_000);
+});
+
+test("large files already in the build are sent as a checksum", { skip: !quickReady }, async () => {
+  const { createHash } = await import("node:crypto");
+  const text = "\\def\\big{yes}";
+  const send = (file) => call("/latex", { engine: "latexmk", rootFile: "main.tex", buildKey: "8".repeat(64), files: [{ path: "main.tex", b64: b64(paper("\\input{big}\\big")) }, file] });
+  const sum = { path: "big.tex", sha256: createHash("sha256").update(text).digest("hex") };
+  assert.equal((await send({ ...sum, sha256: "0".repeat(64) })).needsFiles, true);
+  await send({ path: "big.tex", b64: b64(text) });
+  assert.match(pdfText(await send(sum)), /yes/);
+});
+
 const terminal = async (files = []) => {
   const { sessionId } = await call("/term", { files });
   let since = 0;

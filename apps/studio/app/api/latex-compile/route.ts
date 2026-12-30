@@ -125,6 +125,9 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 15;
 const GUEST_RATE_WINDOW_MS = 60 * 60 * 1000;
 const GUEST_RATE_MAX_REQUESTS = 10;
+// "Update as I type" sends many small, cheap builds.
+const TYPING_MAX_REQUESTS = 90;
+const checkTypingRateLimit = createRateLimiter(RATE_WINDOW_MS, TYPING_MAX_REQUESTS);
 const checkRateLimit = createRateLimiter(RATE_WINDOW_MS, RATE_MAX_REQUESTS);
 const checkGuestRateLimit = createRateLimiter(GUEST_RATE_WINDOW_MS, GUEST_RATE_MAX_REQUESTS);
 
@@ -138,9 +141,16 @@ type CompileRequestPayload = {
   files?: CompileInputFile[];
   projectId?: string;
   clean?: boolean;
+  /** One fast pass over the last build, for updates while typing. */
+  quick?: boolean;
+  /** Sent by the editor itself, not by a press of Compile. */
+  auto?: boolean;
 };
 
 type SandboxLatexResult = {
+  needsFull?: boolean;
+  needsFiles?: boolean;
+  settled?: boolean;
   missingEngine?: boolean;
   failed?: boolean;
   pdf?: string | null;
@@ -315,17 +325,27 @@ async function tryAutoInstallMissingSty(sty: string): Promise<AutoInstallResult>
 
 const GENERATED_EXT = /\.(pdf|log|synctex\.gz|aux|fdb_latexmk|fls)$/i;
 
-async function collectFiles(dir: string, rootFile: string, prefix = ""): Promise<Array<{ path: string; b64: string }>> {
-  const out: Array<{ path: string; b64: string }> = [];
+// Pictures rarely change between builds, so a large file is first sent as a
+// checksum. The sandbox asks for the bytes when it does not have them.
+const CHECKSUM_MIN_BYTES = 64 * 1024;
+type SandboxFile = { path: string; b64?: string; sha256?: string };
+
+async function collectFiles(dir: string, rootFile: string, checksums: boolean, prefix = ""): Promise<SandboxFile[]> {
+  const out: SandboxFile[] = [];
   const rootBase = basename(rootFile).replace(/\.tex$/i, "");
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
-      out.push(...(await collectFiles(join(dir, entry.name), rootFile, rel)));
+      out.push(...(await collectFiles(join(dir, entry.name), rootFile, checksums, rel)));
     } else if (entry.isFile()) {
       // Our own copies of the last build's output are not project inputs.
       if (!prefix && entry.name.startsWith(`${rootBase}.`) && GENERATED_EXT.test(entry.name)) continue;
-      out.push({ path: rel, b64: (await readFile(join(dir, entry.name))).toString("base64") });
+      const bytes = await readFile(join(dir, entry.name));
+      out.push(
+        checksums && bytes.length >= CHECKSUM_MIN_BYTES
+          ? { path: rel, sha256: createHash("sha256").update(bytes).digest("hex") }
+          : { path: rel, b64: bytes.toString("base64") }
+      );
     }
   }
   return out;
@@ -339,21 +359,30 @@ async function compileWithEngine(
   rootFile: string,
   engine: LatexEngine,
   program: TexProgram,
-  persistent = false
-): Promise<{ pdfBytes: Buffer; warnings: string[]; problems: Problem[] }> {
+  { persistent = false, quick = false, signal }: { persistent?: boolean; quick?: boolean; signal?: AbortSignal } = {}
+): Promise<{ pdfBytes: Buffer; warnings: string[]; problems: Problem[]; quick: boolean; settled: boolean; failed: boolean }> {
   const pdfPath = join(tempDir, buildPdfOutputPath(rootFile));
   const marker = join(tempDir, ".sandbox-build");
   // Start again when the program changes: their helper files do not mix.
   const fresh = (await readFile(marker, "utf8").catch(() => null)) !== program;
-  const files = (await collectFiles(tempDir, rootFile)).filter((f) => f.path !== ".sandbox-build");
-  const result = await callSandbox<SandboxLatexResult>("/latex", {
-    engine: engine.name,
-    program,
-    rootFile,
-    files,
-    fresh,
-    buildKey: persistent ? createHash("sha256").update(tempDir).digest("hex") : undefined,
-  });
+  const send = async (asQuick: boolean, checksums: boolean) =>
+    callSandbox<SandboxLatexResult>("/latex", {
+      engine: engine.name,
+      program,
+      rootFile,
+      files: (await collectFiles(tempDir, rootFile, checksums)).filter((f) => f.path !== ".sandbox-build"),
+      fresh,
+      quick: asQuick,
+      buildKey: persistent ? createHash("sha256").update(tempDir).digest("hex") : undefined,
+    }, signal);
+  const checksums = persistent && !fresh;
+  let result = await send(quick, checksums);
+  if ("needsFiles" in result && result.needsFiles) result = await send(quick, false);
+  // Nothing to build on yet: make the first full build.
+  if ("needsFull" in result && result.needsFull) {
+    quick = false;
+    result = await send(false, false);
+  }
   if ("missingEngine" in result && result.missingEngine) {
     throw Object.assign(new Error(`${engine.name} is not installed in the sandbox.`), { code: "ENOENT", syscall: "spawn" });
   }
@@ -380,7 +409,7 @@ async function compileWithEngine(
     const pdfBytes = await readFile(pdfPath);
     const logData = await readMainLogIfAvailable(tempDir, rootFile);
     const warnings = engineError && logData ? diagnoseLatexErrors(logData.text) : [];
-    return { pdfBytes, warnings, problems: logData ? latexProblems(logData.text, rootFile) : [] };
+    return { pdfBytes, warnings, problems: logData ? latexProblems(logData.text, rootFile) : [], quick, settled: !quick || result.settled === true, failed: Boolean(result.failed) };
   } catch (error) {
     throw engineError ?? error;
   }
@@ -549,12 +578,10 @@ export async function POST(request: Request) {
   const forwarded = request.headers.get("x-forwarded-for");
   const ip = forwarded?.split(",")[0]?.trim() || "anonymous";
   const rateKey = userId ? `latex-compile:${userId}` : `latex-compile:guest:${ip}`;
-  const limited = userId
-    ? !checkRateLimit(rateKey)
-    : !checkGuestRateLimit(rateKey);
-  if (limited) {
-    return jsonError("Compile limit reached. Sign in for unlimited compiling.", 429);
-  }
+  // Guests are counted before the body is read; signed-in people after it, since
+  // updates while typing have their own, larger allowance.
+  const tooMany = () => jsonError("Compile limit reached. Sign in for unlimited compiling.", 429);
+  if (!userId && !checkGuestRateLimit(rateKey)) return tooMany();
 
   try {
     let payload: CompileRequestPayload;
@@ -587,6 +614,10 @@ export async function POST(request: Request) {
       );
       return jsonError("Compile payload could not be read.", 400);
     }
+
+  if (userId && !(payload.auto === true ? checkTypingRateLimit(rateKey) : checkRateLimit(rateKey))) {
+    return payload.auto === true ? jsonError("Updating again in a moment.", 429) : tooMany();
+  }
 
   const files = payload.files ?? [];
   if (!Array.isArray(files) || !files.length) {
@@ -622,14 +653,20 @@ export async function POST(request: Request) {
     }
   }
 
-  for (const engine of ENGINES) {
+  // Half-typed commands must not send Studio looking for packages to install.
+  const auto = payload.auto === true;
+  for (const engine of auto ? ENGINES.slice(0, 1) : ENGINES) {
     let tempDir: string | null = null;
     let tempDirPersistent = false;
     try {
       const persistent = engine.name === "latexmk" && usePersistentBuild;
       tempDir = await prepareCompileDir(files, rootFile, userId, payload.projectId, corruptFigures, persistent);
       tempDirPersistent = persistent;
-      const { pdfBytes, warnings, problems } = await compileWithEngine(tempDir, rootFile, engine, program, persistent);
+      const { pdfBytes, warnings, problems, quick, settled, failed } = await compileWithEngine(tempDir, rootFile, engine, program, {
+        persistent,
+        quick: persistent && payload.quick === true && !payload.clean,
+        signal: request.signal,
+      });
       const outputName = sanitizeFileName(buildPdfOutputPath(rootFile));
 
       const headers: Record<string, string> = {
@@ -638,6 +675,8 @@ export async function POST(request: Request) {
         "Cache-Control": "no-store",
         "X-Latex-Engine": engineLabel(engine, program),
       };
+      if (failed) headers["X-Latex-Failed"] = "1";
+      if (quick) headers["X-Latex-Quick"] = settled ? "settled" : "unsettled";
       if (warnings.length) {
         headers["X-Latex-Warnings"] = headerSafe(warnings.join(" | "));
       }
@@ -645,6 +684,7 @@ export async function POST(request: Request) {
 
       return new Response(new Uint8Array(pdfBytes), { status: 200, headers });
     } catch (error) {
+      if (request.signal.aborted) return jsonError("Compile stopped.", 499);
       if (tempDir && !lastLogData) {
         lastLogData = await readMainLogIfAvailable(tempDir, rootFile);
       }
@@ -676,7 +716,7 @@ export async function POST(request: Request) {
       }
 
       const missingSty = extractMissingStyName(detail);
-      if (missingSty && !autoInstallAttempts.has(missingSty)) {
+      if (missingSty && !auto && !autoInstallAttempts.has(missingSty)) {
         autoInstallAttempts.add(missingSty);
         const installResult = await tryAutoInstallMissingSty(missingSty);
 

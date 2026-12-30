@@ -1567,6 +1567,7 @@ body[data-studio-editor="true"] footer {
 }
 
 .studio-pdf-page {
+  flex: none;
   box-shadow: none;
   border-radius: 2px;
   background: #ffffff;
