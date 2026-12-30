@@ -76,7 +76,7 @@ function switchTo(draft: SetupDraft, way: Way): SetupDraft {
 }
 
 /** A number box that lets people type freely. Empty is NaN, or null when that is allowed. */
-function NumberBox({ value, onChange, label, suffix }: { value: number | null; onChange: (n: number) => void; label: string; suffix?: string }) {
+export function NumberBox({ value, onChange, label, suffix }: { value: number | null; onChange: (n: number) => void; label: string; suffix?: string }) {
   const show = (v: number | null) => (v == null || Number.isNaN(v) ? "" : String(v));
   const read = (t: string) => (t.trim() ? Number(t.replace(",", ".")) : NaN);
   const [text, setText] = useState(show(value));

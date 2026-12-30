@@ -9,11 +9,14 @@ import type { Assignment } from "@/lib/assignment-store";
 import type { Exercise } from "@/lib/assignments";
 import { formatDue } from "@/lib/due";
 
-type Listed = Assignment & { total: number; solved: number; sitting: "none" | "writing" | "done"; state: "upcoming" | "open" | "late" | "closed" };
+type Listed = Assignment & { total: number; solved: number; score: number | null; sitting: "none" | "writing" | "done"; state: "upcoming" | "open" | "late" | "closed" };
 type LibraryExercise = Exercise & { statement: string; difficulty: string };
-type Draft = { id: number | null; title: string; opensAt: string; dueAt: string; allowLate: boolean; partMarks: boolean; timed: boolean; minutes: string; exerciseIds: number[] };
+type Draft = {
+  id: number | null; kind: Assignment["kind"]; instructions: string; maxMarks: string; title: string; opensAt: string; dueAt: string;
+  allowLate: boolean; partMarks: boolean; timed: boolean; minutes: string; exerciseIds: number[];
+};
 
-const EMPTY: Draft = { id: null, title: "", opensAt: "", dueAt: "", allowLate: false, partMarks: true, timed: false, minutes: "60", exerciseIds: [] };
+const EMPTY: Draft = { id: null, kind: "code", instructions: "", maxMarks: "100", title: "", opensAt: "", dueAt: "", allowLate: false, partMarks: true, timed: false, minutes: "60", exerciseIds: [] };
 const FIELD = "w-full rounded-md border border-input bg-background p-2 text-sm";
 const languageName = (l: string) => (l === "cpp" ? "C++" : "Python");
 
@@ -33,19 +36,30 @@ function when(a: Listed): string {
   return `${a.state === "late" ? "Late, was due" : "Due"} ${formatDue(a.dueAt)}`;
 }
 
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** What is in it, for whoever marks it. */
+function contents(a: Listed): string {
+  if (a.kind === "report") return `Report, out of ${a.maxMarks}`;
+  return `${a.timeLimitMinutes !== null ? `${plural(a.timeLimitMinutes, "minute")}, ` : ""}${plural(a.total, "exercise")}`;
+}
 /** What a student reads after the date. A test says nothing of marks until it closes. */
 function progress(a: Listed): string {
+  if (a.kind === "report") return a.score != null ? `Marked: ${a.score} out of ${a.maxMarks}` : a.solved ? "Report handed in" : "Report, not handed in yet";
   if (a.timeLimitMinutes === null) return `${a.solved} of ${a.total} solved`;
   if (a.sitting === "writing") return "Your time is running";
-  if (a.sitting === "none") return a.state === "closed" ? "You didn't take it" : `${a.timeLimitMinutes} minute${a.timeLimitMinutes === 1 ? "" : "s"} once you start`;
+  if (a.sitting === "none") return a.state === "closed" ? "You didn't take it" : `${plural(a.timeLimitMinutes, "minute")} once you start`;
   return a.state === "closed" ? `${a.solved} of ${a.total} solved` : "Handed in";
 }
 function openLabel(a: Listed): string {
+  if (a.kind === "report") return a.solved || a.state === "closed" ? "View" : "Hand in";
   if (a.timeLimitMinutes !== null) return a.sitting === "writing" ? "Continue" : a.state === "open" && a.sitting === "none" ? "Start" : "View";
   return a.state === "closed" ? "View" : a.solved ? "Continue" : "Start";
 }
 
-export default function CourseAssignmentsPanel({ courseId, isTeacher }: { courseId: number; isTeacher: boolean }) {
+export default function CourseAssignmentsPanel({ courseId, isTeacher, isAssistant = false }: { courseId: number; isTeacher: boolean; isAssistant?: boolean }) {
+  // Assistants mark reports, but do code assignments the way students see them.
+  const marks = (a: Listed) => isTeacher || (isAssistant && a.kind === "report");
   const [items, setItems] = useState<Listed[] | null>(null);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -72,7 +86,7 @@ export default function CourseAssignmentsPanel({ courseId, isTeacher }: { course
     const json = await res.json().catch(() => null);
     if (!res.ok) return showToast(json?.error || "Could not open the assignment.", "error");
     setDraft({
-      id: a.id, title: a.title, opensAt: toField(a.opensAt), dueAt: toField(a.dueAt), allowLate: a.allowLate, partMarks: a.partMarks,
+      id: a.id, kind: a.kind, instructions: a.instructions, maxMarks: String(a.maxMarks ?? 100), title: a.title, opensAt: toField(a.opensAt), dueAt: toField(a.dueAt), allowLate: a.allowLate, partMarks: a.partMarks,
       timed: a.timeLimitMinutes !== null, minutes: String(a.timeLimitMinutes ?? 60),
       exerciseIds: json.exercises.map((e: { id: number }) => e.id),
     });
@@ -105,7 +119,7 @@ export default function CourseAssignmentsPanel({ courseId, isTeacher }: { course
       ) : null}
       {error ? <p className="text-xs text-destructive">{error}</p>
         : items === null ? <p className="text-xs text-muted-foreground">Loading…</p>
-        : !items.length ? (draft ? null : <p className="text-xs text-muted-foreground">{isTeacher ? "No assignments yet. Create one and it is marked for you." : "No assignments yet."}</p>)
+        : !items.length ? (draft ? null : <p className="text-xs text-muted-foreground">{isTeacher ? "No assignments yet. Set code exercises that are marked for you, or a report to mark on screen." : "No assignments yet."}</p>)
         : (
           <ul className="flex flex-col gap-2">
             {items.map((a) => (
@@ -113,7 +127,7 @@ export default function CourseAssignmentsPanel({ courseId, isTeacher }: { course
                 <div className="min-w-0">
                   <p className="text-sm font-semibold">{a.title}{a.timeLimitMinutes !== null ? <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-xs font-medium">Timed test</span> : null}</p>
                   <p className="text-xs text-muted-foreground">
-                    {when(a)} · {isTeacher ? `${a.timeLimitMinutes !== null ? `${a.timeLimitMinutes} minutes, ` : ""}${a.total} exercise${a.total === 1 ? "" : "s"}` : progress(a)}
+                    {when(a)} · {marks(a) ? contents(a) : progress(a)}
                   </p>
                 </div>
                 <div className="flex items-center gap-1">
@@ -124,7 +138,7 @@ export default function CourseAssignmentsPanel({ courseId, isTeacher }: { course
                     </>
                   ) : null}
                   <a href={`/course/${courseId}/assignment/${a.id}`} className="inline-flex h-8 items-center rounded-md border border-input px-3 text-sm font-medium hover:bg-muted">
-                    {isTeacher ? "See the class" : openLabel(a)}
+                    {marks(a) ? "See the class" : openLabel(a)}
                   </a>
                 </div>
               </li>
@@ -178,7 +192,7 @@ function AssignmentForm({ courseId, initial, onClose, onSaved }: { courseId: num
       const res = await fetch("/api/courses/assignments", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "save", courseId, ...draft, timeLimitMinutes: draft.timed ? Number(draft.minutes) || 0 : null, opensAt: fromField(draft.opensAt), dueAt: fromField(draft.dueAt) }),
+        body: JSON.stringify({ action: "save", courseId, ...draft, maxMarks: Number(draft.maxMarks), timeLimitMinutes: timed ? Number(draft.minutes) || 0 : null, opensAt: fromField(draft.opensAt), dueAt: fromField(draft.dueAt) }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) return setError(json?.error || "Could not save the assignment.");
@@ -191,11 +205,21 @@ function AssignmentForm({ courseId, initial, onClose, onSaved }: { courseId: num
     }
   }
 
+  const report = draft.kind === "report";
+  const timed = draft.timed && !report;
   return (
     <div className="flex flex-col gap-4 rounded-lg border border-input p-4">
+      {draft.id === null ? (
+        <fieldset className="flex flex-wrap gap-x-6 gap-y-2">
+          <legend className="mb-1.5 text-sm font-medium">What do students hand in?</legend>
+          {([["code", "Code exercises, marked by Studio"], ["report", "A report or paper, marked by you"]] as const).map(([kind, label]) => (
+            <label key={kind} className="flex min-h-6 items-center gap-2 text-sm"><input type="radio" name="a-kind" checked={draft.kind === kind} onChange={() => set({ kind })} />{label}</label>
+          ))}
+        </fieldset>
+      ) : null}
       <div className="space-y-1.5">
         <Label htmlFor="a-title">Name</Label>
-        <Input id="a-title" value={draft.title} onChange={(e) => set({ title: e.target.value })} placeholder="e.g. Practical 3: loops" />
+        <Input id="a-title" value={draft.title} onChange={(e) => set({ title: e.target.value })} placeholder={report ? "e.g. Project report" : "e.g. Practical 3: loops"} />
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
@@ -207,28 +231,43 @@ function AssignmentForm({ courseId, initial, onClose, onSaved }: { courseId: num
           <Input id="a-due" type="datetime-local" value={draft.dueAt} onChange={(e) => set({ dueAt: e.target.value })} />
         </div>
       </div>
-      <div className="flex flex-col gap-2">
-        <label className="flex min-h-6 items-start gap-2 text-sm">
-          <input type="checkbox" className="mt-1" checked={draft.timed} onChange={(e) => set({ timed: e.target.checked })} />
-          <span>
-            Make this a timed test
-            <span className="block text-xs text-muted-foreground">Each student gets a countdown and their own order of questions. Their work is handed in when the time is up.</span>
-          </span>
-        </label>
-        {draft.timed ? (
-          <div className="ml-6 space-y-1.5">
-            <Label htmlFor="a-minutes">Minutes for each student</Label>
-            <Input id="a-minutes" type="number" min={1} max={600} className="w-28" value={draft.minutes} onChange={(e) => set({ minutes: e.target.value })} />
-            <p className="text-xs text-muted-foreground">A student may start at any moment until it closes, but never writes past the closing time. Before it opens they see its name and time, not the questions. Marks are shown after it closes. You can give anyone extra time from the class page.</p>
-          </div>
-        ) : null}
-      </div>
-      {draft.timed ? null : (
+      {report ? null : (
+        <div className="flex flex-col gap-2">
+          <label className="flex min-h-6 items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={draft.timed} onChange={(e) => set({ timed: e.target.checked })} />
+            <span>
+              Make this a timed test
+              <span className="block text-xs text-muted-foreground">Each student gets a countdown and their own order of questions. Their work is handed in when the time is up.</span>
+            </span>
+          </label>
+          {draft.timed ? (
+            <div className="ml-6 space-y-1.5">
+              <Label htmlFor="a-minutes">Minutes for each student</Label>
+              <Input id="a-minutes" type="number" min={1} max={600} className="w-28" value={draft.minutes} onChange={(e) => set({ minutes: e.target.value })} />
+              <p className="text-xs text-muted-foreground">A student may start at any moment until it closes, but never writes past the closing time. Before it opens they see its name and time, not the questions. Marks are shown after it closes. You can give anyone extra time from the class page.</p>
+            </div>
+          ) : null}
+        </div>
+      )}
+      {timed ? null : (
         <label className="flex min-h-6 items-center gap-2 text-sm">
           <input type="checkbox" checked={draft.allowLate} onChange={(e) => set({ allowLate: e.target.checked })} />
           Accept work after the deadline and mark it as late
         </label>
       )}
+      {report ? (
+        <>
+          <div className="space-y-1.5">
+            <Label htmlFor="a-instructions">Instructions</Label>
+            <textarea id="a-instructions" rows={5} className={FIELD} value={draft.instructions} onChange={(e) => set({ instructions: e.target.value })} placeholder="What to write about, how long it should be, and what you look for." />
+            <p className="text-xs text-muted-foreground">Students hand in a PDF, or a LaTeX project from Studio.</p>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="a-max">Marked out of</Label>
+            <Input id="a-max" className="w-28" type="number" min={1} max={1000} value={draft.maxMarks} onChange={(e) => set({ maxMarks: e.target.value })} />
+          </div>
+        </>
+      ) : <>
       <label className="flex min-h-6 items-start gap-2 text-sm">
         <input type="checkbox" className="mt-1" checked={draft.partMarks} onChange={(e) => set({ partMarks: e.target.checked })} />
         <span>
@@ -292,9 +331,10 @@ function AssignmentForm({ courseId, initial, onClose, onSaved }: { courseId: num
           </>
         )}
       </div>
+      </>}
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
       <div className="flex gap-2">
-        <Button onClick={() => void save()} disabled={busy || writing}>{busy ? "Saving…" : draft.timed ? "Save test" : "Save assignment"}</Button>
+        <Button onClick={() => void save()} disabled={busy || (writing && !report)}>{busy ? "Saving…" : timed ? "Save test" : "Save assignment"}</Button>
         <Button variant="outline" onClick={onClose}>Cancel</Button>
       </div>
     </div>

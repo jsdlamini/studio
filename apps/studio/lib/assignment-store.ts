@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { db, ensureMigrated } from "@/lib/db";
 import { exerciseTitle, MIN_COMPARABLE_LENGTH, normalizeCode, windowState, type Exercise, type Student, type WorkRow } from "@/lib/assignments";
 import { gradeIoSubmission, seedChallenges, type HiddenTest } from "@/lib/challenges";
+import { removeReportFiles } from "@/lib/report-files";
 import { getEmailsForUsers } from "@/lib/user-roles";
 
 export type Assignment = {
@@ -13,6 +14,13 @@ export type Assignment = {
   dueAt: string | null;
   allowLate: boolean;
   partMarks: boolean;
+  /** report: students hand in a PDF, and a person marks it. */
+  kind: "code" | "report";
+  /** What to write about, and what a report is marked out of. */
+  instructions: string;
+  maxMarks: number | null;
+  /** The column of the marks table it was last sent to, such as "test:1". */
+  markItem: string | null;
   /** Set for a timed test, empty for an ordinary assignment. */
   timeLimitMinutes: number | null;
   /** When the course itself closes, which ends every assignment. */
@@ -21,6 +29,7 @@ export type Assignment = {
 
 const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
 const COLUMNS = `ps.id, ps.course_id, ps.title, ps.opens_at, ps.due_at, ps.allow_late, ps.part_marks, ps.time_limit_minutes,
+  ps.kind, ps.instructions, ps.max_marks, ps.mark_item,
   (SELECT co.closes_at FROM wiserfiles_courses co WHERE co.id = ps.course_id) AS course_closes_at`;
 
 /** Where an assignment stands, counting the course's own last day. */
@@ -36,6 +45,10 @@ function toAssignment(r: Record<string, unknown>): Assignment {
     dueAt: iso(r.due_at),
     allowLate: Boolean(r.allow_late),
     partMarks: Boolean(r.part_marks),
+    kind: r.kind === "report" ? "report" : "code",
+    instructions: String(r.instructions ?? ""),
+    maxMarks: r.max_marks == null ? null : Number(r.max_marks),
+    markItem: r.mark_item == null ? null : String(r.mark_item),
     timeLimitMinutes: r.time_limit_minutes == null ? null : Number(r.time_limit_minutes),
     courseClosesAt: iso(r.course_closes_at),
   };
@@ -102,6 +115,8 @@ export type AssignmentInput = {
   partMarks: boolean;
   timeLimitMinutes?: number | null;
   exerciseIds: number[];
+  /** Only for a report. What an assignment is stays as it was created. */
+  report?: { instructions: string; maxMarks: number };
 };
 
 /** Create (id null) or update. Exercises from another course are refused. */
@@ -119,15 +134,20 @@ export async function saveAssignment(courseId: number, userId: string, id: numbe
     if (id) await refuseIfStarted(client, id, a.exerciseIds, limit !== null);
     const saved = id
       ? await client.query(
-          `UPDATE wiserfiles_problem_sets SET title = $3, opens_at = $4, due_at = $5, allow_late = $6, part_marks = $7, time_limit_minutes = $8 WHERE id = $1 AND course_id = $2 RETURNING id`,
-          [id, courseId, a.title, a.opensAt, a.dueAt, a.allowLate, a.partMarks, limit]
+          `UPDATE wiserfiles_problem_sets SET title = $3, opens_at = $4, due_at = $5, allow_late = $6, part_marks = $7, time_limit_minutes = $8 WHERE id = $1 AND course_id = $2 AND kind = $9 RETURNING id`,
+          [id, courseId, a.title, a.opensAt, a.dueAt, a.allowLate, a.partMarks, limit, a.report ? "report" : "code"]
         )
       : await client.query(
-          `INSERT INTO wiserfiles_problem_sets (course_id, created_by, title, opens_at, due_at, allow_late, part_marks, time_limit_minutes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-          [courseId, userId, a.title, a.opensAt, a.dueAt, a.allowLate, a.partMarks, limit]
+          `INSERT INTO wiserfiles_problem_sets (course_id, created_by, title, opens_at, due_at, allow_late, part_marks, time_limit_minutes, kind) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+          [courseId, userId, a.title, a.opensAt, a.dueAt, a.allowLate, a.partMarks, limit, a.report ? "report" : "code"]
         );
     if (!saved.rows.length) throw new Error("Assignment not found.");
     const savedId = Number(saved.rows[0].id);
+    if (a.report) {
+      const over = await client.query(`SELECT COUNT(*)::int AS n FROM wiserfiles_reports WHERE problem_set_id = $1 AND score > $2`, [savedId, a.report.maxMarks]);
+      if (Number(over.rows[0].n)) throw new Error(`Some reports already have more than ${a.report.maxMarks} marks. Change those first.`);
+      await client.query(`UPDATE wiserfiles_problem_sets SET instructions = $2, max_marks = $3 WHERE id = $1`, [savedId, a.report.instructions, a.report.maxMarks]);
+    }
     await client.query(`DELETE FROM wiserfiles_problem_set_challenges WHERE problem_set_id = $1`, [savedId]);
     await client.query(
       `INSERT INTO wiserfiles_problem_set_challenges (problem_set_id, challenge_id, position)
@@ -158,7 +178,9 @@ async function refuseIfStarted(client: PoolClient, id: number, exerciseIds: numb
 }
 
 export async function deleteAssignment(courseId: number, id: number) {
+  const reports = await db.query(`SELECT r.id, r.version FROM wiserfiles_reports r JOIN wiserfiles_problem_sets ps ON ps.id = r.problem_set_id WHERE ps.id = $1 AND ps.course_id = $2`, [id, courseId]);
   await db.query(`DELETE FROM wiserfiles_problem_sets WHERE id = $1 AND course_id = $2`, [id, courseId]);
+  for (const r of reports.rows) await removeReportFiles(courseId, Number(r.id), Number(r.version));
 }
 
 /** A course's assignments with this person's own progress. Students don't see
@@ -169,7 +191,10 @@ export async function listAssignments(courseIds: number[], userId: string, inclu
   if (!courseIds.length) return [];
   const r = await db.query(
     `SELECT ${COLUMNS},
-            (SELECT COUNT(*)::int FROM wiserfiles_problem_set_challenges x WHERE x.problem_set_id = ps.id) AS total,
+            -- A report is one thing to do, done once it is handed in.
+            CASE WHEN ps.kind = 'report' THEN 1 ELSE (SELECT COUNT(*)::int FROM wiserfiles_problem_set_challenges x WHERE x.problem_set_id = ps.id) END AS total,
+            (SELECT COUNT(*)::int FROM wiserfiles_reports r WHERE r.problem_set_id = ps.id AND r.user_id = $2 AND NOT r.reopened) AS handed_in,
+            (SELECT r.score FROM wiserfiles_reports r WHERE r.problem_set_id = ps.id AND r.user_id = $2 AND r.returned_at IS NOT NULL AND NOT r.reopened) AS returned_score,
             (SELECT COUNT(*)::int FROM wiserfiles_assignment_work w
               JOIN wiserfiles_problem_set_challenges x ON x.problem_set_id = w.problem_set_id AND x.challenge_id = w.challenge_id
               WHERE w.problem_set_id = ps.id AND w.user_id = $2 AND w.tests_total > 0 AND w.best_passed = w.tests_total) AS solved,
@@ -184,7 +209,11 @@ export async function listAssignments(courseIds: number[], userId: string, inclu
     const a = toAssignment(x);
     const state = assignmentState(a, Date.now());
     const hidden = a.timeLimitMinutes !== null && !includeUpcoming && state !== "closed";
-    return { ...a, total: Number(x.total), solved: hidden ? 0 : Number(x.solved), state, sitting: (x.sitting ?? "none") as "none" | "writing" | "done" };
+    return {
+      ...a, state, total: Number(x.total), solved: hidden ? 0 : Number(a.kind === "report" ? x.handed_in : x.solved),
+      score: x.returned_score == null ? null : Number(x.returned_score),
+      sitting: (x.sitting ?? "none") as "none" | "writing" | "done",
+    };
   });
 }
 

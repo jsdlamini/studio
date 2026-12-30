@@ -195,7 +195,7 @@ export default function CourseDashboard({
           <section id="assignments" className="scroll-mt-6">
             <Card className="overflow-hidden">
               <CardContent className="p-4 md:p-5">
-                <CourseAssignmentsPanel courseId={course.id} isTeacher={isTeacher} />
+                <CourseAssignmentsPanel courseId={course.id} isTeacher={isTeacher} isAssistant={role === "assistant"} />
               </CardContent>
             </Card>
           </section>
