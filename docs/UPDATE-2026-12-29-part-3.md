@@ -1,5 +1,8 @@
 # Third update of 29 December 2026: instructions for the Pi agent
 
+> **Replaced by `docs/UPDATE-2026-12-30.md`. Do not run this file.** `main` now holds pull requests 32 and 33 too, and 33
+> changes the database. If you have already run this file, that is fine: the new one covers both cases.
+
 Deploy the current `main` to the server. This file covers pull requests 23 to 30. It continues from the second update
 (`docs/UPDATE-2026-12-29-part-2.md`, pull requests 2 to 19), which should already be running. Step 1 checks that.
 
