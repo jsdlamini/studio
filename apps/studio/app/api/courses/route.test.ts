@@ -23,6 +23,8 @@ vi.mock("@/lib/user-roles", () => ({
   getUserRole: getUserRoleMock,
 }));
 
+const binCourseMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/bin", () => ({ binCourse: binCourseMock }));
 vi.mock("@/lib/groups-store", () => ({ createGroupSet: vi.fn(async () => 0) }));
 vi.mock("@/lib/course-enrolment", () => ({ claimClassListPlaces: async () => 0 }));
 
@@ -203,26 +205,16 @@ describe("courses route update", () => {
 });
 
 describe("courses route delete", () => {
-  it("deletes the cohort before the course, gated by confirmation", async () => {
-    dbQueryMock
-      .mockResolvedValueOnce({ rows: [{ id: 7 }] }) // existence check
-      .mockResolvedValueOnce({ rows: [], rowCount: 1 }) // DELETE cohorts
-      .mockResolvedValueOnce({ rows: [], rowCount: 1 }); // DELETE course
+  it("puts the course in the bin, gated by confirmation", async () => {
+    dbQueryMock.mockResolvedValueOnce({ rows: [{ id: 7 }] }); // existence check
+    binCourseMock.mockResolvedValue(true);
 
     const res = await POST(postRequest({ action: "delete", courseId: 7, confirm: true }));
-    const data = await res.json();
 
     expect(res.status).toBe(200);
-    expect(data.ok).toBe(true);
+    expect((await res.json()).ok).toBe(true);
     expect(isCourseTeacherMock).toHaveBeenCalledWith("teacher1", 7);
-
-    const sqls = dbQueryMock.mock.calls.map((c) => c[0]);
-    const cohortDelete = sqls.findIndex((s) => s.includes("DELETE FROM wiserfiles_cohorts"));
-    const courseDelete = sqls.findIndex((s) => s.includes("DELETE FROM wiserfiles_courses"));
-    expect(cohortDelete).toBeGreaterThanOrEqual(0);
-    expect(courseDelete).toBeGreaterThanOrEqual(0);
-    // Cohort (and its cascading enrollments) must go before the course itself.
-    expect(cohortDelete).toBeLessThan(courseDelete);
+    expect(binCourseMock).toHaveBeenCalledWith(7, "teacher1");
   });
 
   it("requires confirm: true", async () => {
@@ -239,7 +231,7 @@ describe("courses route delete", () => {
     const res = await POST(postRequest({ action: "delete", courseId: 7, confirm: true }));
 
     expect(res.status).toBe(403);
-    expect(dbQueryMock.mock.calls.some((c) => c[0].includes("DELETE FROM wiserfiles_courses"))).toBe(false);
+    expect(binCourseMock).not.toHaveBeenCalled();
   });
 
   it("returns 404 for an unknown course", async () => {

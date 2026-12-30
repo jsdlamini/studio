@@ -1,21 +1,12 @@
 import { auth } from "@clerk/nextjs/server";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { dirname, join, normalize } from "node:path";
+import { dirname, join } from "node:path";
+import { ASSETS_ROOT, sanitizeRelPath } from "@/lib/asset-folder";
 import { decodeAssetContent } from "@/lib/latex-diagnostics";
 import { isBinaryAssetPath } from "@/lib/project-assets";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const ASSETS_ROOT = process.env.PROJECT_ASSETS_DIR || "/app/data/assets";
-
-function sanitizeRelPath(value: string): string {
-  const parts = normalize(value)
-    .replace(/\\/g, "/")
-    .split("/")
-    .filter((p) => p && p !== "." && p !== "..");
-  return parts.join("/");
-}
 
 function jsonError(message: string, status: number) {
   return Response.json({ error: message }, { status });

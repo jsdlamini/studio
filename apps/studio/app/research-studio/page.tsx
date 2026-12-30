@@ -6,6 +6,10 @@ import { showToast } from "@wiserfiles/ui/toast";
 import CommandPalette from "@/components/command-palette";
 import { trackEvent } from "@/components/analytics";
 import JSZip from "jszip";
+import { projectZip, repairPicture } from "@/lib/project-zip";
+import { useSharedFiles } from "@/components/use-shared-files";
+import Bin from "@/components/bin";
+import SharingDialog from "@/components/sharing-dialog";
 import "katex/dist/katex.min.css";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
@@ -1772,6 +1776,7 @@ export default function ResearchStudioPage() {
   // The account's list of projects. The files of a project come when it opens.
   const [listAttempt, setListAttempt] = useState(0);
   const deletedProjectsRef = useRef(new Set<string>());
+  const [binChanged, setBinChanged] = useState(0);
   const [openingProjectId, setOpeningProjectId] = useState("");
   const openingRef = useRef<{ id: string; done: Promise<SavedProjectData | null> } | null>(null);
   const [synctexRecords, setSynctexRecords] = useState<SynctexRecord[]>([]);
@@ -2192,6 +2197,31 @@ export default function ResearchStudioPage() {
       es?.close();
     };
   }, [userId, activeProjectId, activePath]);
+
+  // Files that others add to a shared project, or delete from it.
+  const sharedFilesSync = useSharedFiles({
+    projectId: userId && workspaceScreen === "editor" && projectName && projectEntries.length ? activeProjectId : "",
+    entries: projectEntries,
+    savedAt: () => (openedRef.current.projectId === activeProjectId ? openedRef.current.updatedAt : ""),
+    agreedText: (path) => syncedDocsRef.current[`${activeProjectId}:${path}`]?.text,
+    onAccess: (access) => setCurrentAccessLevel(access === "owner" ? "admin" : access),
+    onChange: (change, { added, removed }) => {
+      for (const path of [...added, ...removed]) delete syncedDocsRef.current[`${activeProjectId}:${path}`];
+      setProjectEntries((current) => change(current));
+      if (removed.includes(selectedPath)) {
+        const next = change(projectEntries).filter((e) => e.kind === "file");
+        setSelectedPath((next.find((e) => /^main\.(tex|py|cpp)$/.test(e.path)) ?? next[0])?.path ?? "main.tex");
+      }
+      const names = (paths: string[]) => `${paths.slice(0, 2).join(", ")}${paths.length > 2 ? ` and ${paths.length - 2} more` : ""}`;
+      const say = [added.length ? `Added by a partner: ${names(added)}.` : "", removed.length ? `Deleted by a partner: ${names(removed)}.` : ""].filter(Boolean).join(" ");
+      if (say) setCompileNotice(say);
+    },
+    onRemoved: () => {
+      setCompileNotice("You no longer have access to the shared project. This is your own copy.");
+      showToast("You no longer have access to the shared project. This is your own copy.", "error");
+    },
+    onProblem: (message) => showToast(message, "error"),
+  });
 
   // Document outline: extract LaTeX section headings for the structure sidebar.
   const documentOutline = useMemo(() => {
@@ -3184,7 +3214,7 @@ export default function ResearchStudioPage() {
 
   function queueServerProjectDeletion(projectId: string) {
     if (!userId || accountSyncUnavailable) return;
-    void deleteProjectSnapshotFromServer(projectId).catch((error) => {
+    void deleteProjectSnapshotFromServer(projectId).then(() => setBinChanged((n) => n + 1)).catch((error) => {
       const message = error instanceof Error ? error.message : "Could not delete this project from your account.";
       if (isAccountSyncUnavailableMessage(message)) {
         setAccountSyncUnavailable(true);
@@ -3838,12 +3868,6 @@ export default function ResearchStudioPage() {
   }, [userId, newProjectOpen]);
 
   const [collaborateOpen, setCollaborateOpen] = useState(false);
-  const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteAccess, setInviteAccess] = useState<"read" | "write" | "admin">("write");
-  const [invites, setInvites] = useState<Array<{ id: string; shared_with_email: string; access_level: string }>>([]);
-  const [invitesLoading, setInvitesLoading] = useState(false);
-  const [inviteBusy, setInviteBusy] = useState(false);
-  const [shareBusy, setShareBusy] = useState(false);
   const [pushProgress, setPushProgress] = useState<number | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [challengesOpen, setChallengesOpen] = useState(false);
@@ -4751,6 +4775,7 @@ export default function ResearchStudioPage() {
     setActiveProjectId(saved.id);
     setProjectName(saved.name);
     setProjectEntries(openEntries(saved));
+    setCurrentAccessLevel("write"); // Until the account says otherwise, below.
     setSelectedPath(saved.selectedPath || "main.tex");
     setAddFileError("");
     setCompileBusy(false);
@@ -4803,7 +4828,7 @@ export default function ResearchStudioPage() {
     if (!target) return;
     const confirmed = await confirmModal(
       "Delete project?",
-      `Delete saved project "${target.name}"? This cannot be undone.`,
+      userId ? `You can put "${target.name}" back for 30 days, from Deleted projects. After that it is gone for good.` : `Delete saved project "${target.name}"? This cannot be undone.`,
       "Delete",
       true
     );
@@ -6191,77 +6216,29 @@ export default function ResearchStudioPage() {
     applyEditorUpdate(nextText, cursor, cursor);
   }
 
-  async function loadCollaborateInvites() {
-    setInvitesLoading(true);
-    try {
-      const res = await fetch(`/api/project-invites?projectId=${encodeURIComponent(activeProjectId)}`);
-      const data = await res.json();
-      setInvites(Array.isArray(data.invites) ? data.invites : []);
-    } catch {
-      setInvites([]);
-    } finally {
-      setInvitesLoading(false);
-    }
-  }
-
   function openCollaborateDialog() {
     if (!activeProjectId) return;
-    setInviteEmail("");
-    setInviteAccess("write");
     setCollaborateOpen(true);
-    void loadCollaborateInvites();
   }
 
-  async function copyShareLink() {
-    setShareBusy(true);
-    try {
-      const snapshot = buildCurrentProjectSnapshot();
-      const res = await fetch("/api/share-project", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectData: snapshot }) });
-      const { shareId } = await res.json();
-      await navigator.clipboard.writeText(`${window.location.origin}/research-studio?share=${shareId}`);
-      setCompileNotice("Share link copied! Anyone with this link can view and copy your project.");
-      showToast("Share link copied", "success");
-    } catch {
-      setCompileNotice("Could not create share link.");
-    } finally {
-      setShareBusy(false);
+  /** Someone who may only read can carry on by themselves, in a project of their own. */
+  function copySharedProject() {
+    const copy = buildCurrentProjectSnapshot({ id: makeProjectId(), name: `${projectName} (copy)` });
+    copy.githubRepo = "";
+    copy.githubPushed = {};
+    persistProjectSnapshot(copy);
+    queueServerProjectSync(copy);
+    if (userId) {
+      const pictures = copy.entries.filter((e) => e.kind === "file" && isBinaryAssetPath(e.path) && e.content).map((e) => ({ path: e.path, content: e.content }));
+      void uploadProjectAssets(copy.id, pictures).catch(() => showToast("Some pictures could not be copied. Add them again.", "error"));
     }
-  }
-
-  async function sendInvite() {
-    const email = inviteEmail.trim();
-    if (!email) { setCompileNotice("Enter an email address."); return; }
-    setInviteBusy(true);
-    try {
-      const snapshot = buildCurrentProjectSnapshot();
-      const shareRes = await fetch("/api/share-project", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectData: snapshot, accessLevel: inviteAccess }) });
-      const shareData = await shareRes.json();
-      const shareId = shareData?.shareId || "";
-      const res = await fetch("/api/project-invites", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId: activeProjectId, projectName, email, accessLevel: inviteAccess, shareId }) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setCompileNotice(data.error || "Could not send invitation.");
-        showToast(data.error || "Could not send invitation.", "error");
-      } else if (data.emailSent === false) {
-        setCompileNotice(`Invite saved, but email failed: ${data.emailError || "unknown error"}`);
-        showToast("Invite saved, but email failed to send.", "error");
-      } else {
-        setCompileNotice(`Invitation email sent to ${email} (${inviteAccess} access).`);
-        showToast(`Email sent to ${email}`, "success");
-        trackStudioEvent("invite-send", inviteAccess);
-        setInviteEmail("");
-        void loadCollaborateInvites();
-      }
-    } catch {
-      setCompileNotice("Could not send invitation.");
-    } finally {
-      setInviteBusy(false);
-    }
-  }
-
-  async function revokeInvite(id: string) {
-    await fetch(`/api/project-invites?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-    void loadCollaborateInvites();
+    setGithubRepo("");
+    setGithubPushed({});
+    setActiveProjectId(copy.id);
+    setProjectName(copy.name);
+    setProjectEntries(openEntries(copy));
+    setCurrentAccessLevel("write");
+    showToast(`"${copy.name}" is yours to edit`, "success");
   }
 
   async function shareProject() {
@@ -6269,10 +6246,11 @@ export default function ResearchStudioPage() {
   }
 
   const downloadProjectBundle = useEffectEvent(async () => {
-    const zip = new JSZip();
-    for (const entry of projectEntries) {
-      if (entry.kind === "folder") continue;
-      zip.file(entry.path, entry.content);
+    // Just opened, the pictures may still be on their way from the account.
+    const waiting = userId && unrecoverableAssetPaths(projectEntries).length > 0;
+    const { zip, leftOut } = projectZip(waiting ? await rehydrateProjectAssets(activeProjectId, projectEntries) : projectEntries);
+    if (leftOut.length) {
+      showToast(`Left out ${leftOut.slice(0, 3).join(", ")}${leftOut.length > 3 ? ` and ${leftOut.length - 3} more` : ""}: the picture is not in your account. Add it again, then download.`, "error");
     }
 
     if (compiledPdfBlob) {
@@ -6364,9 +6342,9 @@ export default function ResearchStudioPage() {
 
         let content: string;
         if (isRasterImage) {
-          content = await downscaleImageForImport(await zipEntry.async("arraybuffer"), name);
+          content = await downscaleImageForImport(repairPicture(await zipEntry.async("arraybuffer")), name);
         } else if (isPdfOrFont) {
-          content = await zipEntry.async("base64");
+          content = arrayBufferToBase64(repairPicture(await zipEntry.async("arraybuffer")));
         } else {
           content = readImportedText(await zipEntry.async("uint8array"));
         }
@@ -7851,6 +7829,9 @@ export default function ResearchStudioPage() {
             })}
           </div>
         )}
+        {usesAccountStorage ? (
+          <Bin kind="project" changed={binChanged} onRestored={(id) => { deletedProjectsRef.current.delete(id); setListAttempt((n) => n + 1); }} />
+        ) : null}
         </section>
         </StudioHome>
         {renderNewProjectDialog()}
@@ -8499,11 +8480,7 @@ export default function ResearchStudioPage() {
           {
             label: "Help", key: "help", items: [
               { label: "Send feedback", action: () => { setOpenMenu(""); setFeedbackOpen(true); } },
-              { label: "FAQ", action: () => { setOpenMenu(""); window.open("/faq", "_blank"); } },
               { label: "Keyboard Shortcuts", action: () => { setOpenMenu(""); setShowShortcuts(true); } },
-              "-",
-              { label: "Terms of Service", action: () => { setOpenMenu(""); window.open("/terms", "_blank"); } },
-              { label: "Privacy Policy", action: () => { setOpenMenu(""); window.open("/privacy", "_blank"); } },
               ...(isAdmin ? ["-", { label: "Admin dashboard", action: () => { setOpenMenu(""); window.location.assign("/dashboard"); } }] as any[] : []),
             ]
           },
@@ -8592,7 +8569,8 @@ export default function ResearchStudioPage() {
 
       {currentAccessLevel === "read" ? (
         <div className="studio-readonly-banner">
-          <span>Read-only access — you can view and copy this project, but not edit it.</span>
+          <span>You can view this shared project, but not edit it.</span>
+          <button type="button" onClick={copySharedProject} style={{ marginLeft: 10, font: "inherit", fontWeight: 600, textDecoration: "underline", background: "none", border: 0, color: "inherit", cursor: "pointer", minHeight: 24 }}>Make my own copy</button>
         </div>
       ) : null}
 
@@ -9603,73 +9581,16 @@ export default function ResearchStudioPage() {
         </div>
       ) : null}
 
-      <Dialog open={collaborateOpen} onOpenChange={setCollaborateOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Collaborate</DialogTitle>
-            <DialogDescription>Share this project or invite people by email.</DialogDescription>
-          </DialogHeader>
-
-          <div className="grid gap-2 rounded-lg border p-3">
-            <Label>Share link</Label>
-            <p className="text-xs text-muted-foreground">Anyone with the link can view and copy this project.</p>
-            <Button variant="secondary" onClick={() => void copyShareLink()} disabled={shareBusy}>
-              {shareBusy ? "Copying…" : "Copy share link"}
-            </Button>
-          </div>
-
-          <div className="grid gap-2 rounded-lg border p-3">
-            <Label htmlFor="invite-email">Invite by email</Label>
-            <Input
-              id="invite-email"
-              type="email"
-              placeholder="colleague@university.edu"
-              value={inviteEmail}
-              onChange={(e) => setInviteEmail(e.target.value)}
-            />
-            <select
-              value={inviteAccess}
-              onChange={(e) => setInviteAccess(e.target.value as "read" | "write" | "admin")}
-              aria-label="Access level"
-              className="rounded-lg border border-[var(--border,#cbd5e1)] bg-transparent px-3 py-2 text-sm"
-            >
-              <option value="read">Read only — can view and compile</option>
-              <option value="write">Write — can edit files</option>
-              <option value="admin">Admin — full access</option>
-            </select>
-            <Button onClick={() => void sendInvite()} disabled={inviteBusy}>
-              {inviteBusy ? "Sending…" : "Send invite"}
-            </Button>
-          </div>
-
-          <div className="grid gap-2 rounded-lg border p-3">
-            <Label>Collaborators</Label>
-            {invitesLoading ? (
-              <p className="text-xs text-muted-foreground">Loading…</p>
-            ) : invites.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No collaborators invited yet.</p>
-            ) : (
-              <div className="grid gap-2">
-                {invites.map((inv) => (
-                  <div key={inv.id} className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{inv.shared_with_email}</p>
-                      <p className="text-xs text-muted-foreground">{inv.access_level}</p>
-                    </div>
-                    <Button variant="destructive" size="sm" onClick={() => void revokeInvite(inv.id)}>
-                      Revoke
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCollaborateOpen(false)}>Close</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {collaborateOpen ? (
+        <SharingDialog
+          projectId={activeProjectId}
+          projectName={projectName}
+          snapshot={buildCurrentProjectSnapshot}
+          onShared={sharedFilesSync.check}
+          onInvited={(access) => trackStudioEvent("invite-send", access)}
+          onClose={() => setCollaborateOpen(false)}
+        />
+      ) : null}
 
           {challengesDialog}
 

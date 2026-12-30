@@ -26,7 +26,23 @@ import { draftProblem, periodPayload, type CourseTiming, type PeriodDraft } from
 import { CycleState, PeriodFields } from "@/components/course-cycle";
 import { courseLook } from "@/lib/course-look";
 import { coursePhotos } from "@/lib/subject-photo";
+import Bin from "@/components/bin";
 import styles from "./studio-home.module.css";
+
+type Contents = { students: number; marks: number; work: number };
+const some = (n: number, one: string, many: string) => `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
+
+/** What disappears with a course, in one sentence. */
+function whatGoes(c: Contents | null): string {
+  if (!c) return "Its students, marks, notes and handed-in work go with it.";
+  const parts = [
+    c.marks ? some(c.marks, "mark", "marks") : "",
+    c.work ? `${some(c.work, "piece", "pieces")} of handed-in work` : "",
+    "its notes, groups and assignments",
+  ].filter(Boolean);
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0];
+  return `${c.students ? `${some(c.students, "student loses", "students lose")} access. ` : ""}${list[0].toUpperCase()}${list.slice(1)} go with it.`;
+}
 
 export type Course = {
   id: number;
@@ -267,13 +283,23 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
     }
   }
 
+  const [deleting, setDeleting] = useState<{ course: Course; contents: Contents | null } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const [binChanged, setBinChanged] = useState(0);
+
+  function askToDelete(course: Course) {
+    setDeleting({ course, contents: null });
+    setDeleteError("");
+    void fetch(`/api/bin?courseId=${course.id}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((contents) => setDeleting((now) => (now?.course.id === course.id ? { course, contents } : now)))
+      .catch(() => undefined);
+  }
+
   async function deleteCourse(course: Course) {
-    if (
-      !window.confirm(
-        `Delete "${course.title}"? This permanently removes the course, its join link, enrollments, and group-staff assignments.`
-      )
-    )
-      return;
+    setDeleteBusy(true);
+    setDeleteError("");
     try {
       const res = await fetch("/api/courses", {
         method: "POST",
@@ -282,13 +308,17 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
-        showToast(json?.error || "Could not delete the course.", "error");
+        setDeleteError(json?.error || "The course could not be deleted.");
         return;
       }
-      showToast("Course deleted", "success");
+      setDeleting(null);
+      setBinChanged((n) => n + 1);
+      showToast("Course deleted. You can put it back for 30 days.", "success");
       await load();
     } catch {
-      showToast("Could not delete the course.", "error");
+      setDeleteError("The course could not be deleted. Check your connection.");
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -372,7 +402,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
                         <div className={styles.menu}>
                           <button type="button" onClick={() => { setMenuFor(null); openEdit(course); }}>Edit details</button>
                           <Link href={`/course/${course.id}#cycle`}>Dates and new cycle</Link>
-                          <button type="button" onClick={() => { setMenuFor(null); void deleteCourse(course); }}>Delete course</button>
+                          <button type="button" onClick={() => { setMenuFor(null); askToDelete(course); }}>Delete course</button>
                         </div>
                       ) : null}
                     </div>
@@ -387,6 +417,24 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
           ) : null}
         </>
       )}
+
+      {isSignedIn && canCreate ? <Bin kind="course" changed={binChanged} onRestored={() => void load()} /> : null}
+
+      <Dialog open={deleting !== null} onOpenChange={(open) => { if (!open) setDeleting(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete {deleting?.course.code} {deleting?.course.title}?</DialogTitle>
+            <DialogDescription>{deleting ? whatGoes(deleting.contents) : ""}</DialogDescription>
+          </DialogHeader>
+          <p className="text-sm">You can put it all back for 30 days, from Deleted courses. After that it is gone for good.</p>
+          {deleting?.contents?.marks ? <p className="text-sm">To keep the marks yourself, download them from the course first.</p> : null}
+          {deleteError ? <p role="alert" className="text-sm text-destructive">{deleteError}</p> : null}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleting(null)}>Cancel</Button>
+            <Button variant="destructive" disabled={deleteBusy} onClick={() => deleting && void deleteCourse(deleting.course)}>{deleteBusy ? "Deleting…" : "Delete course"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Create course dialog */}
       <Dialog open={createOpen} onOpenChange={(open) => { setCreateOpen(open); if (!open) setFormError(""); }}>

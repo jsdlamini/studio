@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
-import { deleteResearchProjectForUser, getResearchProjectForUser, renameResearchProjectForUser } from "@/lib/research-project-store";
+import { binProject } from "@/lib/bin";
+import { getResearchProjectForUser, renameResearchProjectForUser } from "@/lib/research-project-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -56,7 +57,7 @@ export async function DELETE(_request: Request, { params }: RouteProps) {
   if (!id) return jsonError("Project id is required.", 400);
 
   try {
-    await deleteResearchProjectForUser(userId, id);
+    await binProject(userId, id);
     return Response.json({ ok: true });
   } catch (error) {
     return failure(error, "Could not delete project.");
