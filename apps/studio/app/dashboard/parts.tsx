@@ -102,7 +102,7 @@ export const dayName = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDat
 const EVENTS: Record<string, string> = {
   pageview: "Opened a page", compile: "Made a PDF", "compile-failed": "PDF failed", "run-code": "Ran code", "learn-solve": "Solved an exercise in Learn",
   "challenge-submit": "Handed in a challenge", "ai-write": "Used AI writing", "ai-review": "Asked for an AI review", "figure-generate": "Made a figure",
-  "csv-to-table": "Turned a CSV into a table", "citation-import": "Added a reference", "citation-suggested": "Took a suggested reference", "project-create": "Started a project",
+  "csv-to-table": "Turned a CSV into a table", "citation-import": "Added a reference", "citation-suggested": "Took a suggested reference", "project-create": "Started a project", "project-open": "Opened a project",
   export: "Exported a project", "github-push": "Sent to GitHub", "github-import": "Brought in from GitHub", "invite-send": "Invited someone",
   "contest-join": "Joined a contest", "contest-create": "Started a contest",
 };

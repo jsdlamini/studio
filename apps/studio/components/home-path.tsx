@@ -42,8 +42,8 @@ async function post(url: string, body: unknown) {
 }
 
 type Props = {
-  /** Heading and buttons, above the path. */
-  children: ReactNode;
+  /** A heading above the path, when it is not at the top of the page. */
+  children?: ReactNode;
   isSignedIn: boolean;
   name?: string;
   progress: LearnProgress | null;
@@ -175,7 +175,7 @@ export default function HomePath({ children, isSignedIn, name, progress, onProgr
   ) : null;
 
   return (
-    <section className={styles.hero} aria-label="Welcome">
+    <section className={styles.hero} aria-label="Practice">
       <div className={styles.wrap}>
         {children}
         <div ref={path}>

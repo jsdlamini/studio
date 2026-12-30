@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { HOLD_HOME } from "@/lib/home-order";
 
 export const metadata: Metadata = {
   title: { absolute: "Studio — LaTeX and code editor" },
@@ -34,5 +35,10 @@ export const metadata: Metadata = {
 };
 
 export default function ResearchStudioLayout({ children }: { children: React.ReactNode }) {
-  return <>{children}</>;
+  return (
+    <>
+      <script dangerouslySetInnerHTML={{ __html: HOLD_HOME }} />
+      {children}
+    </>
+  );
 }

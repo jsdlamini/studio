@@ -4805,6 +4805,7 @@ export default function ResearchStudioPage() {
     setProjectCourseId(saved.courseId ?? null);
     setCodeRunBusy(false);
     setCompileNotice(`Loaded project: ${saved.name}`);
+    trackStudioEvent("project-open", saved.editorMode || "latex");
     setWorkspaceScreen("editor");
 
     // Background rehydration of image bytes (so previews render and a compile

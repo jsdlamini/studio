@@ -48,7 +48,14 @@
 .meter div { height: 100%; background: #c04a5c; }
 
 .section { padding-top: 40px; }
-.section:last-child { padding-bottom: 72px; }
+/* Room below the last part, and above the practice when it comes later. */
+.part:has(+ .practice), .part:has(+ footer) { padding-bottom: 72px; }
+.greet { background: var(--sky); }
+.greet:not(:has(+ .practice)) { padding-bottom: 24px; }
+.practiceHead { margin: 0; padding: 32px 0 20px; }
+.practiceHead p { margin: 4px 0 0; font-size: 17px; }
+/* Until the page knows this reader's order, it does not draw the usual one. */
+:global([data-home-first]) .practice, :global([data-home-first="projects"]) .coursesPart { display: none; }
 .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-bottom: 18px; }
 .head h2 { margin: 0; font-family: var(--font-display); font-size: 34px; line-height: 1.15; font-weight: 700; letter-spacing: -0.02em; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
