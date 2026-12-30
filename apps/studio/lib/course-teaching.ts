@@ -4,6 +4,7 @@ import { copyFile, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { hideAnswers, quizzesIn, type Quiz } from "@/lib/course-notes";
 import { db, ensureMigrated, VISIBLE_TO_MEMBER } from "@/lib/db";
+import { emailReady } from "@/lib/email";
 import { getEmailsForUsers, isCourseTeacher } from "@/lib/user-roles";
 
 const FILES_ROOT = join(process.env.PROJECT_ASSETS_DIR || "/app/data/assets", "course-files");
@@ -130,7 +131,11 @@ export async function copyMaterials(
 export const removeCourseFiles = (courseId: number) => rm(courseFolder(courseId), { recursive: true, force: true });
 
 export type Session = { id: number; title: string; link: string; startsAt: string; minutes: number; weekly: boolean; until: string | null };
-export type Notice = { id: number; body: string; createdAt: string };
+export type Notice = {
+  id: number; body: string; createdAt: string;
+  /** Staff only: how many students have had it by email, and whether it is still waiting to go. Null when it is not emailed. */
+  email: { sent: number; waiting: boolean } | null;
+};
 export type Reply = { id: number; body: string; helpful: boolean; mine: boolean; /** Staff only. */ author: string };
 export type Question = {
   id: number;
@@ -150,16 +155,21 @@ const toSession = (r: Record<string, unknown>): Session => ({
   id: Number(r.id), title: String(r.title), link: String(r.link), startsAt: iso(r.starts_at)!, minutes: Number(r.minutes), weekly: r.weekly === true, until: iso(r.until),
 });
 
-export async function listTeaching(courseId: number, userId: string, staff: boolean): Promise<{ sessions: Session[]; notices: Notice[]; questions: Question[] }> {
-  const [sessions, notices, questions] = await Promise.all([
+export async function listTeaching(courseId: number, userId: string, staff: boolean): Promise<{ sessions: Session[]; notices: Notice[]; questions: Question[]; /** Staff only. */ noticeEmails: { ready: boolean; on: boolean } | null }> {
+  const [sessions, notices, questions, course] = await Promise.all([
     db.query(`SELECT * FROM wiserfiles_course_sessions WHERE course_id = $1 ORDER BY starts_at`, [courseId]),
-    db.query(`SELECT id, body, created_at FROM wiserfiles_course_notices WHERE course_id = $1 ORDER BY created_at DESC LIMIT 30`, [courseId]),
+    db.query(
+      `SELECT n.id, n.body, n.created_at, n.email_at, n.email_at > NOW() AS waiting,
+              (SELECT COUNT(*)::int FROM wiserfiles_reminder_emails r WHERE r.kind = 'notice' AND r.item_id = n.id AND r.sent_at IS NOT NULL) AS sent
+       FROM wiserfiles_course_notices n WHERE n.course_id = $1 ORDER BY n.created_at DESC LIMIT 30`, [courseId]),
     db.query(
       `SELECT q.*, COALESCE(m.title, '') AS about FROM wiserfiles_course_questions q
        LEFT JOIN wiserfiles_course_materials m ON m.id = q.material_id
        WHERE q.course_id = $1 ORDER BY (q.answer <> ''), q.created_at DESC LIMIT 100`,
       [courseId]
     ),
+    // A course that is not running has nobody to email.
+    db.query(`SELECT reminder_emails, (opens_at IS NULL OR opens_at <= NOW()) AND (closes_at IS NULL OR closes_at > NOW()) AS running FROM wiserfiles_courses WHERE id = $1`, [courseId]),
   ]);
   const replies = (await db.query(
     `SELECT id, question_id, user_id, body, helpful FROM wiserfiles_question_replies WHERE question_id = ANY($1) ORDER BY helpful DESC, created_at`,
@@ -168,8 +178,9 @@ export async function listTeaching(courseId: number, userId: string, staff: bool
   const names = staff && questions.rows.length ? await getEmailsForUsers([...new Set([...questions.rows, ...replies].map((q) => String(q.user_id)))]) : null;
   const nameOf = (id: unknown) => { const who = names?.get(String(id)); return names ? who?.name || who?.email || "Student" : ""; };
   return {
+    noticeEmails: staff ? { ready: emailReady() && course.rows[0]?.running === true, on: course.rows[0]?.reminder_emails === true } : null,
     sessions: sessions.rows.map(toSession),
-    notices: notices.rows.map((n) => ({ id: Number(n.id), body: n.body, createdAt: iso(n.created_at)! })),
+    notices: notices.rows.map((n) => ({ id: Number(n.id), body: n.body, createdAt: iso(n.created_at)!, email: staff && n.email_at ? { sent: Number(n.sent), waiting: n.waiting === true } : null })),
     questions: questions.rows.map((q) => {
       return {
         id: Number(q.id), body: q.body, code: q.code, about: q.about, answer: q.answer, createdAt: iso(q.created_at)!,

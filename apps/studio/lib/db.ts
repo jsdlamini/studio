@@ -909,6 +909,32 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (course_id, user_id, sign)
   )`,
 
+  // ── Reminders: deadlines, notices and the calendar link ─────────
+  // Off until the lecturer turns them on, like the emails above.
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS reminder_emails BOOLEAN NOT NULL DEFAULT FALSE`,
+  // When to email a notice to the class. Empty: it is only on the course page.
+  `ALTER TABLE wiserfiles_course_notices ADD COLUMN IF NOT EXISTS email_at TIMESTAMPTZ`,
+  // One row for each student and assignment ('deadline') or notice ('notice').
+  // due_at is the deadline they were told, so a moved one is worth a new email.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_reminder_emails (
+    kind TEXT NOT NULL,
+    item_id INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    course_id INTEGER NOT NULL REFERENCES wiserfiles_courses(id) ON DELETE CASCADE,
+    due_at TIMESTAMPTZ,
+    tries INTEGER NOT NULL DEFAULT 0,
+    sent_at TIMESTAMPTZ,
+    PRIMARY KEY (kind, item_id, user_id)
+  )`,
+  // The links work without signing in, so each holds its own long secret: a
+  // forwarded email can stop the emails but never open the calendar.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_reminder_prefs (
+    user_id TEXT PRIMARY KEY,
+    emails BOOLEAN NOT NULL DEFAULT TRUE,
+    stop_token TEXT UNIQUE NOT NULL,
+    calendar_token TEXT UNIQUE NOT NULL
+  )`,
+
   // ── Emails an admin sent to frequent users ──────────────────────
   // Who has had what, so that nobody gets the same news twice.
   `CREATE TABLE IF NOT EXISTS wiserfiles_admin_emails (
