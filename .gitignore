@@ -28,6 +28,7 @@ node_modules/
 *.pem
 /data/postgres/
 /data/assets/
+/data/backups/
 /tmp-tests/
 
 # debug
