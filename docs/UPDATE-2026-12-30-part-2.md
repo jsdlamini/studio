@@ -1,6 +1,8 @@
 # Second update of 30 December 2026: instructions for the Pi agent
 
-Deploy the current `main` to the server. **Use only this file.** It replaces `docs/UPDATE-2026-12-30.md` and
+**Start with `docs/UPDATE-2026-12-30-part-3.md`.** Its first step tells you whether you need this file.
+
+Deploy the current `main` to the server. This file replaces `docs/UPDATE-2026-12-30.md` and
 `docs/UPDATE-2026-12-29-part-3.md`, and works whether or not you ran either of them. The second update of 29 December
 (`docs/UPDATE-2026-12-29-part-2.md`) must already be running. Step 1 checks that.
 
@@ -20,6 +22,7 @@ You already know the local repository, the remote and how you reach the server. 
 | 40 | Sharing can be taken back, deleted courses and projects wait 30 days in a bin, pictures in ZIPs open |
 | 41 | Reports marked on screen, marks sent to the marks table, final marks from CA and the exam |
 | 42 | Fits 37 and 40 together with the others |
+| 46 | The new look of the emails. Its own checks are in `docs/UPDATE-2026-12-30-part-3.md` |
 
 - **The database changes** by itself, the first time the new version uses it: new tables and columns. No mark, course or
   project is removed. If pull request 33 was not in yet, practicals also become out of 10, so CA goes up.
@@ -112,10 +115,10 @@ In the local repository, check what will be deployed:
 ```bash
 git fetch origin main
 git merge-base --is-ancestor 0c168f0 origin/main && echo "all merged"
-git log --first-parent --oneline 0c168f0..origin/main   # expect nothing, or only changes to these update files
+git log --first-parent --oneline 0c168f0..origin/main   # expect pull requests 43, 45 and 46, and nothing else
 ```
 
-If the last command lists other pull requests, this file does not cover them. Ask the person before you go on.
+If the last command lists another pull request, this file does not cover them. Ask the person before you go on.
 
 Then use the way you normally deploy.
 
@@ -241,6 +244,8 @@ Ask the person to sign in, reload every page that was already open, and try thes
 If `33 is in` was 0 in step 1, also look at the list at the end of step 5 in `docs/UPDATE-2026-12-30.md`.
 
 ## 6. Tell the person
+
+First do steps 5 and 6 of `docs/UPDATE-2026-12-30-part-3.md`, about the emails. Then tell the person:
 
 - No student gets an email because of this deploy. A lecturer turns reminders on for each course, or ticks the box on a
   notice. Resend's free plan stops at 100 emails a day for the whole Studio, so check the plan first.
