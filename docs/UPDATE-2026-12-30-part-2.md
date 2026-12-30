@@ -275,6 +275,8 @@ Leave `docker-compose.yml` and `scripts/` as they are, so that the nightly backu
 - Reports, comments, new versions, final marks and the bin don't show. They are kept for when the update goes in again.
 - Deleting a course or project is for good again, at once.
 - `/api/health/full` is missing, so the alert only checks the home page.
+- If `33 is in` was 0 in step 1: ask teachers **not to change the number of practicals or tests in a group**, because in
+  that old version lowering it deletes marks. Practicals stay out of 10, and CA follows the usual rule.
 
 The database backup is only for damaged data. If it is ever needed, ask the person first: **everything saved since the
 backup is lost.** Stop the app, then use these:
