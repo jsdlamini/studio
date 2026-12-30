@@ -3,6 +3,7 @@ import { auth } from "@clerk/nextjs/server";
 import { notFound, redirect } from "next/navigation";
 import AssignmentClass from "@/components/assignment-class";
 import AssignmentWork from "@/components/assignment-work";
+import TimedTest from "@/components/timed-test";
 import { getAssignment } from "@/lib/assignment-store";
 import { isCourseMember, isCourseTeacher } from "@/lib/user-roles";
 
@@ -21,5 +22,6 @@ export default async function AssignmentPage({ params, searchParams }: Props) {
   const isTeacher = await isCourseTeacher(userId, assignment.courseId);
   if (!isTeacher && !(await isCourseMember(userId, assignment.courseId))) notFound();
   if (isTeacher && (await searchParams).view !== "try") return <AssignmentClass courseId={assignment.courseId} id={assignment.id} />;
+  if (assignment.timeLimitMinutes !== null) return <TimedTest courseId={assignment.courseId} id={assignment.id} />;
   return <AssignmentWork courseId={assignment.courseId} id={assignment.id} />;
 }

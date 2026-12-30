@@ -360,7 +360,7 @@ export default function CoursePanel({ due = [], onCourses }: { due?: DueWork[]; 
                     {course.timing.name || course.timing.closesAt || course.timing.state !== "open" ? <p>{course.timing.name ? `${course.timing.name}. ` : ""}<CycleState timing={course.timing} /></p> : null}
                     {course.waiting_count ? <p className={styles.next}>{course.waiting_count} waiting to join</p> : null}
                     {course.group_waiting ? <p className={styles.next}>{course.group_waiting} waiting for a group</p> : null}
-                    {next ? <p className={styles.next}>{next.title}{next.dueAt ? `, ${next.state === "late" ? "was due" : "due"} ${formatDue(next.dueAt)}` : ""}{next.total ? `, ${next.solved} of ${next.total} done` : ""}</p> : null}
+                    {next ? <p className={styles.next}>{next.title}{next.dueAt ? `, ${next.state === "late" ? "was due" : "due"} ${formatDue(next.dueAt)}` : ""}{next.timeLimitMinutes != null ? `, ${next.timeLimitMinutes} minute test` : next.total ? `, ${next.solved} of ${next.total} done` : ""}</p> : null}
                   </div>
                   <CourseScene photo={photos.get(course.id)!} ownPhoto={course.photo} dueAt={due.flatMap((d) => (d.courseId === course.id && d.dueAt ? [d.dueAt] : []))} />
                   {course.is_teacher ? (

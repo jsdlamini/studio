@@ -29,7 +29,7 @@ type Outcome =
   | { kind: "failed"; message: string };
 
 type Course = { id: number; code: string; title: string };
-type Due = { id: number; courseId: number; courseCode: string; title: string; dueAt: string | null; state: string; solved: number; total: number };
+type Due = { id: number; courseId: number; courseCode: string; title: string; dueAt: string | null; state: string; solved: number; total: number; timeLimitMinutes: number | null };
 type Hint = { text: string; fromTutor: boolean };
 
 /** A lesson is a row of steps: each part teaches, then sets its challenges. */
@@ -246,7 +246,7 @@ export function LearnStudio({ onBack, isSignedIn, userId, resume = false }: { on
                       <li key={a.id}>
                         <a href={`/course/${a.courseId}/assignment/${a.id}`}>
                           <strong>{a.title}</strong><br />
-                          <span className={styles.soft}>{a.courseCode}, {a.dueAt ? `${a.state === "late" ? "was due" : "due"} ${formatDue(a.dueAt)}` : "no deadline"}, {a.solved} of {a.total} done</span>
+                          <span className={styles.soft}>{a.courseCode}, {a.dueAt ? `${a.state === "late" ? "was due" : "due"} ${formatDue(a.dueAt)}` : "no deadline"}, {a.timeLimitMinutes !== null ? `${a.timeLimitMinutes} minute test` : `${a.solved} of ${a.total} done`}</span>
                         </a>
                       </li>
                     ))}

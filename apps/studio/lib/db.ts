@@ -819,6 +819,32 @@ export const MIGRATIONS: string[] = [
    FROM wiserfiles_groups g, col
    WHERE g.id = s.group_id AND col.course = COALESCE(g.course_id::text, g.id) AND col.sort_order = s.sort_order AND s.kind = 'practical' AND NOT s.max_set`,
 
+  // ── Timed tests ─────────────────────────────────────────────────
+  // A timed test is an assignment with a time limit. A sitting is one student's
+  // go at it; started_at is empty when they only have extra time so far.
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS time_limit_minutes INTEGER`,
+  `CREATE TABLE IF NOT EXISTS wiserfiles_test_sittings (
+    problem_set_id INTEGER NOT NULL REFERENCES wiserfiles_problem_sets(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    extra_minutes INTEGER NOT NULL DEFAULT 0,
+    started_at TIMESTAMPTZ,
+    ends_at TIMESTAMPTZ,
+    handed_in_at TIMESTAMPTZ,
+    PRIMARY KEY (problem_set_id, user_id)
+  )`,
+  // The latest code for each question. marked_at is empty until it is marked.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_test_answers (
+    problem_set_id INTEGER NOT NULL REFERENCES wiserfiles_problem_sets(id) ON DELETE CASCADE,
+    challenge_id INTEGER NOT NULL REFERENCES wiserfiles_challenges(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    saved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    marked_at TIMESTAMPTZ,
+    tries INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (problem_set_id, challenge_id, user_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_test_answers_waiting_idx ON wiserfiles_test_answers (saved_at) WHERE marked_at IS NULL`,
+
   // Which file a partner is in, so their cursor only shows in that file.
   `ALTER TABLE wiserfiles_collab_presence ADD COLUMN IF NOT EXISTS file_path TEXT NOT NULL DEFAULT ''`,
 

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { PoolClient } from "pg";
 import { db, ensureMigrated } from "@/lib/db";
 import { exerciseTitle, MIN_COMPARABLE_LENGTH, normalizeCode, windowState, type Exercise, type Student, type WorkRow } from "@/lib/assignments";
 import { gradeIoSubmission, seedChallenges, type HiddenTest } from "@/lib/challenges";
@@ -12,12 +13,14 @@ export type Assignment = {
   dueAt: string | null;
   allowLate: boolean;
   partMarks: boolean;
+  /** Set for a timed test, empty for an ordinary assignment. */
+  timeLimitMinutes: number | null;
   /** When the course itself closes, which ends every assignment. */
   courseClosesAt: string | null;
 };
 
 const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
-const COLUMNS = `ps.id, ps.course_id, ps.title, ps.opens_at, ps.due_at, ps.allow_late, ps.part_marks,
+const COLUMNS = `ps.id, ps.course_id, ps.title, ps.opens_at, ps.due_at, ps.allow_late, ps.part_marks, ps.time_limit_minutes,
   (SELECT co.closes_at FROM wiserfiles_courses co WHERE co.id = ps.course_id) AS course_closes_at`;
 
 /** Where an assignment stands, counting the course's own last day. */
@@ -33,6 +36,7 @@ function toAssignment(r: Record<string, unknown>): Assignment {
     dueAt: iso(r.due_at),
     allowLate: Boolean(r.allow_late),
     partMarks: Boolean(r.part_marks),
+    timeLimitMinutes: r.time_limit_minutes == null ? null : Number(r.time_limit_minutes),
     courseClosesAt: iso(r.course_closes_at),
   };
 }
@@ -96,6 +100,7 @@ export type AssignmentInput = {
   dueAt: string | null;
   allowLate: boolean;
   partMarks: boolean;
+  timeLimitMinutes?: number | null;
   exerciseIds: number[];
 };
 
@@ -110,14 +115,16 @@ export async function saveAssignment(courseId: number, userId: string, id: numbe
   const client = await db.connect();
   try {
     await client.query("BEGIN");
+    const limit = a.timeLimitMinutes ?? null;
+    if (id) await refuseIfStarted(client, id, a.exerciseIds, limit !== null);
     const saved = id
       ? await client.query(
-          `UPDATE wiserfiles_problem_sets SET title = $3, opens_at = $4, due_at = $5, allow_late = $6, part_marks = $7 WHERE id = $1 AND course_id = $2 RETURNING id`,
-          [id, courseId, a.title, a.opensAt, a.dueAt, a.allowLate, a.partMarks]
+          `UPDATE wiserfiles_problem_sets SET title = $3, opens_at = $4, due_at = $5, allow_late = $6, part_marks = $7, time_limit_minutes = $8 WHERE id = $1 AND course_id = $2 RETURNING id`,
+          [id, courseId, a.title, a.opensAt, a.dueAt, a.allowLate, a.partMarks, limit]
         )
       : await client.query(
-          `INSERT INTO wiserfiles_problem_sets (course_id, created_by, title, opens_at, due_at, allow_late, part_marks) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-          [courseId, userId, a.title, a.opensAt, a.dueAt, a.allowLate, a.partMarks]
+          `INSERT INTO wiserfiles_problem_sets (course_id, created_by, title, opens_at, due_at, allow_late, part_marks, time_limit_minutes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+          [courseId, userId, a.title, a.opensAt, a.dueAt, a.allowLate, a.partMarks, limit]
         );
     if (!saved.rows.length) throw new Error("Assignment not found.");
     const savedId = Number(saved.rows[0].id);
@@ -137,12 +144,26 @@ export async function saveAssignment(courseId: number, userId: string, id: numbe
   }
 }
 
+/** Once a student has started a test, its questions stay as they were given. */
+async function refuseIfStarted(client: PoolClient, id: number, exerciseIds: number[], timed: boolean) {
+  // Locked, so that nobody can start while the questions change.
+  const now = await client.query(`SELECT time_limit_minutes FROM wiserfiles_problem_sets WHERE id = $1 FOR UPDATE`, [id]);
+  const started = await client.query(`SELECT 1 FROM wiserfiles_test_sittings WHERE problem_set_id = $1 AND started_at IS NOT NULL LIMIT 1`, [id]);
+  if (!now.rows.length || !started.rows.length) return;
+  const old = await client.query(`SELECT challenge_id FROM wiserfiles_problem_set_challenges WHERE problem_set_id = $1`, [id]);
+  const before = old.rows.map((r) => Number(r.challenge_id)).sort().join();
+  if (timed !== (now.rows[0].time_limit_minutes !== null) || before !== [...exerciseIds].sort().join()) {
+    throw new Error("Students have already started this test, so its questions and type can't change.");
+  }
+}
+
 export async function deleteAssignment(courseId: number, id: number) {
   await db.query(`DELETE FROM wiserfiles_problem_sets WHERE id = $1 AND course_id = $2`, [id, courseId]);
 }
 
 /** A course's assignments with this person's own progress. Students don't see
- *  one before it opens. */
+ *  one before it opens, except the name and time of a test. How a test went
+ *  stays hidden from them until it closes. */
 export async function listAssignments(courseIds: number[], userId: string, includeUpcoming: boolean) {
   await ensureMigrated();
   if (!courseIds.length) return [];
@@ -151,15 +172,19 @@ export async function listAssignments(courseIds: number[], userId: string, inclu
             (SELECT COUNT(*)::int FROM wiserfiles_problem_set_challenges x WHERE x.problem_set_id = ps.id) AS total,
             (SELECT COUNT(*)::int FROM wiserfiles_assignment_work w
               JOIN wiserfiles_problem_set_challenges x ON x.problem_set_id = w.problem_set_id AND x.challenge_id = w.challenge_id
-              WHERE w.problem_set_id = ps.id AND w.user_id = $2 AND w.tests_total > 0 AND w.best_passed = w.tests_total) AS solved
+              WHERE w.problem_set_id = ps.id AND w.user_id = $2 AND w.tests_total > 0 AND w.best_passed = w.tests_total) AS solved,
+            (SELECT CASE WHEN s.started_at IS NULL THEN 'none' WHEN s.handed_in_at IS NULL AND s.ends_at > NOW() THEN 'writing' ELSE 'done' END
+              FROM wiserfiles_test_sittings s WHERE s.problem_set_id = ps.id AND s.user_id = $2) AS sitting
      FROM wiserfiles_problem_sets ps
-     WHERE ps.course_id = ANY($1::int[]) AND ($3::boolean OR ps.opens_at IS NULL OR ps.opens_at <= NOW())
+     WHERE ps.course_id = ANY($1::int[]) AND ($3::boolean OR ps.opens_at IS NULL OR ps.opens_at <= NOW() OR ps.time_limit_minutes IS NOT NULL)
      ORDER BY ps.due_at DESC NULLS FIRST, ps.id DESC`,
     [courseIds, userId, includeUpcoming]
   );
   return r.rows.map((x) => {
     const a = toAssignment(x);
-    return { ...a, total: Number(x.total), solved: Number(x.solved), state: assignmentState(a, Date.now()) };
+    const state = assignmentState(a, Date.now());
+    const hidden = a.timeLimitMinutes !== null && !includeUpcoming && state !== "closed";
+    return { ...a, total: Number(x.total), solved: hidden ? 0 : Number(x.solved), state, sitting: (x.sitting ?? "none") as "none" | "writing" | "done" };
   });
 }
 
@@ -190,10 +215,14 @@ export async function gradeExercise(challengeId: number, code: string) {
   return { passed: result.passed, total: result.total, failure: failAt < 0 ? null : result.results[failAt], language };
 }
 
+/** A fingerprint of the program, to compare students. Null when it is too short. */
+export function codeHash(code: string): string | null {
+  const plain = normalizeCode(code);
+  return plain.length >= MIN_COMPARABLE_LENGTH ? createHash("sha256").update(plain).digest("hex") : null;
+}
+
 /** Keep the best result. Late work replaces it only when it is better. */
 export async function recordWork(a: { assignmentId: number; challengeId: number; userId: string; code: string; passed: number; total: number; late: boolean }) {
-  const plain = normalizeCode(a.code);
-  const hash = plain.length >= MIN_COMPARABLE_LENGTH ? createHash("sha256").update(plain).digest("hex") : null;
   await db.query(
     `INSERT INTO wiserfiles_assignment_work AS w (problem_set_id, challenge_id, user_id, attempts, best_passed, tests_total, best_code, best_late, code_hash)
      VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8)
@@ -205,7 +234,7 @@ export async function recordWork(a: { assignmentId: number; challengeId: number;
        best_code = CASE WHEN EXCLUDED.best_passed > w.best_passed OR (w.best_passed = 0 AND EXCLUDED.best_passed = 0) THEN EXCLUDED.best_code ELSE w.best_code END,
        best_late = CASE WHEN EXCLUDED.best_passed > w.best_passed THEN EXCLUDED.best_late ELSE w.best_late END,
        code_hash = CASE WHEN EXCLUDED.best_passed > w.best_passed OR (w.best_passed = 0 AND EXCLUDED.best_passed = 0) THEN EXCLUDED.code_hash ELSE w.code_hash END`,
-    [a.assignmentId, a.challengeId, a.userId, a.passed, a.total, a.code, a.late, hash]
+    [a.assignmentId, a.challengeId, a.userId, a.passed, a.total, a.code, a.late, codeHash(a.code)]
   );
 }
 

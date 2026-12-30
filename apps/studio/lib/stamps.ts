@@ -29,6 +29,7 @@ export function longestRun(days: string[]): number {
   return best;
 }
 
+// Timed tests earn no stamps: a new one would give the marks away early.
 const SOLVED_ALL = `(SELECT COUNT(*) FROM wiserfiles_problem_set_challenges x WHERE x.problem_set_id = ps.id) > 0
   AND NOT EXISTS (SELECT 1 FROM wiserfiles_problem_set_challenges x WHERE x.problem_set_id = ps.id AND NOT EXISTS (
     SELECT 1 FROM wiserfiles_assignment_work w WHERE w.problem_set_id = ps.id AND w.challenge_id = x.challenge_id
@@ -45,12 +46,12 @@ export async function awardStamps(userId: string): Promise<{ added: string[]; st
        WHERE a.user_id = $1 AND a.attempts > 1 AND NOT s.imported`, [userId]),
     db.query(`SELECT COUNT(*)::int AS n FROM wiserfiles_question_replies WHERE user_id = $1 AND helpful`, [userId]),
     db.query(
-      `SELECT 1 FROM wiserfiles_problem_sets ps WHERE ps.course_id IS NOT NULL AND ps.due_at IS NOT NULL
+      `SELECT 1 FROM wiserfiles_problem_sets ps WHERE ps.course_id IS NOT NULL AND ps.time_limit_minutes IS NULL AND ps.due_at IS NOT NULL
        AND EXISTS (SELECT 1 FROM wiserfiles_assignment_work w WHERE w.problem_set_id = ps.id AND w.user_id = $1)
        AND ${SOLVED_ALL.replace("PERSON", "$1").replace("EXTRA", "AND w.last_at <= ps.due_at - INTERVAL '1 day'")} LIMIT 1`, [userId]),
     db.query(
       `SELECT 1 FROM wiserfiles_group_members me JOIN wiserfiles_groups g ON g.id = me.group_id
-       JOIN wiserfiles_problem_sets ps ON ps.course_id = g.course_id
+       JOIN wiserfiles_problem_sets ps ON ps.course_id = g.course_id AND ps.time_limit_minutes IS NULL
        WHERE me.user_id = $1 AND (SELECT COUNT(*) FROM wiserfiles_group_members m WHERE m.group_id = g.id) > 1
        AND EXISTS (SELECT 1 FROM wiserfiles_assignment_work w WHERE w.problem_set_id = ps.id AND w.user_id = $1)
        AND NOT EXISTS (SELECT 1 FROM wiserfiles_group_members m WHERE m.group_id = g.id AND NOT (${SOLVED_ALL.replace("PERSON", "m.user_id").replace("EXTRA", "")})) LIMIT 1`, [userId]),
