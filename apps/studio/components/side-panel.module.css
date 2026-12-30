@@ -63,6 +63,8 @@
 .empty strong { color: var(--text-primary); }
 .fold { padding: 6px 4px; border: 0; background: none; color: var(--text-secondary); font-size: 13px; }
 .fold:hover { color: var(--text-primary); }
+.emails { display: flex; align-items: center; gap: 8px; margin: 14px 4px 0; color: var(--text-secondary); font-size: 13px; cursor: pointer; }
+.emails input { width: 16px; height: 16px; margin: 0; accent-color: var(--note); }
 
 /* The paper check */
 .verdict { display: flex; align-items: baseline; gap: 10px; margin: 2px 4px 10px; }

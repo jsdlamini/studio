@@ -1035,6 +1035,21 @@ export const MIGRATIONS: string[] = [
     changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (project_id, path)
   )`,
+
+  // ── Emails about new comments ───────────────────────────────────
+  // Empty for comments written before there were such emails.
+  `ALTER TABLE wiserfiles_project_comments ADD COLUMN IF NOT EXISTS email_at TIMESTAMPTZ`,
+  // Up to which comment someone has had them on screen, and been emailed.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_comment_emails (
+    project_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    seen_id INTEGER NOT NULL DEFAULT 0,
+    sent_id INTEGER NOT NULL DEFAULT 0,
+    sent_at TIMESTAMPTZ,
+    tries INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (project_id, user_id)
+  )`,
+  `ALTER TABLE wiserfiles_reminder_prefs ADD COLUMN IF NOT EXISTS comment_emails BOOLEAN NOT NULL DEFAULT TRUE`,
 ];
 
 let migrationPromise: Promise<void> | null = null;

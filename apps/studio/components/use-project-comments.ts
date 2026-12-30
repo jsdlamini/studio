@@ -32,7 +32,7 @@ export function useProjectComments({ projectId, signedIn, entries, activePath, g
   offer: boolean;
   onOpen: () => void;
 }) {
-  const [data, setData] = useState<{ projectId: string; comments: ProjectComment[]; me: string; canEdit: boolean; canDeleteAny: boolean } | null>(null);
+  const [data, setData] = useState<{ projectId: string; comments: ProjectComment[]; me: string; canEdit: boolean; canDeleteAny: boolean; emails: boolean | null } | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -69,6 +69,22 @@ export function useProjectComments({ projectId, signedIn, entries, activePath, g
     const timer = setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, EVERY);
     return () => clearInterval(timer);
   }, [refresh]);
+
+  // Comments that were on screen are not emailed any more.
+  const newest = useMemo(() => comments.reduce((top, c) => (c.userId === current?.me ? top : Math.max(top, c.id)), 0), [comments, current?.me]);
+  const seenRef = useRef("");
+  useEffect(() => {
+    if (!open || !canEdit || !newest) return;
+    const tell = () => {
+      const key = `${projectId}:${newest}`;
+      if (document.visibilityState !== "visible" || seenRef.current === key) return;
+      seenRef.current = key;
+      fetch(API, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, seen: newest }) }).catch(() => { seenRef.current = ""; });
+    };
+    tell();
+    document.addEventListener("visibilitychange", tell);
+    return () => document.removeEventListener("visibilitychange", tell);
+  }, [open, canEdit, newest, projectId]);
 
   // Files that were renamed or split are searched too.
   const place = useCallback((c: ProjectComment): Thread["place"] => {
@@ -190,6 +206,7 @@ export function useProjectComments({ projectId, signedIn, entries, activePath, g
 
   return {
     threads, openCount: comments.filter((c) => c.parentId === null && c.status === "open").length, me: current?.me ?? "", canEdit, canDeleteAny: current?.canDeleteAny ?? false,
+    emails: current?.emails ?? null, setEmails: (on: boolean) => save("PATCH", { emails: on }),
     ready: Boolean(current), draft, activeId, error, extension, refresh,
     start: () => startRef.current(), setActiveId, cancelDraft: () => setDraft(null),
     add: async (input: { body: string; replacement: string | null }) => {

@@ -46,14 +46,19 @@ export async function newCalendarLink(userId: string): Promise<void> {
   await db.query(`UPDATE wiserfiles_reminder_prefs SET calendar_token = $2 WHERE user_id = $1`, [userId, newToken()]);
 }
 
+/** Emails about courses and about comments are stopped apart from each other. */
+export type EmailKind = "courses" | "comments";
+export const emailKind = (about: unknown): EmailKind => (about === "comments" ? "comments" : "courses");
+
 /** For the link in an email. Null when the token is not one of ours. */
-export async function emailsByToken(token: string, set?: boolean): Promise<boolean | null> {
+export async function emailsByToken(token: string, kind: EmailKind, set?: boolean): Promise<boolean | null> {
   if (!token) return null;
   await ensureMigrated();
+  const column = kind === "comments" ? "comment_emails" : "emails";
   const r = set === undefined
-    ? await db.query(`SELECT emails FROM wiserfiles_reminder_prefs WHERE stop_token = $1`, [token])
-    : await db.query(`UPDATE wiserfiles_reminder_prefs SET emails = $2 WHERE stop_token = $1 RETURNING emails`, [token, set]);
-  return r.rows.length ? r.rows[0].emails === true : null;
+    ? await db.query(`SELECT ${column} AS wanted FROM wiserfiles_reminder_prefs WHERE stop_token = $1`, [token])
+    : await db.query(`UPDATE wiserfiles_reminder_prefs SET ${column} = $2 WHERE stop_token = $1 RETURNING ${column} AS wanted`, [token, set]);
+  return r.rows.length ? r.rows[0].wanted === true : null;
 }
 
 export const calendarUrl = (token: string) => `${siteUrl()}/api/calendar/${token}.ics`;
@@ -269,13 +274,16 @@ export async function sendNotices(send: Send = sendEmail, gapMs = 250) {
 let running = false;
 let rounds = 0;
 let quietUntil = 0;
-async function round(): Promise<void> {
+type Round = () => Promise<{ stopped: boolean }>;
+async function round(others: Round[]): Promise<void> {
   if (running || !emailReady() || Date.now() < quietUntil) return;
   running = true;
   try {
     // Deadlines first: a notice can still be read tomorrow.
     const first = rounds++ % DEADLINE_ROUNDS === 0 ? await sendDeadlineReminders() : null;
-    if (first?.stopped || (await sendNotices()).stopped) {
+    let stopped = Boolean(first?.stopped);
+    for (const next of [sendNotices, ...others]) stopped ||= (await next()).stopped;
+    if (stopped) {
       quietUntil = Date.now() + SERVICE_PAUSE;
       rounds = 0;
     }
@@ -286,7 +294,8 @@ async function round(): Promise<void> {
   }
 }
 
-/** Looks every minute for as long as the server runs. */
-export function startReminders(): void {
-  setInterval(() => void round(), EVERY_MINUTE).unref();
+/** Looks every minute for as long as the server runs. `others` go out after the
+ *  reminders, and wait with them when the mail service says no. */
+export function startReminders(others: Round[] = []): void {
+  setInterval(() => void round(others), EVERY_MINUTE).unref();
 }

@@ -6,7 +6,8 @@ export async function register() {
     const { startTestMarking } = await import("@/lib/timed-test-store");
     startTestMarking();
     const { startReminders } = await import("@/lib/reminders");
-    startReminders();
+    const { sendCommentEmails } = await import("@/lib/comment-emails");
+    startReminders([sendCommentEmails]);
     const { startBinClock } = await import("@/lib/bin");
     startBinClock();
   }
