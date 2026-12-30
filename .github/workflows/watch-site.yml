@@ -1,0 +1,37 @@
+# Emails the owner, through a GitHub issue, when the Studio is down or its
+# nightly backup is missing. It runs on GitHub, so it still works when the whole
+# server is off. See docs/BACKUPS.md.
+name: Watch the site
+
+on:
+  schedule:
+    - cron: "3-59/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: Send a test alert
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: watch-site
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/watch-site.mjs
+        env:
+          SITE_URL: https://studio.spanway.si
+          OWNER: ${{ github.repository_owner }}
+          TEST_ALERT: ${{ inputs.test || false }}
+          GITHUB_TOKEN: ${{ github.token }}

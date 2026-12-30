@@ -72,3 +72,14 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-pytest python3-matplotlib pandoc g++
       # Root is needed to check that jobs run as separate users.
       - run: sudo "$(which node)" --test scripts/sandbox-runner.test.mjs
+
+  backup-and-alert:
+    name: Backup and site alert
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test scripts/watch-site.test.mjs
+      - run: bash scripts/backup.test.sh

@@ -10,6 +10,8 @@ docker-compose.yml
 README.md
 coverage
 data/postgres
+data/assets
+data/backups
 .env*
 .vscode
 *.tsbuildinfo

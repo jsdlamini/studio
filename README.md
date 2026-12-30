@@ -94,8 +94,10 @@ cp env.compose.example .env
 docker compose up -d --build
 ```
 
-The stack runs three services: `db` (Postgres), `studio` (port 3001), and
-`sandbox` (isolated runner for all student code, figures and LaTeX, reusing the studio image).
+The stack runs four services: `db` (Postgres), `studio` (port 3001),
+`sandbox` (isolated runner for all student code, figures and LaTeX, reusing the studio image), and
+`backup` (a tested copy of the database and uploaded files every night).
+Backups, restoring and the alert for when the site is down are in [`docs/BACKUPS.md`](docs/BACKUPS.md).
 Set `SANDBOX_TOKEN` in `.env` first; see `docs/UPGRADE-learn-security.md`.
 
 Deploy on the VPS with `./deploy.sh` (`DEPLOY_MODE=git` default; `registry`

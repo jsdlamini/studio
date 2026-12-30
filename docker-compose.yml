@@ -48,6 +48,8 @@ services:
     volumes:
       # Persist uploaded project images (figures) outside the container.
       - ./data/assets:/app/data/assets
+      # Says when the last good backup was made. Holds no backup itself.
+      - ./data/backups/status:/backup-status:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
@@ -80,6 +82,32 @@ services:
       - default
       - webnet
       - sandboxnet
+
+  # Nightly backup of the database and the uploaded files. Same Postgres image as
+  # db, so the tools always match it. See docs/BACKUPS.md.
+  backup:
+    image: postgres:17
+    container_name: pdf-saas-backup
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["bash", "/scripts/backup.sh", "loop"]
+    environment:
+      PGHOST: db
+      PGDATABASE: ${POSTGRES_DB:-wiserfiles}
+      PGUSER: ${POSTGRES_USER:-wiserfiles}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-wiserfiles}
+      BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-0}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
+      BACKUP_KEEP_WEEKS: ${BACKUP_KEEP_WEEKS:-4}
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./data/assets:/assets:ro
+      - ./data/backups:/backups
+    mem_limit: 512m
+    cpus: 0.5
 
   # Isolated execution for user code/commands. Reuses the studio image (same
   # toolchain) but runs only the sandbox runner, with NO app environment and NO
