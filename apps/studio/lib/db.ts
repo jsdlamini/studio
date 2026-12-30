@@ -504,6 +504,30 @@ export const MIGRATIONS: string[] = [
   `INSERT INTO wiserfiles_settings (key, value) VALUES ('lecturer_email_domains', 'uneswa.ac.sz')
    ON CONFLICT (key) DO NOTHING`,
 
+  // ── The bin ─────────────────────────────────────────────────────
+  // A deleted course or project leaves its tables at once, and its rows wait
+  // here for 30 days in case it is wanted back (lib/bin.ts).
+  `CREATE TABLE IF NOT EXISTS wiserfiles_bin (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    ref_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    deleted_by TEXT NOT NULL,
+    detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+    deleted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_bin_owner_idx ON wiserfiles_bin (owner_id, deleted_at DESC)`,
+  // relink: not a deleted row, but one that pointed at a deleted row.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_bin_rows (
+    bin_id TEXT NOT NULL REFERENCES wiserfiles_bin(id) ON DELETE CASCADE,
+    seq BIGSERIAL,
+    table_name TEXT NOT NULL,
+    relink BOOLEAN NOT NULL DEFAULT FALSE,
+    row JSONB NOT NULL,
+    PRIMARY KEY (bin_id, seq)
+  )`,
+
   // ── CSC111 one-time seed ────────────────────────────────────────
   // Creates the course + its cohort (membership container) and enrols every
   // current practical-group member plus assistants. Idempotent and
@@ -511,7 +535,8 @@ export const MIGRATIONS: string[] = [
   // without overwriting existing enrollments or inventing Clerk user ids.
   `INSERT INTO wiserfiles_courses (code, title, institution, owner_id)
    SELECT 'CSC111', 'Introduction to Computer Science', 'UNESWA', 'system'
-   WHERE NOT EXISTS (SELECT 1 FROM wiserfiles_courses WHERE code = 'CSC111' AND institution = 'UNESWA')`,
+   WHERE NOT EXISTS (SELECT 1 FROM wiserfiles_courses WHERE code = 'CSC111' AND institution = 'UNESWA')
+     AND NOT EXISTS (SELECT 1 FROM wiserfiles_bin WHERE kind = 'course' AND detail->>'code' = 'CSC111')`,
 
   `INSERT INTO wiserfiles_cohorts (name, join_code, slug, course_id, created_by)
    SELECT 'CSC111', NULL, 'csc111', c.id, 'system'
@@ -990,6 +1015,26 @@ export const MIGRATIONS: string[] = [
    FROM wiserfiles_research_projects p, LATERAL (SELECT p.revisions->0 AS r) x
    WHERE jsonb_typeof(p.revisions) = 'array' AND jsonb_typeof(r->'entries') = 'array' AND jsonb_array_length(r->'entries') > 0
      AND NOT EXISTS (SELECT 1 FROM wiserfiles_project_versions v WHERE v.user_id = p.user_id AND v.project_id = p.id)`,
+
+  // ── Sharing a project ───────────────────────────────────────────
+  // An invitation owns the link in its email, and a member remembers the link
+  // they came in by, so taking back an invitation takes back both.
+  `ALTER TABLE wiserfiles_shared_projects ADD COLUMN IF NOT EXISTS project_id TEXT`,
+  `UPDATE wiserfiles_shared_projects SET project_id = COALESCE(data->>'id', '') WHERE project_id IS NULL`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_shared_projects_project_idx ON wiserfiles_shared_projects (project_id)`,
+  `ALTER TABLE wiserfiles_project_invites ADD COLUMN IF NOT EXISTS share_id TEXT`,
+  `ALTER TABLE wiserfiles_project_members ADD COLUMN IF NOT EXISTS via_share TEXT`,
+  // The files of a shared project: what was added, and what was taken away.
+  // Text is in wiserfiles_collab_docs; pictures are in by_user's folder.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_project_files (
+    project_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'file',
+    removed BOOLEAN NOT NULL DEFAULT FALSE,
+    by_user TEXT NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (project_id, path)
+  )`,
 ];
 
 let migrationPromise: Promise<void> | null = null;

@@ -10,9 +10,9 @@ import { POST as sync } from "@/app/api/collab-sync/route";
 import { GET as stream } from "@/app/api/collab-stream/route";
 import { GET as list, POST as save } from "@/app/api/research-projects/route";
 import { DELETE, GET, POST } from "@/app/api/research-projects/[id]/versions/route";
+import { binProject } from "./bin";
 import { db, ensureMigrated, MIGRATIONS } from "./db";
 import { KEEP_RECENT, MAX_NAMED } from "./project-versions";
-import { deleteResearchProjectForUser } from "./research-project-store";
 
 const id = () => randomUUID().slice(0, 12);
 async function write(user: string, project: string, text: string) {
@@ -106,7 +106,7 @@ describe.skipIf(!process.env.DATABASE_URL)("project versions", () => {
     const { versions } = await call(u, p, GET);
     expect(versions).toHaveLength(1);
     expect(await text(u, p, versions[0].id)).toBe("before");
-    await deleteResearchProjectForUser(u, p);
+    await binProject(u, p);
     expect((await db.query(`SELECT 1 FROM wiserfiles_project_versions WHERE project_id = $1`, [p])).rows).toHaveLength(0);
   }, 30_000);
 

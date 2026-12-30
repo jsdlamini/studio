@@ -1,7 +1,8 @@
 import { auth } from "@clerk/nextjs/server";
 import { db, ensureMigrated } from "@/lib/db";
 import { escapeHtml, sendEmail } from "@/lib/email";
-import { allows, getProjectAccess } from "@/lib/project-access";
+import { allows, getProjectAccess, listMembers, removeMember, revokeInvite, turnOffLinks } from "@/lib/project-access";
+import { findUsersByEmails, getEmailsForUsers } from "@/lib/user-roles";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -41,14 +42,28 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const projectId = url.searchParams.get("projectId");
   if (!projectId) return jsonError("Missing projectId", 400);
-  if (!allows(await getProjectAccess(userId, projectId), "write")) return jsonError("You can't manage sharing for this project.", 403);
+  const access = await getProjectAccess(userId, projectId);
+  if (!allows(access, "write")) return jsonError("You can't manage sharing for this project.", 403);
 
   await ensureMigrated();
   const result = await db.query(
-    `SELECT * FROM wiserfiles_project_invites WHERE project_id = $1 ORDER BY created_at DESC`,
+    `SELECT i.id, i.shared_with_email, i.access_level, i.created_at,
+            EXISTS (SELECT 1 FROM wiserfiles_project_members m WHERE m.project_id = $1 AND m.via_share = i.share_id AND m.access <> 'removed') AS joined
+     FROM wiserfiles_project_invites i WHERE i.project_id = $1 ORDER BY i.created_at DESC`,
     [projectId]
   );
-  return Response.json({ invites: result.rows });
+  const links = await db.query(
+    `SELECT COUNT(*)::int AS n FROM wiserfiles_shared_projects s WHERE project_id = $1 AND NOT EXISTS (SELECT 1 FROM wiserfiles_project_invites i WHERE i.share_id = s.id)`,
+    [projectId]
+  );
+  const members = await listMembers(projectId);
+  const who = members.length > 1 ? await getEmailsForUsers(members.map((m) => m.userId)) : new Map<string, { email: string; name: string }>();
+  return Response.json({
+    invites: result.rows,
+    links: links.rows[0].n,
+    canManage: allows(access, "admin"),
+    members: members.map((m) => ({ ...m, you: m.userId === userId, name: who.get(m.userId)?.name ?? "", email: who.get(m.userId)?.email ?? "" })),
+  });
 }
 
 export async function POST(request: Request) {
@@ -65,10 +80,11 @@ export async function POST(request: Request) {
   if (!allows(await getProjectAccess(userId, projectId), "admin")) return jsonError("Only the project owner or an admin can invite people.", 403);
 
   await ensureMigrated();
+  // The invitation owns its link, so that taking it back also closes the link.
   const result = await db.query(
-    `INSERT INTO wiserfiles_project_invites (project_id, project_name, invited_by, shared_with_email, access_level)
-     VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING *`,
-    [projectId, projectName || "", userId, email.toLowerCase().trim(), accessLevel]
+    `INSERT INTO wiserfiles_project_invites (project_id, project_name, invited_by, shared_with_email, access_level, share_id)
+     VALUES ($1, $2, $3, $4, $5, (SELECT id FROM wiserfiles_shared_projects WHERE id = $6 AND project_id = $1)) RETURNING *`,
+    [projectId, projectName || "", userId, email.toLowerCase().trim(), accessLevel, shareId || ""]
   );
 
   // Send the invitation email via Resend (best-effort; invite is still stored on failure)
@@ -82,15 +98,23 @@ export async function POST(request: Request) {
   });
 }
 
+// DELETE ?projectId with one of: id (an invitation), userId (a person), links=1.
 export async function DELETE(request: Request) {
   const { userId } = await auth();
   if (!userId) return jsonError("Sign in required.", 401);
 
-  const url = new URL(request.url);
-  const inviteId = url.searchParams.get("id");
-  if (!inviteId) return jsonError("Missing invite id", 400);
+  const params = new URL(request.url).searchParams;
+  const projectId = params.get("projectId");
+  if (!projectId) return jsonError("Missing projectId", 400);
+  if (!allows(await getProjectAccess(userId, projectId), "admin")) return jsonError("Only the project owner or an admin can remove people.", 403);
 
-  await ensureMigrated();
-  await db.query(`DELETE FROM wiserfiles_project_invites WHERE id = $1 AND invited_by = $2`, [inviteId, userId]);
-  return Response.json({ ok: true });
+  if (params.get("links")) return Response.json({ ok: true, removed: await turnOffLinks(projectId) });
+  const member = params.get("userId");
+  if (member) {
+    const email = (await getEmailsForUsers([member])).get(member)?.email ?? "";
+    return Response.json({ ok: true, removed: await removeMember(projectId, member, email) });
+  }
+  const inviteId = Number(params.get("id"));
+  if (!Number.isInteger(inviteId) || inviteId <= 0) return jsonError("Missing invite id", 400);
+  return Response.json({ ok: true, removed: await revokeInvite(projectId, inviteId, findUsersByEmails) });
 }

@@ -109,3 +109,7 @@
   .end { gap: 4px; }
   .end .small { padding: 0 12px; }
 }
+
+/* The way to deleted courses and projects. */
+.binLink { display: inline-flex; align-items: center; min-height: 44px; margin-top: 8px; padding: 0; border: 0; background: none; color: var(--soft); font: inherit; font-size: 15px; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+.binLink:hover { color: var(--ink); }

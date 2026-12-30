@@ -276,15 +276,3 @@ export async function forkResearchProjectForUser(
 
   return mapRow(result.rows[0]);
 }
-
-export async function deleteResearchProjectForUser(userId: string, projectId: string) {
-  await ensureSchema();
-  const pool = getPool();
-  await pool.query(
-    `
-      DELETE FROM wiserfiles_research_projects
-      WHERE user_id = $1 AND id = $2
-    `,
-    [userId, projectId]
-  );
-}

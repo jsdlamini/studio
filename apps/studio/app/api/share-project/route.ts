@@ -1,6 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { db, ensureMigrated } from "@/lib/db";
 import { allows, getProjectAccess, grantProjectAccess } from "@/lib/project-access";
+import { readEntries, startFileList, withLatestFiles } from "@/lib/project-files";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,9 +41,11 @@ export async function POST(request: Request) {
     // enumerable by scanning, and collides on the primary key under load.
     const shareId = crypto.randomUUID();
     await db.query(
-      `INSERT INTO wiserfiles_shared_projects (id, data, granted_access) VALUES ($1, $2, $3)`,
-      [shareId, JSON.stringify({ ...projectData, accessLevel: access }), access]
+      `INSERT INTO wiserfiles_shared_projects (id, data, granted_access, project_id) VALUES ($1, $2, $3, $4)`,
+      [shareId, JSON.stringify({ ...projectData, accessLevel: access }), access, projectId]
     );
+    // From here on, files that are added or deleted are kept in step.
+    if (projectId) await startFileList(projectId, userId, readEntries(projectData.entries));
 
     return Response.json({ shareId });
   } catch {
@@ -69,11 +72,14 @@ export async function GET(request: Request) {
     // Opening the link while signed in makes you a collaborator at the level
     // the link carries. (Links made before granted_access existed store it in
     // the project data.)
-    const project = result.rows[0].data as { id?: string; accessLevel?: string };
+    const project = result.rows[0].data as { id?: string; accessLevel?: string; entries?: unknown };
     const { userId } = await auth();
     if (userId && project.id) {
       const level = String(result.rows[0].granted_access || project.accessLevel || "read");
-      await grantProjectAccess(userId, project.id, level === "write" || level === "admin" ? level : "read");
+      const allowed = await grantProjectAccess(userId, project.id, level === "write" || level === "admin" ? level : "read", id);
+      if (!allowed) return Response.json({ error: "Your access to this project was removed. Ask its owner for a new invitation." }, { status: 403 });
+      // The link holds the project as it was when it was shared.
+      project.entries = await withLatestFiles(project.id, readEntries(project.entries));
     }
 
     return Response.json({ project });
