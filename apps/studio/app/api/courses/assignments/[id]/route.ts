@@ -4,6 +4,7 @@ import { createRateLimiter } from "@wiserfiles/shared/rate-limit";
 import { classInsight, marksCsv } from "@/lib/assignments";
 import { assignmentState, getAssignment, getClassWork, getExercises, getOwnWork, gradeExercise, recordWork } from "@/lib/assignment-store";
 import { closedToStudents } from "@/lib/course-period-store";
+import { getSittings } from "@/lib/timed-test-store";
 import { isCourseMember, isCourseTeacher } from "@/lib/user-roles";
 
 export const runtime = "nodejs";
@@ -14,6 +15,9 @@ const checkRateLimit = createRateLimiter(60_000, 15);
 function jsonError(msg: string, status: number) {
   return Response.json({ error: msg }, { status });
 }
+
+// Questions and marks of a timed test only come through its own route, ./test.
+const TIMED = "This is a timed test. Open it from the class page.";
 
 type Props = { params: Promise<{ id: string }> };
 
@@ -36,6 +40,7 @@ export async function GET(request: Request, { params }: Props) {
   const ctx = await open(params);
   if (ctx.error) return ctx.error;
   const { userId, assignment, isTeacher, state } = ctx;
+  if (assignment.timeLimitMinutes !== null && !isTeacher) return jsonError(TIMED, 403);
   const exercises = await getExercises(assignment.id);
 
   const view = new URL(request.url).searchParams.get("view");
@@ -49,7 +54,7 @@ export async function GET(request: Request, { params }: Props) {
         headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${name}.csv"`, "Cache-Control": "no-store" },
       });
     }
-    return Response.json({ assignment, state, exercises: exercises.map(({ id, title, points }) => ({ id, title, points })), ...insight });
+    return Response.json({ assignment, state, exercises: exercises.map(({ id, title, points }) => ({ id, title, points })), ...insight, ...(assignment.timeLimitMinutes !== null ? await getSittings(assignment.id) : {}) });
   }
 
   return Response.json({ assignment, state, isTeacher, exercises, work: await getOwnWork(assignment.id, userId) });
@@ -59,6 +64,7 @@ export async function POST(request: Request, { params }: Props) {
   const ctx = await open(params);
   if (ctx.error) return ctx.error;
   const { userId, assignment, isTeacher, state } = ctx;
+  if (assignment.timeLimitMinutes !== null && !isTeacher) return jsonError(TIMED, 403);
   if (!checkRateLimit(`assignment:${userId}`)) return jsonError("Too many tries. Wait a minute and try again.", 429);
   if (!isTeacher && state === "closed") return jsonError((await closedToStudents(assignment.courseId)) ?? "The deadline has passed.", 403);
 

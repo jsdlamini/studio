@@ -53,7 +53,6 @@ function starterProject(overrides: Record<string, unknown> = {}) {
     selectedPath: "main.tex",
     lastCompileAt: "Not compiled yet",
     updatedAt: "2025-01-01T00:00:00.000Z",
-    revisions: [],
     courseId: 7,
     ...overrides,
   };
@@ -73,7 +72,6 @@ beforeEach(() => {
     selectedPath: "main.tex",
     lastCompileAt: "Not compiled yet",
     updatedAt: "2025-01-02T00:00:00.000Z",
-    revisions: [],
     courseId: 7,
   });
 });

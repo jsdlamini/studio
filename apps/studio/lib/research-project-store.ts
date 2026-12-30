@@ -1,17 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { db, ensureMigrated } from "@/lib/db";
-import type { ProjectSummary } from "@/lib/project-list";
+import { db, ensureMigrated, inTransaction } from "@/lib/db";
+import { LIST_LIMIT, type ProjectSummary } from "@/lib/project-list";
+import { keepVersion } from "@/lib/project-versions";
 
 type ProjectEntry = {
   path: string;
   kind: "file" | "folder";
   content: string;
-};
-
-export type StoredRevision = {
-  entries: ProjectEntry[];
-  selectedPath: string;
-  updatedAt: string;
 };
 
 export type StoredResearchProject = {
@@ -21,13 +16,10 @@ export type StoredResearchProject = {
   selectedPath: string;
   lastCompileAt: string;
   updatedAt: string;
-  revisions?: StoredRevision[];
   courseId?: number | null;
 };
 
 export type StoredResearchProjectWithOwner = StoredResearchProject & { userId: string };
-
-const MAX_REVISIONS = 20;
 
 function getPool() {
   return db;
@@ -44,16 +36,6 @@ function isProjectEntry(value: unknown): value is ProjectEntry {
     typeof candidate.path === "string" &&
     (candidate.kind === "file" || candidate.kind === "folder") &&
     typeof candidate.content === "string"
-  );
-}
-
-function isRevision(value: unknown): value is StoredRevision {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Partial<StoredRevision>;
-  return (
-    Array.isArray(candidate.entries) &&
-    typeof candidate.selectedPath === "string" &&
-    typeof candidate.updatedAt === "string"
   );
 }
 
@@ -74,10 +56,6 @@ export function parseStoredResearchProject(value: unknown): StoredResearchProjec
   const entries = candidate.entries.filter(isProjectEntry);
   if (!entries.length) return null;
 
-  const revisions = Array.isArray(candidate.revisions)
-    ? candidate.revisions.filter(isRevision).slice(0, MAX_REVISIONS)
-    : [];
-
   return {
     id: candidate.id,
     name: candidate.name.trim() || "Untitled Project",
@@ -88,7 +66,6 @@ export function parseStoredResearchProject(value: unknown): StoredResearchProjec
       typeof candidate.updatedAt === "string" && candidate.updatedAt.trim()
         ? candidate.updatedAt
         : new Date().toISOString(),
-    revisions,
     courseId: typeof candidate.courseId === "number" ? candidate.courseId : null,
   };
 }
@@ -100,7 +77,6 @@ function mapRow(row: {
   selected_path: string;
   last_compile_at: string;
   updated_at: Date | string;
-  revisions?: unknown;
   course_id?: number | null;
 }): StoredResearchProject {
   return {
@@ -111,9 +87,6 @@ function mapRow(row: {
     lastCompileAt: row.last_compile_at,
     updatedAt:
       row.updated_at instanceof Date ? row.updated_at.toISOString() : new Date(row.updated_at).toISOString(),
-    revisions: Array.isArray(row.revisions)
-      ? row.revisions.filter(isRevision).slice(0, MAX_REVISIONS)
-      : [],
     courseId: row.course_id ?? null,
   };
 }
@@ -123,7 +96,7 @@ export async function listResearchProjectsForUser(userId: string) {
   const pool = getPool();
   const result = await pool.query(
     `
-      SELECT id, name, entries, selected_path, last_compile_at, updated_at, revisions, course_id
+      SELECT id, name, entries, selected_path, last_compile_at, updated_at, course_id
       FROM wiserfiles_research_projects
       WHERE user_id = $1
       ORDER BY updated_at DESC
@@ -146,7 +119,7 @@ export async function listProjectSummariesForUser(userId: string): Promise<Proje
         FROM wiserfiles_research_projects
         WHERE user_id = $1
         ORDER BY updated_at DESC
-        LIMIT 20
+        LIMIT $2
       ) p
       CROSS JOIN LATERAL (
         SELECT
@@ -163,7 +136,7 @@ export async function listProjectSummariesForUser(userId: string): Promise<Proje
       ) f
       ORDER BY p.updated_at DESC
     `,
-    [userId]
+    [userId, LIST_LIMIT]
   );
   return result.rows.map((row) => ({
     id: row.id,
@@ -179,7 +152,7 @@ export async function getResearchProjectForUser(userId: string, projectId: strin
   await ensureSchema();
   const result = await getPool().query(
     `
-      SELECT id, name, entries, selected_path, last_compile_at, updated_at, revisions, course_id
+      SELECT id, name, entries, selected_path, last_compile_at, updated_at, course_id
       FROM wiserfiles_research_projects
       WHERE user_id = $1 AND id = $2
     `,
@@ -200,84 +173,52 @@ export async function renameResearchProjectForUser(userId: string, projectId: st
 
 export async function upsertResearchProjectForUser(userId: string, project: StoredResearchProject) {
   await ensureSchema();
-  const pool = getPool();
   const normalized = parseStoredResearchProject(project);
   if (!normalized) {
     throw new Error("Invalid project payload.");
   }
 
-  // Fetch the existing row so we can record its current state as a revision.
-  const existing = await pool.query(
-    `
-      SELECT entries, selected_path, updated_at, revisions
-      FROM wiserfiles_research_projects
-      WHERE user_id = $1 AND id = $2
-    `,
-    [userId, normalized.id]
-  );
-
-  let revisions = normalized.revisions ?? [];
-
-  if (existing.rows.length > 0) {
-    const prev = existing.rows[0] as {
-      entries: unknown;
-      selected_path: string;
-      updated_at: Date | string;
-      revisions: unknown;
-    };
-    const prevRevision: StoredRevision = {
-      entries: Array.isArray(prev.entries) ? prev.entries.filter(isProjectEntry) : [],
-      selectedPath: prev.selected_path || "main.tex",
-      updatedAt:
-        prev.updated_at instanceof Date ? prev.updated_at.toISOString() : new Date(prev.updated_at).toISOString(),
-    };
-    // Only record a revision if content actually differs
-    const prevJson = JSON.stringify(prevRevision.entries);
-    const nextJson = JSON.stringify(normalized.entries);
-    if (prevJson !== nextJson && prevRevision.entries.length) {
-      revisions = [prevRevision, ...revisions].slice(0, MAX_REVISIONS);
+  return inTransaction(async (tx) => {
+    // One save at a time, so that the version kept is the one being replaced.
+    const existing = await tx.query(
+      `SELECT entries = $3::jsonb AS same, length(entries::text) AS size FROM wiserfiles_research_projects WHERE user_id = $1 AND id = $2 FOR UPDATE`,
+      [userId, normalized.id, JSON.stringify(normalized.entries)]
+    );
+    if (existing.rows.length && !existing.rows[0].same) {
+      // A save that drops much of the text may be a mistake: always keep that.
+      const next = JSON.stringify(normalized.entries).length;
+      await keepVersion(tx, userId, normalized.id, Number(existing.rows[0].size) > 400 && next < Number(existing.rows[0].size) * 0.7);
     }
-  }
 
-  const result = await pool.query(
-    `
-      INSERT INTO wiserfiles_research_projects (
-        user_id,
-        id,
-        name,
-        entries,
-        selected_path,
-        last_compile_at,
-        revisions,
-        updated_at,
-        course_id
-      )
-      VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8::timestamptz, $9)
-      ON CONFLICT (user_id, id)
-      DO UPDATE SET
-        name = EXCLUDED.name,
-        entries = EXCLUDED.entries,
-        selected_path = EXCLUDED.selected_path,
-        last_compile_at = EXCLUDED.last_compile_at,
-        revisions = EXCLUDED.revisions,
-        updated_at = EXCLUDED.updated_at,
-        course_id = EXCLUDED.course_id
-      RETURNING id, name, entries, selected_path, last_compile_at, updated_at, revisions, course_id
-    `,
-    [
-      userId,
-      normalized.id,
-      normalized.name,
-      JSON.stringify(normalized.entries),
-      normalized.selectedPath,
-      normalized.lastCompileAt,
-      JSON.stringify(revisions),
-      normalized.updatedAt,
-      normalized.courseId ?? null,
-    ]
-  );
-
-  return mapRow(result.rows[0]);
+    const result = await tx.query(
+      `
+        INSERT INTO wiserfiles_research_projects (
+          user_id, id, name, entries, selected_path, last_compile_at, updated_at, course_id
+        )
+        VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::timestamptz, $8)
+        ON CONFLICT (user_id, id)
+        DO UPDATE SET
+          name = EXCLUDED.name,
+          entries = EXCLUDED.entries,
+          selected_path = EXCLUDED.selected_path,
+          last_compile_at = EXCLUDED.last_compile_at,
+          updated_at = EXCLUDED.updated_at,
+          course_id = EXCLUDED.course_id
+        RETURNING id, name, entries, selected_path, last_compile_at, updated_at, course_id
+      `,
+      [
+        userId,
+        normalized.id,
+        normalized.name,
+        JSON.stringify(normalized.entries),
+        normalized.selectedPath,
+        normalized.lastCompileAt,
+        normalized.updatedAt,
+        normalized.courseId ?? null,
+      ]
+    );
+    return mapRow(result.rows[0]);
+  });
 }
 
 // List every project tagged to a course (teacher-owned starters AND student
@@ -287,7 +228,7 @@ export async function listResearchProjectsForCourse(courseId: number): Promise<S
   const pool = getPool();
   const result = await pool.query(
     `
-      SELECT id, name, entries, selected_path, last_compile_at, updated_at, revisions, course_id, user_id
+      SELECT id, name, entries, selected_path, last_compile_at, updated_at, course_id, user_id
       FROM wiserfiles_research_projects
       WHERE course_id = $1
       ORDER BY updated_at DESC
@@ -301,8 +242,8 @@ export async function listResearchProjectsForCourse(courseId: number): Promise<S
 
 // Duplicate a starter project into a student's (or teacher's) own workspace.
 // The copy gets a fresh id + owner, a "(copy)" suffix on the name, and keeps
-// the source entries/selected path/revisions/course so it opens as an
-// independent, editable project.
+// the source entries/selected path/course so it opens as an independent,
+// editable project. The owner's earlier versions are not copied.
 export async function forkResearchProjectForUser(
   userId: string,
   source: StoredResearchProject
@@ -316,10 +257,10 @@ export async function forkResearchProjectForUser(
   const result = await pool.query(
     `
       INSERT INTO wiserfiles_research_projects (
-        user_id, id, name, entries, selected_path, last_compile_at, revisions, updated_at, course_id
+        user_id, id, name, entries, selected_path, last_compile_at, updated_at, course_id
       )
-      VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8::timestamptz, $9)
-      RETURNING id, name, entries, selected_path, last_compile_at, updated_at, revisions, course_id
+      VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::timestamptz, $8)
+      RETURNING id, name, entries, selected_path, last_compile_at, updated_at, course_id
     `,
     [
       userId,
@@ -328,7 +269,6 @@ export async function forkResearchProjectForUser(
       JSON.stringify(source.entries),
       source.selectedPath,
       source.lastCompileAt,
-      JSON.stringify(source.revisions ?? []),
       now,
       source.courseId ?? null,
     ]

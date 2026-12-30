@@ -18,6 +18,8 @@ const NOTICE_DAYS = 3;
 const SERVICE_PAUSE = 15 * 60_000;
 
 const OPEN = `(co.opens_at IS NULL OR co.opens_at <= NOW()) AND (co.closes_at IS NULL OR co.closes_at > NOW())`;
+/** Students see the name and time of a test before it opens, but nothing else. */
+const SHOWN = `(ps.opens_at IS NULL OR ps.opens_at <= NOW() OR ps.time_limit_minutes IS NOT NULL)`;
 const WANTS_EMAIL = `NOT EXISTS (SELECT 1 FROM wiserfiles_reminder_prefs p WHERE p.user_id = e.user_id AND NOT p.emails)`;
 
 // ── Each person's own choices and links ──
@@ -64,8 +66,8 @@ export async function calendarFor(token: string): Promise<CalendarEvent[] | null
   const userId = String(owner.rows[0].user_id);
   const [work, sessions] = await Promise.all([
     db.query(
-      `SELECT ps.id, ps.title, LEAST(ps.due_at, co.closes_at) AS due, co.id AS course_id, co.code FROM wiserfiles_problem_sets ps JOIN wiserfiles_courses co ON co.id = ps.course_id
-       WHERE ps.due_at IS NOT NULL AND (ps.opens_at IS NULL OR ps.opens_at <= NOW()) AND ${OPEN}
+      `SELECT ps.id, ps.title, ps.opens_at, ps.time_limit_minutes, LEAST(ps.due_at, co.closes_at) AS due, co.id AS course_id, co.code FROM wiserfiles_problem_sets ps JOIN wiserfiles_courses co ON co.id = ps.course_id
+       WHERE ps.due_at IS NOT NULL AND ${SHOWN} AND ${OPEN}
          AND (co.owner_id = $1 OR EXISTS (SELECT 1 FROM wiserfiles_enrollments e JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
            WHERE c.course_id = co.id AND e.user_id = $1 AND e.status = 'active'))
        ORDER BY due, ps.id`,
@@ -74,9 +76,12 @@ export async function calendarFor(token: string): Promise<CalendarEvent[] | null
     mySessions(userId),
   ]);
   return [
-    ...work.rows.map((w) => {
+    ...work.rows.flatMap((w) => {
       const url = `${siteUrl()}/course/${w.course_id}/assignment/${w.id}`;
-      return { uid: `assignment-${w.id}`, title: `${w.code}: ${w.title} is due`, about: `Open the assignment: ${url}`, url, start: new Date(w.due) };
+      const at = (uid: string, what: string, start: string, about = `Open the assignment: ${url}`) => ({ uid, title: `${w.code}: ${w.title} ${what}`, about, url, start: new Date(start) });
+      if (w.time_limit_minutes == null) return [at(`assignment-${w.id}`, "is due", w.due)];
+      const about = `A timed test. You have ${w.time_limit_minutes} minutes once you start: ${url}`;
+      return [...(w.opens_at ? [at(`test-opens-${w.id}`, "opens", w.opens_at, about)] : []), at(`assignment-${w.id}`, "closes", w.due, about)];
     }),
     ...sessions.map((s) => ({
       uid: `class-${s.id}`, title: `${s.courseCode}: ${s.title}`, about: `Join: ${s.link}`, url: s.link, start: new Date(s.startsAt), minutes: s.minutes,
@@ -94,13 +99,18 @@ async function courseOf(courseId: number): Promise<Course & { on: boolean }> {
   return { id: courseId, code: String(r.code), title: String(r.title), on: r.reminder_emails === true };
 }
 
+const kindOf = (r?: Record<string, unknown>): Pick<Due, "report" | "test"> => ({
+  report: r?.kind === "report",
+  test: r?.time_limit_minutes == null ? null : { opensAt: r.opens_at ? new Date(r.opens_at as string).toISOString() : null, minutes: Number(r.time_limit_minutes) },
+});
+
 /** What a student would get, about the next assignment or a made-up one. */
 async function example(course: Course, name: string): Promise<Reminder> {
   const next = (await db.query(
-    `SELECT ps.id, ps.title, ps.due_at, ps.allow_late, (SELECT COUNT(*)::int FROM wiserfiles_problem_set_challenges x WHERE x.problem_set_id = ps.id) AS total
+    `SELECT ps.id, ps.title, ps.due_at, ps.opens_at, ps.allow_late, ps.kind, ps.time_limit_minutes, CASE WHEN ps.kind = 'report' THEN 1 ELSE (SELECT COUNT(*)::int FROM wiserfiles_problem_set_challenges x WHERE x.problem_set_id = ps.id) END AS total
      FROM wiserfiles_problem_sets ps WHERE ps.course_id = $1 AND ps.due_at > NOW() ORDER BY ps.due_at LIMIT 1`, [course.id])).rows[0];
   const at = next ? new Date(next.due_at) : new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000 + 23 * 3_600_000);
-  const work: Due = { id: Number(next?.id ?? 0), title: String(next?.title ?? "Practical 3: loops"), dueAt: at.toISOString(), allowLate: next?.allow_late === true, solved: 0, total: Number(next?.total) || 4 };
+  const work: Due = { id: Number(next?.id ?? 0), title: String(next?.title ?? "Practical 3: loops"), dueAt: at.toISOString(), allowLate: next?.allow_late === true, solved: 0, total: Number(next?.total) || 4, ...kindOf(next) };
   const email = deadlineEmail(course, name, [work], new Date(at.getTime() - HOURS_BEFORE * 3_600_000));
   return next ? email : { ...email, action: { ...email.action, url: `${siteUrl()}/course/${course.id}` } };
 }
@@ -195,16 +205,19 @@ async function deadlineJobs(): Promise<Job[]> {
     `WITH work AS (
        SELECT ps.id, ps.title, ps.course_id, co.code, co.title AS course, date_trunc('milliseconds', LEAST(ps.due_at, co.closes_at)) AS due,
               ps.allow_late AND (co.closes_at IS NULL OR co.closes_at > ps.due_at) AS allow_late,
-              (SELECT COUNT(*)::int FROM wiserfiles_problem_set_challenges x WHERE x.problem_set_id = ps.id) AS total
+              ps.kind, ps.time_limit_minutes, ps.opens_at, CASE WHEN ps.kind = 'report' THEN 1 ELSE (SELECT COUNT(*)::int FROM wiserfiles_problem_set_challenges x WHERE x.problem_set_id = ps.id) END AS total
        FROM wiserfiles_problem_sets ps JOIN wiserfiles_courses co ON co.id = ps.course_id
-       WHERE co.reminder_emails AND ${OPEN} AND ps.due_at > NOW() AND (ps.opens_at IS NULL OR ps.opens_at <= NOW())
+       WHERE co.reminder_emails AND ${OPEN} AND ps.due_at > NOW() AND ${SHOWN}
          AND LEAST(ps.due_at, co.closes_at) <= NOW() + INTERVAL '${HOURS_BEFORE} hours'
      ), who AS (
        SELECT DISTINCT w.*, e.user_id,
-              (SELECT COUNT(*)::int FROM wiserfiles_assignment_work a JOIN wiserfiles_problem_set_challenges x ON x.problem_set_id = a.problem_set_id AND x.challenge_id = a.challenge_id
-               WHERE a.problem_set_id = w.id AND a.user_id = e.user_id AND a.tests_total > 0 AND a.best_passed = a.tests_total) AS solved
+              CASE WHEN w.kind = 'report' THEN (SELECT COUNT(*)::int FROM wiserfiles_reports h WHERE h.problem_set_id = w.id AND h.user_id = e.user_id AND NOT h.reopened)
+              ELSE (SELECT COUNT(*)::int FROM wiserfiles_assignment_work a JOIN wiserfiles_problem_set_challenges x ON x.problem_set_id = a.problem_set_id AND x.challenge_id = a.challenge_id
+               WHERE a.problem_set_id = w.id AND a.user_id = e.user_id AND a.tests_total > 0 AND a.best_passed = a.tests_total) END AS solved
        FROM work w JOIN wiserfiles_cohorts c ON c.course_id = w.course_id JOIN wiserfiles_enrollments e ON e.cohort_id = c.id
        WHERE e.status = 'active' AND e.role = 'student' AND ${WANTS_EMAIL}
+         -- A test that was started is done, whatever the answers were.
+         AND NOT EXISTS (SELECT 1 FROM wiserfiles_test_sittings s WHERE s.problem_set_id = w.id AND s.user_id = e.user_id AND s.started_at IS NOT NULL)
      )
      SELECT who.* FROM who LEFT JOIN wiserfiles_reminder_emails r ON r.kind = 'deadline' AND r.item_id = who.id AND r.user_id = who.user_id
      WHERE solved < total AND (r.user_id IS NULL OR (r.sent_at IS NULL AND r.tries < ${MAX_TRIES}) OR (r.due_at <> who.due AND r.sent_at < NOW() - INTERVAL '12 hours'))
@@ -214,7 +227,7 @@ async function deadlineJobs(): Promise<Job[]> {
   for (const x of rows) {
     const key = `${x.course_id}:${x.user_id}`;
     const one = byStudent.get(key) ?? { course: { id: Number(x.course_id), code: String(x.code), title: String(x.course) }, userId: String(x.user_id), work: [] };
-    one.work.push({ id: Number(x.id), title: String(x.title), dueAt: new Date(x.due).toISOString(), allowLate: x.allow_late === true, solved: Number(x.solved), total: Number(x.total) });
+    one.work.push({ id: Number(x.id), title: String(x.title), dueAt: new Date(x.due).toISOString(), allowLate: x.allow_late === true, solved: Number(x.solved), total: Number(x.total), ...kindOf(x) });
     byStudent.set(key, one);
   }
   return [...byStudent.values()].map(({ course, userId, work }) => ({

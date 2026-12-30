@@ -64,6 +64,7 @@ describe("getStudentScores", () => {
       ],
       ca: 4.2,
       rule: "40% from the practical and 60% from the test. A mark not entered yet counts as zero.",
+      final: null,
     });
     // Marks must be scoped to the group + student number (not the account),
     // and the exam stays hidden by default.
@@ -428,7 +429,7 @@ describe("getAssessment / getAssessmentForClass student de-duplication", () => {
       if (sql.includes("SELECT s.group_id, s.kind, s.sort_order, s.id")) {
         return { rows: [], rowCount: 0 };
       }
-      if (sql.includes("SELECT student_id, session_id, score FROM wiserfiles_assessment_marks")) {
+      if (sql.includes("SELECT student_id, session_id, score, absent FROM wiserfiles_assessment_marks")) {
         return { rows: [], rowCount: 0 };
       }
       return { rows: [], rowCount: 0 };
@@ -563,7 +564,7 @@ describe("getRosterWithMarks", () => {
           rowCount: 8,
         };
       }
-      if (sql.includes("SELECT student_id, session_id, score FROM wiserfiles_assessment_marks")) {
+      if (sql.includes("SELECT student_id, session_id, score, absent FROM wiserfiles_assessment_marks")) {
         return {
           rows: [
             { student_id: "202707515", session_id: 101, score: 5 },

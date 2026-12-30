@@ -8,6 +8,7 @@ import { LatexEditor } from "./latex-editor";
 import { TouchKeys } from "./touch-keys";
 import type { EditorView } from "@codemirror/view";
 import { trackEvent } from "./analytics";
+import { readStorage, writeStorage } from "@/lib/browser-store";
 import styles from "./learn-studio.module.css";
 import { explainError, type ErrorHelp } from "@/lib/error-help";
 import { challengeTests } from "@/lib/learn-check";
@@ -28,7 +29,7 @@ type Outcome =
   | { kind: "failed"; message: string };
 
 type Course = { id: number; code: string; title: string };
-type Due = { id: number; courseId: number; courseCode: string; title: string; dueAt: string | null; state: string; solved: number; total: number };
+type Due = { id: number; courseId: number; courseCode: string; title: string; dueAt: string | null; state: string; solved: number; total: number; timeLimitMinutes: number | null };
 type Hint = { text: string; fromTutor: boolean };
 
 /** A lesson is a row of steps: each part teaches, then sets its challenges. */
@@ -54,16 +55,6 @@ async function postJson(url: string, body: unknown) {
   const data = await res.json().catch(() => null);
   if (!res.ok || !data) throw new Error(data?.error || "Something went wrong. Try again.");
   return data;
-}
-
-function readStorage(key: string): string | null {
-  try { return localStorage.getItem(key); } catch { return null; }
-}
-function writeStorage(key: string, value: string | null) {
-  try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
-  } catch { /* storage blocked: only the convenience is lost */ }
 }
 
 export function LearnStudio({ onBack, isSignedIn, userId, resume = false }: { onBack: () => void; isSignedIn: boolean; userId?: string | null; resume?: boolean }) {
@@ -255,7 +246,7 @@ export function LearnStudio({ onBack, isSignedIn, userId, resume = false }: { on
                       <li key={a.id}>
                         <a href={`/course/${a.courseId}/assignment/${a.id}`}>
                           <strong>{a.title}</strong><br />
-                          <span className={styles.soft}>{a.courseCode}, {a.dueAt ? `${a.state === "late" ? "was due" : "due"} ${formatDue(a.dueAt)}` : "no deadline"}, {a.solved} of {a.total} done</span>
+                          <span className={styles.soft}>{a.courseCode}, {a.dueAt ? `${a.state === "late" ? "was due" : "due"} ${formatDue(a.dueAt)}` : "no deadline"}, {a.timeLimitMinutes !== null ? `${a.timeLimitMinutes} minute test` : `${a.solved} of ${a.total} done`}</span>
                         </a>
                       </li>
                     ))}

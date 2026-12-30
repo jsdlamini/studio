@@ -35,6 +35,8 @@ function resolveDbHost(url: string): string {
 }
 
 let connectionString = resolveDbHost(process.env.DATABASE_URL || "");
+/** For the one listening connection that lives outside the pool. */
+export const currentConnectionString = () => connectionString;
 
 let pool = createDbPool();
 
@@ -798,6 +800,52 @@ export const MIGRATIONS: string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS wiserfiles_courses_code_period_key ON wiserfiles_courses (code, institution, period)`,
   `ALTER TABLE wiserfiles_courses DROP CONSTRAINT IF EXISTS wiserfiles_courses_code_institution_key`,
 
+  // ── Reports, and what an assignment sends to the marks table ─────
+  // kind 'report': students hand in a PDF, and a person marks it. mark_item is
+  // the column it was last sent to, such as 'test:1'.
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'code'`,
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS instructions TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS max_marks INTEGER`,
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS mark_item TEXT`,
+  // One report for each student. A new file raises the version, so a comment
+  // can never land on a file the teacher has not seen.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_reports (
+    id SERIAL PRIMARY KEY,
+    problem_set_id INTEGER NOT NULL REFERENCES wiserfiles_problem_sets(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    file_name TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    project_name TEXT NOT NULL DEFAULT '',
+    has_source BOOLEAN NOT NULL DEFAULT FALSE,
+    late BOOLEAN NOT NULL DEFAULT FALSE,
+    handed_in_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    score NUMERIC,
+    feedback TEXT NOT NULL DEFAULT '',
+    marked_by TEXT,
+    marked_at TIMESTAMPTZ,
+    returned_at TIMESTAMPTZ,
+    reopened BOOLEAN NOT NULL DEFAULT FALSE,
+    UNIQUE (problem_set_id, user_id)
+  )`,
+  // Where on the page, as a share of its width and height.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_report_comments (
+    id SERIAL PRIMARY KEY,
+    report_id INTEGER NOT NULL REFERENCES wiserfiles_reports(id) ON DELETE CASCADE,
+    author_id TEXT NOT NULL,
+    page INTEGER NOT NULL,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    w REAL NOT NULL DEFAULT 0,
+    h REAL NOT NULL DEFAULT 0,
+    body TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_report_comments_report_idx ON wiserfiles_report_comments (report_id)`,
+  // How CA and the exam make the final mark (lib/final-mark.ts). Empty until
+  // the teacher sets it, and nothing about final marks shows until then.
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS final_rule JSONB`,
+
   // ── How a course assesses ───────────────────────────────────────
   // What there is to mark and how CA is worked out (lib/assess-store.ts).
   // Empty until the teacher saves a setup: then the usual rule applies.
@@ -816,6 +864,32 @@ export const MIGRATIONS: string[] = [
    UPDATE wiserfiles_group_sessions s SET max_marks = CASE WHEN col.above * 10 <= col.marks THEN 10 ELSE 100 END, max_set = TRUE
    FROM wiserfiles_groups g, col
    WHERE g.id = s.group_id AND col.course = COALESCE(g.course_id::text, g.id) AND col.sort_order = s.sort_order AND s.kind = 'practical' AND NOT s.max_set`,
+
+  // ── Timed tests ─────────────────────────────────────────────────
+  // A timed test is an assignment with a time limit. A sitting is one student's
+  // go at it; started_at is empty when they only have extra time so far.
+  `ALTER TABLE wiserfiles_problem_sets ADD COLUMN IF NOT EXISTS time_limit_minutes INTEGER`,
+  `CREATE TABLE IF NOT EXISTS wiserfiles_test_sittings (
+    problem_set_id INTEGER NOT NULL REFERENCES wiserfiles_problem_sets(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    extra_minutes INTEGER NOT NULL DEFAULT 0,
+    started_at TIMESTAMPTZ,
+    ends_at TIMESTAMPTZ,
+    handed_in_at TIMESTAMPTZ,
+    PRIMARY KEY (problem_set_id, user_id)
+  )`,
+  // The latest code for each question. marked_at is empty until it is marked.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_test_answers (
+    problem_set_id INTEGER NOT NULL REFERENCES wiserfiles_problem_sets(id) ON DELETE CASCADE,
+    challenge_id INTEGER NOT NULL REFERENCES wiserfiles_challenges(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    saved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    marked_at TIMESTAMPTZ,
+    tries INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (problem_set_id, challenge_id, user_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_test_answers_waiting_idx ON wiserfiles_test_answers (saved_at) WHERE marked_at IS NULL`,
 
   // Which file a partner is in, so their cursor only shows in that file.
   `ALTER TABLE wiserfiles_collab_presence ADD COLUMN IF NOT EXISTS file_path TEXT NOT NULL DEFAULT ''`,
@@ -871,6 +945,51 @@ export const MIGRATIONS: string[] = [
     sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
   `CREATE INDEX IF NOT EXISTS wiserfiles_admin_emails_user_idx ON wiserfiles_admin_emails (user_id, sent_at DESC)`,
+
+  // ── Comments and suggested changes on a project's text ──────────
+  // quote and the text around it say where a comment belongs, so it can be
+  // found again after edits; first_quote is what the writer saw. replacement
+  // is set for a suggested change.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_project_comments (
+    id SERIAL PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    parent_id INTEGER REFERENCES wiserfiles_project_comments(id) ON DELETE CASCADE,
+    file_path TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    replacement TEXT,
+    quote TEXT NOT NULL DEFAULT '',
+    first_quote TEXT NOT NULL DEFAULT '',
+    context_before TEXT NOT NULL DEFAULT '',
+    context_after TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open',
+    closed_by TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_project_comments_project_idx ON wiserfiles_project_comments (project_id, id)`,
+
+  // ── Earlier versions of a project ───────────────────────────────
+  // They used to sit in the project's own row, where each save wiped all but
+  // one. That one is brought over; the old column stays, unused.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_project_versions (
+    id BIGSERIAL PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    entries JSONB NOT NULL,
+    selected_path TEXT NOT NULL DEFAULT 'main.tex',
+    saved_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (user_id, project_id) REFERENCES wiserfiles_research_projects (user_id, id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_project_versions_project_idx ON wiserfiles_project_versions (user_id, project_id, saved_at DESC)`,
+  `INSERT INTO wiserfiles_project_versions (user_id, project_id, entries, selected_path, saved_at)
+   SELECT p.user_id, p.id, r->'entries', COALESCE(r->>'selectedPath', 'main.tex'), p.updated_at
+   FROM wiserfiles_research_projects p, LATERAL (SELECT p.revisions->0 AS r) x
+   WHERE jsonb_typeof(p.revisions) = 'array' AND jsonb_typeof(r->'entries') = 'array' AND jsonb_array_length(r->'entries') > 0
+     AND NOT EXISTS (SELECT 1 FROM wiserfiles_project_versions v WHERE v.user_id = p.user_id AND v.project_id = p.id)`,
 ];
 
 let migrationPromise: Promise<void> | null = null;

@@ -17,6 +17,15 @@ describe("reminder emails", () => {
     expect(deadlineEmail(course, "", [work, { ...work, id: 10 }], now).subject).toBe("CSC111: 2 assignments are due soon");
   });
 
+  it("tells a report and a timed test apart, and never how a test is going", () => {
+    const report = deadlineEmail(course, "", [{ ...work, solved: 0, total: 1, report: true }], now);
+    expect(report.body).toContain("still waiting for you to hand it in");
+    const test = deadlineEmail(course, "", [{ ...work, title: "Test 1", test: { opensAt: "2027-01-14T13:00:00Z", minutes: 60 } }], now);
+    expect(test.subject).toBe("CSC111: Test 1 closes tomorrow at 17:00");
+    expect(test.body).toContain("opens tomorrow, Thursday 14 January, at 15:00 and closes tomorrow, Thursday 14 January, at 17:00. You have 60 minutes once you start.");
+    expect(test.body).not.toContain("solved");
+  });
+
   it("keeps a notice's text safe, and lets the reader stop the emails", () => {
     const e = noticeEmail(course, "Room <b>14</b>\nBring your card");
     expect(e.subject).toBe("CSC111: Room <b>14</b>");

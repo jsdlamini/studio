@@ -4,7 +4,13 @@ import { emailHtml, greetingName } from "@/lib/admin-email";
 import { escapeHtml } from "@/lib/email";
 
 export type Course = { id: number; code: string; title: string };
-export type Due = { id: number; title: string; dueAt: string; allowLate: boolean; solved: number; total: number };
+/** Exercises to solve, a report to hand in, or a timed test to take. */
+export type Due = {
+  id: number; title: string; dueAt: string; allowLate: boolean; solved: number; total: number;
+  report?: boolean;
+  /** Never says how a test is going: that would give the mark away. */
+  test?: { opensAt: string | null; minutes: number } | null;
+};
 export type Reminder = { subject: string; body: string; action: { url: string; label: string } };
 
 export const siteUrl = () => (process.env.NEXT_PUBLIC_SITE_URL || "https://studio.spanway.si").replace(/\/+$/, "");
@@ -23,23 +29,28 @@ function nearDay(at: Date, now: Date): string {
 
 export function deadlineEmail(course: Course, fullName: string, work: Due[], now = new Date()): Reminder {
   const name = greetingName(fullName);
-  const when = work.map((w) => {
-    const at = new Date(w.dueAt);
+  const tell = (iso: string) => {
+    const at = new Date(iso);
     const near = nearDay(at, now);
     const date = local(at, { weekday: "long", day: "numeric", month: "long" }).replace(",", "");
     const time = local(at, { hour: "2-digit", minute: "2-digit" });
     return { short: `${near || `on ${date}`} at ${time}`, long: `${near ? `${near}, ${date},` : `on ${date}`} at ${time}` };
-  });
+  };
+  const when = work.map((w) => tell(w.dueAt));
   const parts = work.map((w, i) => {
-    const done = w.solved ? `You have solved ${w.solved} of its ${w.total} exercises.` : `You have not solved any of its ${w.total === 1 ? "one exercise" : `${w.total} exercises`} yet.`;
+    if (w.test) {
+      const opens = w.test.opensAt && new Date(w.test.opensAt) > now ? `opens ${tell(w.test.opensAt).long} and ` : "";
+      return `${line(w.title)}, a timed test, ${opens}closes ${when[i].long}. You have ${w.test.minutes} minutes once you start. You can’t take it after it closes.`;
+    }
+    const done = w.report ? "It is still waiting for you to hand it in." : w.solved ? `You have solved ${w.solved} of its ${w.total} exercises.` : `You have not solved any of its ${w.total === 1 ? "one exercise" : `${w.total} exercises`} yet.`;
     const after = w.allowLate ? "You can still hand in after that, but your work is marked as late." : "You can’t hand in after that.";
     return `${line(w.title)} is due ${when[i].long}. ${done} ${after}`;
   });
   const url = `${siteUrl()}/course/${course.id}`;
   return {
-    subject: `${course.code}: ${work.length === 1 ? `${cut(line(work[0].title), 60)} is due ${when[0].short}` : `${work.length} assignments are due soon`}`,
+    subject: `${course.code}: ${work.length === 1 ? `${cut(line(work[0].title), 60)} ${work[0].test ? "closes" : "is due"} ${when[0].short}` : `${work.length} assignments are due soon`}`,
     body: [name ? `Hello ${name},` : "Hello,", ...parts].join("\n\n"),
-    action: work.length === 1 ? { url: `${url}/assignment/${work[0].id}`, label: "Open the assignment" } : { url: `${url}#assignments`, label: "See your assignments" },
+    action: work.length === 1 ? { url: `${url}/assignment/${work[0].id}`, label: work[0].test ? "Open the test" : "Open the assignment" } : { url: `${url}#assignments`, label: "See your assignments" },
   };
 }
 

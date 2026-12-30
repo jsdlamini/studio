@@ -12,6 +12,7 @@ import {
   byKind, countedPercent, DEFAULT_RULE, defaultCap, describeRule, formatCa, isKind, KIND_NAMES, KINDS, MAX_OUT_OF, readRule, schemeProblem, showScore, toPercent, workOutCa,
   type AssessKind, type CaRule, type SchemeItem,
 } from "@/lib/assessment-ca";
+import { describeFinal, finalProblem, OUTCOMES, readFinalRule, workOutFinal, type FinalMark, type FinalRule } from "@/lib/final-mark";
 import { markProblem, type MarkItem } from "@/lib/mark-check";
 import { getAssessmentWindows, isAssessmentLockedFor } from "@/lib/assessment-windows";
 
@@ -84,6 +85,21 @@ async function savedScheme(courseId: number | null, on: Queryable = db, lock = f
   return readSaved(r.rows[0]?.assessment_scheme);
 }
 
+/** How the final mark is worked out. Null until the teacher sets it. */
+export async function getFinalRule(courseId: number | null): Promise<FinalRule | null> {
+  if (courseId == null) return null;
+  return readFinalRule((await db.query(`SELECT final_rule FROM wiserfiles_courses WHERE id = $1`, [courseId])).rows[0]?.final_rule);
+}
+
+/** Sets it, or with null goes back to not having one. No mark is changed. */
+export async function saveFinalRule(courseId: number, rule: FinalRule | null): Promise<SaveResult> {
+  await ensureMigrated();
+  const wrong = rule && finalProblem(rule);
+  if (wrong) return { ok: false, error: wrong };
+  await db.query(`UPDATE wiserfiles_courses SET final_rule = $2 WHERE id = $1`, [courseId, rule && JSON.stringify(rule)]);
+  return { ok: true };
+}
+
 /** What counts, and how much, for one practical or test. */
 function counting(saved: SavedScheme | null, kind: AssessKind, order: number): Pick<SchemeItem, "cap" | "share"> {
   if (!saved) return { cap: defaultCap(kind, order), share: 0 };
@@ -141,7 +157,7 @@ const addItem = (on: Queryable, groupId: string, i: SchemeItem) =>
   );
 
 export async function getAssessment(groupId: string) {
-  const { saved } = await ensureItems(groupId);
+  const { courseId, saved } = await ensureItems(groupId);
 
   const members = await db.query(
     `SELECT user_id, name, surname, student_id, programme
@@ -188,6 +204,7 @@ export async function getAssessment(groupId: string) {
     ),
     items: itemRows,
     rule: saved?.rule ?? DEFAULT_RULE,
+    final: await getFinalRule(courseId),
     schemeVersion: saved?.version ?? 0,
     marks: marks.rows.map((x) => ({
       itemId: x.session_id as number,
@@ -296,6 +313,7 @@ export async function getAssessmentForClass(courseId: number) {
     ),
     items,
     rule: saved?.rule ?? DEFAULT_RULE,
+    final: await getFinalRule(courseId),
     schemeVersion: saved?.version ?? 0,
     marks: marksOut,
     lockedItemIds,
@@ -564,6 +582,8 @@ export type RosterMarkRow = {
   counted: number[];
   /** Continuous Assessment by the course's own rule, to one decimal place. */
   ca: number;
+  /** Only when the course has a rule for the final mark. */
+  final?: FinalMark;
 };
 
 /** Roster of group members with raw per-item marks (Practical 1, 2, …, Test 1, …).
@@ -571,13 +591,14 @@ export type RosterMarkRow = {
 export async function getRosterWithMarks(
   groupId: string | null,
   courseId: number | null = null
-): Promise<{ columns: RosterColumn[]; rows: RosterMarkRow[]; rule: CaRule }> {
+): Promise<{ columns: RosterColumn[]; rows: RosterMarkRow[]; rule: CaRule; final: FinalRule | null }> {
   await ensureMigrated();
   const where = groupId ? "WHERE m.group_id = $1" : courseId != null ? "WHERE g.course_id = $1" : "";
   const params = groupId ? [groupId] : courseId != null ? [courseId] : [];
   const course = groupId ? ((await db.query(`SELECT course_id FROM wiserfiles_groups WHERE id = $1`, [groupId])).rows[0]?.course_id as number | undefined) ?? null : courseId;
   const saved = await savedScheme(course);
   const rule = saved?.rule ?? DEFAULT_RULE;
+  const final = await getFinalRule(course);
 
   // Course-wide sheets are ordered Programme → Surname → Name (the signable
   // marks-sheet order); a single group's roster stays Surname → Name.
@@ -629,23 +650,19 @@ export async function getRosterWithMarks(
   const maxFor = (gid: string, c: RosterColumn) => maxByKey.get(`${gid}:${c.kind}:${c.order}`) ?? c.maxMarks;
 
   const marks = await db.query(
-    `SELECT student_id, session_id, score FROM wiserfiles_assessment_marks`
+    `SELECT student_id, session_id, score, absent FROM wiserfiles_assessment_marks`
   );
-  const markMap = new Map<string, number | null>();
+  const markMap = new Map<string, { score: number | null; absent: boolean }>();
   for (const x of marks.rows) {
-    markMap.set(`${x.student_id}:${x.session_id}`, x.score == null ? null : Number(x.score));
+    markMap.set(`${x.student_id}:${x.session_id}`, { score: x.score == null ? null : Number(x.score), absent: x.absent === true });
   }
 
   const rows: RosterMarkRow[] = members.rows.map((m) => {
     const studentNumber = m.student_id as string;
     const gid = m.group_id as string;
-    const scoreFor = (c: RosterColumn): number | null => {
-      const sid = sessionByKey.get(`${gid}:${c.kind}:${c.order}`);
-      if (sid == null) return null;
-      return markMap.has(`${studentNumber}:${sid}`) ? (markMap.get(`${studentNumber}:${sid}`) as number | null) : null;
-    };
+    const markFor = (c: RosterColumn) => markMap.get(`${studentNumber}:${sessionByKey.get(`${gid}:${c.kind}:${c.order}`)}`) ?? { score: null, absent: false };
     // A group's own maximum, should it still differ from the others.
-    const mine = columns.map((c) => ({ ...c, maxMarks: maxFor(gid, c), score: scoreFor(c) }));
+    const mine = columns.map((c) => ({ ...c, maxMarks: maxFor(gid, c), ...markFor(c) }));
     return {
       group: m.group_name as string,
       userId: m.user_id as string,
@@ -656,10 +673,11 @@ export async function getRosterWithMarks(
       scores: mine.map((c) => c.score ?? 0),
       counted: mine.map((c) => Number((countedPercent(c, c) ?? 0).toFixed(1))),
       ca: Number((workOutCa(mine, (c) => c, rule).ca ?? 0).toFixed(1)),
+      ...(final ? { final: workOutFinal(mine, (c) => c, rule, final) } : {}),
     };
   });
 
-  return { columns, rows, rule };
+  return { columns, rows, rule, final };
 }
 
 export type MarksSheetTable = {
@@ -687,12 +705,16 @@ export function buildMarksSheetTable(data: { columns: RosterColumn[]; rows: Rost
   const cells = (r: RosterMarkRow) => ({ c, i }: (typeof at)[number]): (string | number)[] =>
     apart ? [r.scores[i], ...(c.maxMarks !== 100 ? [Number(formatCa(toPercent(r.scores[i], c.maxMarks) as number))] : [])] : [showScore(r.scores[i], c.maxMarks)];
 
+  // Only for a course that combines CA and the exam.
+  const combined = data.rows.some((r) => r.final);
+
   const headers = [
     "No.", "Programme", "ID number", "Last name", "First name",
     ...work.flatMap(head),
     ...capped.map(({ c }) => `${c.title} capped`),
     "CA",
     ...exams.flatMap(head),
+    ...(combined ? ["Final", "Result"] : []),
     "Signature",
   ];
   const rows = data.rows.map((r, n) => [
@@ -701,6 +723,7 @@ export function buildMarksSheetTable(data: { columns: RosterColumn[]; rows: Rost
     ...capped.map(({ i }) => r.counted[i]),
     r.ca,
     ...exams.flatMap(cells(r)),
+    ...(combined ? [r.final?.final ?? "", r.final ? OUTCOMES[r.final.outcome] : ""] : []),
     "",
   ]);
   return { headers, rows };
@@ -724,8 +747,8 @@ export type StudentScoreRow = {
 export async function getStudentScores(
   groupId: string,
   studentNumber: string
-): Promise<{ items: StudentScoreRow[]; ca: number | null; rule: string | null }> {
-  const { saved } = await ensureItems(groupId);
+): Promise<{ items: StudentScoreRow[]; ca: number | null; rule: string | null; final: { mark: number; result: string; rule: string } | null }> {
+  const { courseId, saved } = await ensureItems(groupId);
   const visibility = await getStudentMarksVisibility();
 
   const rows = await db.query(
@@ -733,20 +756,20 @@ export async function getStudentScores(
     [groupId]
   );
   const marks = await db.query(
-    `SELECT m.session_id, m.score
+    `SELECT m.session_id, m.score, m.absent
      FROM wiserfiles_assessment_marks m
      JOIN wiserfiles_group_sessions s ON s.id = m.session_id
      WHERE s.group_id = $1 AND m.student_id = $2`,
     [groupId, studentNumber]
   );
-  const scores = new Map(marks.rows.map((x) => [x.session_id as number, x.score == null ? null : Number(x.score)]));
+  const scores = new Map(marks.rows.map((x) => [x.session_id as number, { score: x.score == null ? null : Number(x.score), absent: x.absent === true }]));
   const items = rows.rows.filter((x) => isKind(x.kind)).map((x) => ({
     id: x.id as number,
     kind: x.kind as AssessKind,
     order: x.sort_order as number,
     title: x.title as string,
     maxMarks: Number(x.max_marks),
-    score: scores.get(x.id as number) ?? null,
+    ...(scores.get(x.id as number) ?? { score: null, absent: false }),
     ...counting(saved, x.kind as AssessKind, x.sort_order as number),
   })).sort(byKind);
 
@@ -755,6 +778,9 @@ export async function getStudentScores(
   const rule = saved?.rule ?? DEFAULT_RULE;
   const caps = isTest3CappedVisible(visibility);
   const ca = isCaVisible(visibility);
+  // With the final mark and CA anyone can work out the exam, so it needs both.
+  const finalRule = ca && isExamVisible(visibility) ? await getFinalRule(courseId) : null;
+  const done = finalRule && workOutFinal(items, (i) => i, rule, finalRule);
   return {
     items: shown.map((i) => ({
       id: i.id, kind: i.kind, title: i.title, maxMarks: i.maxMarks, score: i.score,
@@ -764,5 +790,6 @@ export async function getStudentScores(
     // never silently changes the summary.
     ca: ca ? workOutCa(items, (i) => i, rule).ca : null,
     rule: ca ? describeRule(items, rule) : null,
+    final: finalRule && done?.final != null ? { mark: done.final, result: OUTCOMES[done.outcome], rule: describeFinal(finalRule, rule.needed) } : null,
   };
 }

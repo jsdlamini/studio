@@ -81,6 +81,32 @@ describe.skipIf(!process.env.DATABASE_URL)("reminders", () => {
     expect(to()).toEqual([a, b].sort());
   });
 
+  it("leaves alone whoever started a test or handed in a report, and tells of a test before it opens", async () => {
+    const [a, started, extra, handed] = [id(), id(), id(), id()];
+    const { c } = await course([a, started, extra, handed]);
+    const { p: test } = await assignment(c, 20, 18);
+    await db.query(`UPDATE wiserfiles_problem_sets SET time_limit_minutes = 60, title = 'Test 1' WHERE id = $1`, [test]);
+    await db.query(`INSERT INTO wiserfiles_test_sittings (problem_set_id, user_id, extra_minutes, started_at) VALUES ($1, $2, 0, NOW()), ($1, $3, 10, NULL)`, [test, started, extra]);
+    await deadlines();
+    expect(to()).toEqual([a, extra, handed].sort());
+    expect(mail[0].text).toMatch(/Test 1, a timed test, opens .* and closes /);
+    expect(mail[0].text).not.toContain("solved");
+    state.userId = a;
+    const url = (await (await get(a, c)).json()).mine.calendar;
+    const text = await (await feed(url)).text();
+    expect(text).toContain("Test 1 opens");
+    expect(text).toContain("Test 1 closes");
+
+    mail = [];
+    const { p: report } = await assignment(c, 20);
+    await db.query(`DELETE FROM wiserfiles_problem_set_challenges WHERE problem_set_id = $1`, [report]);
+    await db.query(`UPDATE wiserfiles_problem_sets SET kind = 'report' WHERE id = $1`, [report]);
+    await db.query(`INSERT INTO wiserfiles_reports (problem_set_id, user_id, file_name, file_size) VALUES ($1, $2, 'r.pdf', 1), ($1, $3, 'r.pdf', 1)`, [report, handed, a]);
+    await db.query(`UPDATE wiserfiles_reports SET reopened = TRUE WHERE problem_set_id = $1 AND user_id = $2`, [report, a]);
+    await deadlines();
+    expect(to()).toEqual([a, started, extra].sort());
+  });
+
   it("stays silent when the course has it off, or is closed", async () => {
     const { c } = await course([id()], false);
     await assignment(c, 20);
