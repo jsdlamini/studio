@@ -227,6 +227,17 @@ describe.skipIf(!process.env.DATABASE_URL)("sending marks to the table", () => {
     expect(await send(s.owner, s.assignment, { itemId: test, zeros: true, replace: {} })).toMatchObject({ sent: 2 });
   });
 
+  it("waits until a timed test is marked", async () => {
+    const { owner, students: [a], courseId } = await setUp();
+    const exercise = Number((await db.query(`SELECT id FROM wiserfiles_challenges WHERE course_id IS NULL LIMIT 1`)).rows[0].id);
+    const quiz = await saveAssignment(courseId, owner, null, { title: "Test 1", opensAt: null, dueAt: inHours(-1), allowLate: false, partMarks: true, timeLimitMinutes: 30, exerciseIds: [exercise] });
+    await db.query(`INSERT INTO wiserfiles_test_sittings (problem_set_id, user_id, started_at, ends_at, handed_in_at) VALUES ($1, $2, NOW() - INTERVAL '2 hours', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour')`, [quiz, a]);
+    await db.query(`INSERT INTO wiserfiles_test_answers (problem_set_id, challenge_id, user_id, code) VALUES ($1, $2, $3, 'x')`, [quiz, exercise, a]);
+    expect((await plan(owner, quiz)).wait).toMatch(/still marking/);
+    await db.query(`UPDATE wiserfiles_test_answers SET marked_at = NOW() WHERE problem_set_id = $1`, [quiz]);
+    expect((await plan(owner, quiz)).wait).toBeNull();
+  });
+
   it("starts at the column the assignment is named after", () => {
     const items = [[1, "practical", "Practical 1"], [2, "practical", "Practical 10"], [3, "test", "Test 1"], [4, "assignment", "Assignment 1"]].map(([i, kind, title]) => ({ id: i as number, kind: kind as "test", title: title as string }));
     expect(suggestItem("Practical 10: loops", false, items)).toBe(2);

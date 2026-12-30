@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import ThemeToggle from "@wiserfiles/ui/theme-toggle";
 import SendMarks from "./send-marks";
 import styles from "./learn-studio.module.css";
+import { MoreTime, sittingText } from "./test-sittings";
+import type { SittingRow } from "@/lib/timed-test-store";
 import type { classInsight } from "@/lib/assignments";
 import type { Assignment } from "@/lib/assignment-store";
 import { formatDue } from "@/lib/due";
@@ -12,6 +14,9 @@ type Data = ReturnType<typeof classInsight> & {
   assignment: Assignment;
   state: "upcoming" | "open" | "late" | "closed";
   exercises: { id: number; title: string; points: number }[];
+  /** Only for a timed test. */
+  sittings?: Record<string, SittingRow>;
+  waiting?: number;
 };
 
 const CELL = { solved: "Solved", stuck: "Stuck", trying: "Trying", none: "" } as const;
@@ -55,10 +60,14 @@ export default function AssignmentClass({ courseId, id }: { courseId: number; id
   const name = new Map(marks.map((m) => [m.userId, m.name]));
   const names = (ids: string[]) => ids.map((x) => name.get(x) ?? "Student").join(", ");
   const worst = [...perExercise].sort((x, y) => y.stuck - x.stuck)[0];
-  const started = marks.filter((m) => m.cells.some((c) => c !== "none")).length;
+  const sittings = data.sittings;
+  const writing = marks.filter((m) => sittings?.[m.userId]?.status === "writing").length;
+  const done = marks.filter((m) => sittings?.[m.userId]?.status === "done").length;
+  const started = sittings ? writing + done : marks.filter((m) => m.cells.some((c) => c !== "none")).length;
   const when =
     data.state === "upcoming" && a.opensAt ? `Opens ${formatDue(a.opensAt)}`
     : !a.dueAt ? "No deadline"
+    : sittings ? `${a.timeLimitMinutes} minute test, ${data.state === "closed" ? "closed" : "closes"} ${formatDue(a.dueAt)}`
     : `${data.state === "open" ? "Due" : "Was due"} ${formatDue(a.dueAt)}${data.state === "late" ? ", late work accepted" : ""}`;
 
   return (
@@ -79,7 +88,9 @@ export default function AssignmentClass({ courseId, id }: { courseId: number; id
         <div style={{ flex: "1 1 100%" }}>
           {error ? <p role="alert" style={{ marginBottom: 12 }}>Not updating right now. Showing the last numbers received.</p> : null}
           <h1 style={{ fontSize: 34, lineHeight: 1.15 }}>{a.title}</h1>
-          <p className={styles.soft} style={{ marginTop: 4 }}>{when}. {started} of {count} student{count === 1 ? "" : "s"} started.</p>
+          <p className={styles.soft} style={{ marginTop: 4 }}>{when}. {started} of {count} student{count === 1 ? "" : "s"} started{sittings ? `, ${writing} writing now, ${done} handed in` : ""}.</p>
+          {data.waiting ? <p className={styles.soft}>Marking {data.waiting} answer{data.waiting === 1 ? "" : "s"}. This page updates by itself.</p> : null}
+          {writing ? <MoreTime id={id} everyone={writing} onDone={load} /> : null}
         </div>
         {!count ? (
           <section className={styles.panel}><p>No students have joined this class yet. Share the join link from the class page.</p></section>
@@ -89,7 +100,7 @@ export default function AssignmentClass({ courseId, id }: { courseId: number; id
               <h2 style={{ fontSize: 20 }}>Exercises</h2>
               <div className={styles.scroll}>
                 <table className={styles.table}>
-                  <thead><tr><th scope="col">Exercise</th><th scope="col" style={{ width: "42%" }}>Solved by</th><th scope="col" className={styles.num}>Stuck</th><th scope="col" className={styles.num}>Not started</th></tr></thead>
+                  <thead><tr><th scope="col">Exercise</th><th scope="col" style={{ width: "42%" }}>Solved by</th>{sittings ? null : <th scope="col" className={styles.num}>Stuck</th>}<th scope="col" className={styles.num}>{sittings ? "No marked answer" : "Not started"}</th></tr></thead>
                   <tbody>
                     {perExercise.map((e) => (
                       <tr key={e.id}>
@@ -100,20 +111,20 @@ export default function AssignmentClass({ courseId, id }: { courseId: number; id
                             <span>{e.solved}</span>
                           </div>
                         </td>
-                        <td className={styles.num} style={{ fontWeight: worst?.stuck && e.id === worst.id ? 700 : 400 }}>{e.stuck}</td>
+                        {sittings ? null : <td className={styles.num} style={{ fontWeight: worst?.stuck && e.id === worst.id ? 700 : 400 }}>{e.stuck}</td>}
                         <td className={styles.num}>{e.notStarted}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-              {worst?.stuck ? (
+              {sittings ? null : worst?.stuck ? (
                 <p className={styles.block}><strong>Start here in class:</strong> {worst.stuck} student{worst.stuck === 1 ? " is" : "s are"} stuck on {worst.title}.</p>
               ) : null}
-              <p className={styles.soft} style={{ marginTop: 12, fontSize: 14 }}>Stuck means three or more tries without passing every test.</p>
+              <p className={styles.soft} style={{ marginTop: 12, fontSize: 14 }}>{sittings ? "Answers are marked once a student has handed in." : "Stuck means three or more tries without passing every test."}</p>
             </section>
-            <aside className={styles.side}>
-              <section className={styles.panel}>
+            {sittings && !same.length ? null : <aside className={styles.side}>
+              {sittings ? null : <section className={styles.panel}>
                 <h2 style={{ fontSize: 20 }}>Check in with</h2>
                 {checkIn.length ? (
                   <ul className={styles.people}>
@@ -121,7 +132,7 @@ export default function AssignmentClass({ courseId, id }: { courseId: number; id
                   </ul>
                 ) : <p className={styles.soft} style={{ marginTop: 8 }}>Nobody needs a nudge right now.</p>}
                 {checkIn.length > 8 ? <p className={styles.soft} style={{ marginTop: 10 }}>And {checkIn.length - 8} more in the list below.</p> : null}
-              </section>
+              </section>}
               {same.length ? (
                 <section className={styles.panel}>
                   <h2 style={{ fontSize: 18 }}>Same code</h2>
@@ -131,7 +142,7 @@ export default function AssignmentClass({ courseId, id }: { courseId: number; id
                   <p className={styles.soft} style={{ marginTop: 10, fontSize: 14 }}>A reason to ask, not proof of copying. Students may have worked together, or used the same notes.</p>
                 </section>
               ) : null}
-            </aside>
+            </aside>}
             <section className={styles.panel} style={{ flex: "1 1 100%", minWidth: 0 }}>
               <h2 style={{ fontSize: 20 }}>Students</h2>
               <div className={styles.scroll}>
@@ -139,6 +150,7 @@ export default function AssignmentClass({ courseId, id }: { courseId: number; id
                   <thead>
                     <tr>
                       <th scope="col">Student</th>
+                      {sittings ? <th scope="col">Test</th> : null}
                       {data.exercises.map((e) => <th key={e.id} scope="col">{e.title}</th>)}
                       <th scope="col" className={styles.num}>Mark of {maxMark}</th>
                     </tr>
@@ -147,8 +159,9 @@ export default function AssignmentClass({ courseId, id }: { courseId: number; id
                     {marks.map((m) => (
                       <tr key={m.userId}>
                         <th scope="row">{m.name}{m.studentId && m.studentId !== m.name ? <span className={styles.rowNote} style={{ display: "block", fontWeight: 400 }}>{m.studentId}</span> : null}</th>
-                        {m.cells.map((c, i) => <td key={i} className={c === "solved" ? styles.cellSolved : c === "stuck" ? styles.cellStuck : undefined}>{CELL[c as keyof typeof CELL] || <span className={styles.soft}>Not started</span>}</td>)}
-                        <td className={styles.num}>{m.mark}{m.late ? <span className={styles.rowNote} style={{ display: "block" }}>some late</span> : null}</td>
+                        {sittings ? <td>{sittingText(sittings[m.userId])}<MoreTime id={id} userId={m.userId} name={m.name} finished={sittings[m.userId]?.status === "done"} onDone={load} /></td> : null}
+                        {m.cells.map((c, i) => <td key={i} className={c === "solved" ? styles.cellSolved : c === "stuck" ? styles.cellStuck : undefined}>{sittings && c === "none" ? <span className={styles.soft}>{sittings[m.userId]?.status === "done" ? "No mark" : ""}</span> : sittings && c === "trying" ? "Not solved" : CELL[c as keyof typeof CELL] || <span className={styles.soft}>Not started</span>}</td>)}
+                        <td className={styles.num}>{sittings && sittings[m.userId]?.status !== "done" ? "" : m.mark}{m.late ? <span className={styles.rowNote} style={{ display: "block" }}>some late</span> : null}</td>
                       </tr>
                     ))}
                   </tbody>

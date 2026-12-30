@@ -5,6 +5,7 @@ import AssignmentClass from "@/components/assignment-class";
 import AssignmentWork from "@/components/assignment-work";
 import ReportClass from "@/components/report-class";
 import ReportWork from "@/components/report-work";
+import TimedTest from "@/components/timed-test";
 import { getAssignment } from "@/lib/assignment-store";
 import { courseAccess } from "@/lib/course-teaching";
 import { isCourseMember, isCourseTeacher } from "@/lib/user-roles";
@@ -28,5 +29,6 @@ export default async function AssignmentPage({ params, searchParams }: Props) {
     return marks ? <ReportClass courseId={assignment.courseId} id={assignment.id} /> : <ReportWork courseId={assignment.courseId} id={assignment.id} />;
   }
   if (isTeacher && (await searchParams).view !== "try") return <AssignmentClass courseId={assignment.courseId} id={assignment.id} />;
+  if (assignment.timeLimitMinutes !== null) return <TimedTest courseId={assignment.courseId} id={assignment.id} />;
   return <AssignmentWork courseId={assignment.courseId} id={assignment.id} />;
 }

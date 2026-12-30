@@ -23,7 +23,7 @@ export async function getGroupProgress(userId: string, courseId: number): Promis
   // The next one due; without one, the last one, for a week after its deadline.
   const task = (await db.query(
     `SELECT id, title FROM wiserfiles_problem_sets
-     WHERE course_id = $1 AND (opens_at IS NULL OR opens_at <= NOW()) AND (due_at IS NULL OR due_at > NOW() - INTERVAL '7 days')
+     WHERE course_id = $1 AND time_limit_minutes IS NULL AND (opens_at IS NULL OR opens_at <= NOW()) AND (due_at IS NULL OR due_at > NOW() - INTERVAL '7 days')
      AND EXISTS (SELECT 1 FROM wiserfiles_problem_set_challenges x WHERE x.problem_set_id = wiserfiles_problem_sets.id)
      ORDER BY (due_at IS NOT NULL AND due_at < NOW()), due_at NULLS LAST, id DESC LIMIT 1`, [courseId])).rows[0];
   if (!task) return null;

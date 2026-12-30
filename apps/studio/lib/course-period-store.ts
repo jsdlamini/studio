@@ -192,8 +192,8 @@ async function copyAssignments(client: PoolClient, fromId: number, toId: number,
   const sets = await client.query(`SELECT id FROM wiserfiles_problem_sets WHERE course_id = $1 ORDER BY id`, [fromId]);
   for (const { id } of sets.rows) {
     const made = await client.query(
-      `INSERT INTO wiserfiles_problem_sets (course_id, created_by, title, opens_at, due_at, allow_late, part_marks, kind, instructions, max_marks, mark_item)
-       SELECT $2, $3, title, opens_at + make_interval(days => $4), due_at + make_interval(days => $4), allow_late, part_marks, kind, instructions, max_marks, mark_item
+      `INSERT INTO wiserfiles_problem_sets (course_id, created_by, title, opens_at, due_at, allow_late, part_marks, time_limit_minutes, kind, instructions, max_marks, mark_item)
+       SELECT $2, $3, title, opens_at + make_interval(days => $4), due_at + make_interval(days => $4), allow_late, part_marks, time_limit_minutes, kind, instructions, max_marks, mark_item
        FROM wiserfiles_problem_sets WHERE id = $1 RETURNING id`,
       [id, toId, userId, days]
     );

@@ -5,6 +5,7 @@ import { classInsight } from "@/lib/assignments";
 import { assignmentState, getClassWork, getExercises, type Assignment } from "@/lib/assignment-store";
 import { db } from "@/lib/db";
 import { listReports } from "@/lib/report-store";
+import { getSittings } from "@/lib/timed-test-store";
 import type { AssessKind } from "@/lib/assessment-ca";
 
 export type SendRow = {
@@ -62,13 +63,20 @@ async function results(assignment: Assignment): Promise<{ outOf: number; got: Ma
   };
 }
 
+/** A timed test is marked in the background, so its marks may not be complete yet. */
+async function testNotReady(assignment: Assignment): Promise<string | null> {
+  if (assignment.timeLimitMinutes === null) return null;
+  const { sittings, waiting } = await getSittings(assignment.id);
+  if (Object.values(sittings).some((s) => s.status === "writing")) return "A student is still writing this test.";
+  return waiting ? "Studio is still marking this test. Try again in a minute." : null;
+}
+
 export async function planMarks(assignment: Assignment, wanted: number | null): Promise<SendPlan> {
   const sheet = await getAssessmentForClass(assignment.courseId);
   const locked = new Set(sheet.lockedItemIds);
   const items = sheet.items.map((i) => ({ id: i.id, title: i.title, kind: i.kind, maxMarks: i.maxMarks, locked: locked.has(i.id) }));
-  const timed = Number((await db.query(`SELECT to_jsonb(ps)->>'time_limit_minutes' AS n FROM wiserfiles_problem_sets ps WHERE id = $1`, [assignment.id])).rows[0]?.n) > 0;
   const last = sheet.items.find((i) => `${i.kind}:${i.order}` === assignment.markItem)?.id;
-  const itemId = wanted ?? last ?? suggestItem(assignment.title, timed, items);
+  const itemId = wanted ?? last ?? suggestItem(assignment.title, assignment.timeLimitMinutes !== null, items);
   const item = items.find((i) => i.id === itemId);
   const { outOf, got, notReturned } = await results(assignment);
   const inGroup = new Map(sheet.students.map((s) => [s.userId, s]));
@@ -89,7 +97,7 @@ export async function planMarks(assignment: Assignment, wanted: number | null): 
     items, itemId: item?.id ?? null, outOf, rows, notReturned,
     noGroup: [...got].filter(([id, g]) => !inGroup.has(id) && g.mark != null).map(([, g]) => g.name),
     // Students could see a test's marks while others are still writing it.
-    wait: state === "upcoming" ? "This has not opened yet." : state === "open" && assignment.dueAt ? "You can send the marks once the deadline has passed." : null,
+    wait: state === "upcoming" ? "This has not opened yet." : state === "open" && assignment.dueAt ? "You can send the marks once the deadline has passed." : await testNotReady(assignment),
   };
 }
 

@@ -47,7 +47,9 @@ export async function GET(request: Request) {
   const code = new Map(mine.rows.map((r) => [Number(r.course_id), String(r.code)]));
   const all = await listAssignments([...code.keys()], userId, false);
   const due = all
-    .filter((a) => (a.state === "open" || a.state === "late") && a.solved < a.total)
+    .filter((a) => a.timeLimitMinutes !== null
+      ? a.sitting === "writing" || (a.state === "open" && a.sitting === "none")
+      : (a.state === "open" || a.state === "late") && a.solved < a.total)
     .sort((a, b) => (a.dueAt ?? "9").localeCompare(b.dueAt ?? "9"))
     .slice(0, 5);
   return Response.json({ assignments: due.map((a) => ({ ...a, courseCode: code.get(a.courseId) })) });
@@ -82,8 +84,14 @@ export async function POST(request: Request) {
     else if (!exerciseIds.length || exerciseIds.length > 30) return jsonError("Choose between 1 and 30 exercises.", 400);
     if (opensAt === undefined || dueAt === undefined) return jsonError("One of the dates can't be read.", 400);
     if (opensAt && dueAt && opensAt >= dueAt) return jsonError("The deadline must be after the opening time.", 400);
+    const timeLimitMinutes = isReport || body.timeLimitMinutes == null ? null : Number(body.timeLimitMinutes);
+    if (timeLimitMinutes !== null) {
+      if (!Number.isInteger(timeLimitMinutes) || timeLimitMinutes < 1 || timeLimitMinutes > 600) return jsonError("Set the time limit in whole minutes, up to 600.", 400);
+      if (!dueAt) return jsonError("A timed test needs a closing time. Marks are shown after it.", 400);
+      if (opensAt && Date.parse(dueAt) - Date.parse(opensAt) < timeLimitMinutes * 60_000) return jsonError(`The test closes less than ${timeLimitMinutes} minutes after it opens, so nobody would get the full time.`, 400);
+    }
     try {
-      const id = await saveAssignment(courseId, userId, Number(body.id) || null, { title, opensAt, dueAt, allowLate: body.allowLate === true, partMarks: body.partMarks !== false, exerciseIds, report });
+      const id = await saveAssignment(courseId, userId, Number(body.id) || null, { title, opensAt, dueAt, allowLate: body.allowLate === true && timeLimitMinutes === null, partMarks: body.partMarks !== false, timeLimitMinutes, exerciseIds, report });
       return Response.json({ id });
     } catch (error) {
       return jsonError(error instanceof Error ? error.message : "Could not save the assignment.", 400);
