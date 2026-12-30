@@ -44,7 +44,7 @@ import { mergeAssetContents, unrecoverableAssetPaths, isBinaryAssetPath } from "
 import { renderPdfFirstPagePreview } from "@wiserfiles/shared/transforms/rasterize";
 import { CLASS_ASSESS_GROUP, VALID_PROGRAMMES } from "@/lib/groups";
 import MarkEntry, { type MarkSheetData } from "@/components/mark-entry";
-import { formatCa } from "@/lib/assessment-ca";
+import StudentScores, { type StudentScoresData } from "@/components/student-scores";
 import { classifyUpload, joinUploadPath } from "@/lib/project-upload";
 import { Button } from "@wiserfiles/ui/button";
 import {
@@ -1683,13 +1683,7 @@ export default function ResearchStudioPage() {
   const [assessData, setAssessData] = useState<MarkSheetData | null>(null);
   const [assessNotice, setAssessNotice] = useState("");
   const [scoresGroupOpen, setScoresGroupOpen] = useState<string | null>(null);
-  const [scoresData, setScoresData] = useState<{
-    practicals: { id: number; title: string; maxMarks: number; score: number | null }[];
-    tests: { id: number; title: string; maxMarks: number; score: number | null }[];
-    test3Capped: number | null;
-    exams: { id: number; title: string; maxMarks: number; score: number | null }[];
-    ca: number | null;
-  } | null>(null);
+  const [scoresData, setScoresData] = useState<StudentScoresData | null>(null);
   const [scoresNotice, setScoresNotice] = useState("");
   const [buttonVisibility, setButtonVisibility] = useState<Record<string, boolean> | null>(null);
   const [groupsBusy, setGroupsBusy] = useState<string | null>(null);
@@ -1710,9 +1704,6 @@ export default function ResearchStudioPage() {
   const [editName, setEditName] = useState("");
   const [editSchedule, setEditSchedule] = useState("");
   const [editCapacity, setEditCapacity] = useState("50");
-  const [editSessionCount, setEditSessionCount] = useState("4");
-  const [editTestCount, setEditTestCount] = useState("1");
-  const [editExamCount, setEditExamCount] = useState("1");
   const [editError, setEditError] = useState("");
   const [editStudent, setEditStudent] = useState<{ groupId: string; userId: string } | null>(null);
   const [editStudentName, setEditStudentName] = useState("");
@@ -7093,9 +7084,6 @@ export default function ResearchStudioPage() {
     setEditName(g.name);
     setEditSchedule(g.schedule);
     setEditCapacity(String(g.capacity));
-    setEditSessionCount(String(g.sessionCount));
-    setEditTestCount(String(g.testCount));
-    setEditExamCount(String(g.examCount));
     setEditError("");
   }
 
@@ -7118,9 +7106,6 @@ export default function ResearchStudioPage() {
           name: editName,
           schedule: editSchedule,
           capacity: Number(editCapacity) || 50,
-          sessionCount: Number(editSessionCount) || 4,
-          testCount: Number(editTestCount) || 1,
-          examCount: Number(editExamCount) || 1,
         }),
       });
       if (!res.ok) {
@@ -7141,9 +7126,6 @@ export default function ResearchStudioPage() {
     setEditName("");
     setEditSchedule("");
     setEditCapacity("50");
-    setEditSessionCount("4");
-    setEditTestCount("1");
-    setEditExamCount("1");
     setEditError("");
     setCreateGroupOpen(true);
   }
@@ -7164,9 +7146,6 @@ export default function ResearchStudioPage() {
           name: editName,
           schedule: editSchedule,
           capacity: Number(editCapacity) || 50,
-          sessionCount: Number(editSessionCount) || 4,
-          testCount: Number(editTestCount) || 1,
-          examCount: Number(editExamCount) || 1,
         }),
       });
       if (!res.ok) {
@@ -8041,18 +8020,6 @@ export default function ResearchStudioPage() {
                   <Label htmlFor="edit-capacity">Capacity</Label>
                   <Input id="edit-capacity" type="number" min={1} max={200} value={editCapacity} onChange={(e) => setEditCapacity(e.target.value)} />
                 </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-sessions">Practicals</Label>
-                  <Input id="edit-sessions" type="number" min={0} max={50} value={editSessionCount} onChange={(e) => setEditSessionCount(e.target.value)} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-tests">Tests</Label>
-                  <Input id="edit-tests" type="number" min={0} max={20} value={editTestCount} onChange={(e) => setEditTestCount(e.target.value)} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-exams">Examinations</Label>
-                  <Input id="edit-exams" type="number" min={0} max={20} value={editExamCount} onChange={(e) => setEditExamCount(e.target.value)} />
-                </div>
                 {editError ? <p className="text-xs font-semibold text-[var(--danger)]">{editError}</p> : null}
               </div>
               <DialogFooter>
@@ -8150,89 +8117,18 @@ export default function ResearchStudioPage() {
             <DialogContent className="sm:max-w-xl">
               <DialogHeader>
                 <DialogTitle>My scores — {groups.find((g) => g.id === scoresGroupOpen)?.name || "group"}</DialogTitle>
-                <DialogDescription>Your practical, test, and exam marks, as released by your course staff.</DialogDescription>
+                <DialogDescription>Your marks, as released by your course staff.</DialogDescription>
               </DialogHeader>
               {!scoresData ? (
                 <p style={{ fontSize: 12, color: "var(--text-muted, #64748b)" }}>{scoresNotice || "Loading…"}</p>
-              ) : (() => {
-                const rows = [
-                  ...scoresData.practicals.map((s) => ({ ...s, kind: "Practical" as const })),
-                  ...scoresData.tests.map((s) => ({ ...s, kind: "Test" as const })),
-                ];
-                const total = rows.reduce((a, s) => a + (s.score ?? 0), 0);
-                const maxTotal = rows.reduce((a, s) => a + s.maxMarks, 0);
-                const isEmpty =
-                  rows.length === 0 &&
-                  scoresData.exams.length === 0 &&
-                  scoresData.ca == null &&
-                  scoresData.test3Capped == null;
-                return (
-                  <div className="space-y-4">
-                    <div className="studio-scores-scroll">
-                      <table className="studio-scores-table">
-                        <thead>
-                          <tr>
-                            <th>Item</th>
-                            <th style={{ textAlign: "right" }}>Score</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {rows.map((s) => (
-                            <tr key={`${s.kind}-${s.id}`}>
-                              <td>{s.title}</td>
-                              <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                                {s.score == null ? "—" : `${s.score} / ${s.maxMarks}`}
-                              </td>
-                            </tr>
-                          ))}
-                          {scoresData.test3Capped != null ? (
-                            <tr>
-                              <td style={{ fontWeight: 700 }}>Test 3 capped</td>
-                              <td style={{ textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
-                                {formatCa(scoresData.test3Capped)}
-                              </td>
-                            </tr>
-                          ) : null}
-                          {scoresData.ca != null ? (
-                            <tr>
-                              <td style={{ fontWeight: 700 }}>Continuous Assessment (CA)</td>
-                              <td style={{ textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
-                                {formatCa(scoresData.ca)}
-                              </td>
-                            </tr>
-                          ) : null}
-                          {scoresData.exams.map((s) => (
-                            <tr key={`exam-${s.id}`}>
-                              <td>{s.title}</td>
-                              <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                                {s.score == null ? "—" : `${s.score} / ${s.maxMarks}`}
-                              </td>
-                            </tr>
-                          ))}
-                          {isEmpty ? (
-                            <tr>
-                              <td colSpan={2}>No marks have been released for this group yet.</td>
-                            </tr>
-                          ) : null}
-                        </tbody>
-                        {rows.length > 0 ? (
-                          <tfoot>
-                            <tr>
-                              <td style={{ fontWeight: 700 }}>Total</td>
-                              <td style={{ textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
-                                {total} / {maxTotal}
-                              </td>
-                            </tr>
-                          </tfoot>
-                        ) : null}
-                      </table>
-                    </div>
-                    <DialogFooter>
-                      <Button variant="outline" onClick={() => setScoresGroupOpen(null)}>Close</Button>
-                    </DialogFooter>
-                  </div>
-                );
-              })()}
+              ) : (
+                <div className="space-y-4">
+                  <StudentScores data={scoresData} />
+                  <DialogFooter>
+                    <Button variant="outline" onClick={() => setScoresGroupOpen(null)}>Close</Button>
+                  </DialogFooter>
+                </div>
+              )}
             </DialogContent>
           </Dialog>
         ) : null}
@@ -8255,18 +8151,6 @@ export default function ResearchStudioPage() {
                 <div className="space-y-1.5">
                   <Label htmlFor="create-capacity">Capacity</Label>
                   <Input id="create-capacity" type="number" min={1} max={200} value={editCapacity} onChange={(e) => setEditCapacity(e.target.value)} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="create-practicals">Practicals</Label>
-                  <Input id="create-practicals" type="number" min={0} max={50} value={editSessionCount} onChange={(e) => setEditSessionCount(e.target.value)} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="create-tests">Tests</Label>
-                  <Input id="create-tests" type="number" min={0} max={20} value={editTestCount} onChange={(e) => setEditTestCount(e.target.value)} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="create-exams">Examinations</Label>
-                  <Input id="create-exams" type="number" min={0} max={20} value={editExamCount} onChange={(e) => setEditExamCount(e.target.value)} />
                 </div>
                 {editError ? <p className="text-xs font-semibold text-[var(--danger)]">{editError}</p> : null}
               </div>

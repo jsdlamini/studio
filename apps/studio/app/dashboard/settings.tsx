@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { Button } from "@wiserfiles/ui/button";
 import { showToast } from "@wiserfiles/ui/toast";
+import { KIND_NAMES, KINDS, type AssessKind } from "@/lib/assessment-ca";
 import { Card, field, linkButton, Table, useLoad, Waiting } from "./parts";
 
 /** One setting: what is saved, what is on the screen, and the way between them. */
@@ -89,17 +90,20 @@ function ButtonsSetting() {
   );
 }
 
-type Kind = "practical" | "test";
 type Marks = { hiddenKinds: string[]; hiddenSessions: { kind: string; order: number }[]; hiddenCa: boolean; hiddenTest3Capped: boolean; hiddenExam: boolean };
-type Item = { order: number; title: string };
+type Item = { kind: AssessKind; order: number; title: string };
 
 function MarksSetting() {
   const s = useSetting<Marks | null>("/api/student-marks-visibility", (d) => (d.config as Marks | undefined) ?? null, (config) => ({ config }));
   const c = s.value;
-  const kindHidden = (kind: Kind) => c?.hiddenKinds.includes(kind) ?? false;
-  const hidden = (kind: Kind, order: number) => c?.hiddenSessions.some((x) => x.kind === kind && x.order === order) ?? false;
-  const kinds: [Kind, string, Item[]][] = [["practical", "All practicals", (s.data?.practicals as Item[]) ?? []], ["test", "All tests", (s.data?.tests as Item[]) ?? []]];
-  const flags = [["hiddenTest3Capped", "Test 3 capped"], ["hiddenCa", "Continuous assessment (CA)"], ["hiddenExam", "Exam"]] as const;
+  const kindHidden = (kind: string) => c?.hiddenKinds.includes(kind) ?? false;
+  const hidden = (kind: string, order: number) => c?.hiddenSessions.some((x) => x.kind === kind && x.order === order) ?? false;
+  const items = (s.data?.sessions as Item[] | undefined) ?? [];
+  const kinds = KINDS.flatMap((kind) => {
+    const own = items.filter((i) => i.kind === kind);
+    return own.length ? [[kind, `All ${KIND_NAMES[kind].many.toLowerCase()}`, own] as const] : [];
+  });
+  const flags = [["hiddenTest3Capped", "What a capped test counts as"], ["hiddenCa", "Continuous assessment (CA)"], ["hiddenExam", "Exam"]] as const;
   return (
     <SettingCard title="Marks that students can see" note="What shows on a student's own “My scores” page, in every course" setting={s}>
       {c ? (
@@ -121,8 +125,8 @@ function MarksSetting() {
   );
 }
 
-type Window = { kind: Kind | "exam"; order: number; startDate: string | null; endDate: string | null; enforced: boolean };
-const windowName = (w: Window) => (w.kind === "practical" ? `Practical ${w.order}` : w.kind === "test" ? `Test ${w.order}` : "Exam");
+type Window = { kind: AssessKind; order: number; startDate: string | null; endDate: string | null; enforced: boolean };
+const windowName = (w: Window) => (w.kind === "exam" && w.order === 1 ? "Exam" : `${KIND_NAMES[w.kind].one} ${w.order}`);
 
 function WindowsSetting() {
   const s = useSetting<Window[] | null>("/api/assessment-windows", (d) => (d.windows as Window[] | undefined) ?? null, (windows) => ({ windows }));

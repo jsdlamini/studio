@@ -798,6 +798,25 @@ export const MIGRATIONS: string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS wiserfiles_courses_code_period_key ON wiserfiles_courses (code, institution, period)`,
   `ALTER TABLE wiserfiles_courses DROP CONSTRAINT IF EXISTS wiserfiles_courses_code_institution_key`,
 
+  // ── How a course assesses ───────────────────────────────────────
+  // What there is to mark and how CA is worked out (lib/assess-store.ts).
+  // Empty until the teacher saves a setup: then the usual rule applies.
+  `ALTER TABLE wiserfiles_courses ADD COLUMN IF NOT EXISTS assessment_scheme JSONB`,
+  // Practicals are out of 10 unless the teacher says otherwise (the
+  // lecturer confirmed that is how they were entered). Only what they are out of
+  // changes, never a mark. Where more than a tenth of the marks are above 10,
+  // percentages were entered, so those stay out of 100. Settled once.
+  `WITH col AS (
+     SELECT COALESCE(g.course_id::text, g.id) AS course, s.sort_order, COUNT(m.score) AS marks, COUNT(m.score) FILTER (WHERE m.score > 10) AS above
+     FROM wiserfiles_group_sessions s
+     JOIN wiserfiles_groups g ON g.id = s.group_id
+     LEFT JOIN wiserfiles_assessment_marks m ON m.session_id = s.id
+     WHERE s.kind = 'practical' GROUP BY 1, 2
+   )
+   UPDATE wiserfiles_group_sessions s SET max_marks = CASE WHEN col.above * 10 <= col.marks THEN 10 ELSE 100 END, max_set = TRUE
+   FROM wiserfiles_groups g, col
+   WHERE g.id = s.group_id AND col.course = COALESCE(g.course_id::text, g.id) AND col.sort_order = s.sort_order AND s.kind = 'practical' AND NOT s.max_set`,
+
   // Which file a partner is in, so their cursor only shows in that file.
   `ALTER TABLE wiserfiles_collab_presence ADD COLUMN IF NOT EXISTS file_path TEXT NOT NULL DEFAULT ''`,
 

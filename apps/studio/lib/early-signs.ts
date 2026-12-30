@@ -26,7 +26,7 @@ function drop(sheet: Sheet, items: MarkItem[], studentId: string): Reason[] {
 }
 
 export function earlySigns(sheet: Sheet, overdue: Overdue[]): EarlySign[] {
-  const work = [...sheet.practicals, ...sheet.tests];
+  const work = sheet.items.filter((i) => i.kind !== "exam");
   return sheet.students
     .map((student) => {
       const { studentId } = student;
@@ -35,8 +35,8 @@ export function earlySigns(sheet: Sheet, overdue: Overdue[]): EarlySign[] {
         ...(average != null && average < LOW_AVERAGE
           ? [{ key: "low", text: `Average ${Math.floor(average)}% so far`, message: `Your average so far is ${Math.floor(average)}%.` }]
           : []),
-        ...drop(sheet, sheet.tests, studentId),
-        ...drop(sheet, sheet.practicals, studentId),
+        // Tests first, then practicals and the rest, each against its own kind.
+        ...(["test", "practical", "quiz", "assignment", "project"] as const).flatMap((kind) => drop(sheet, work.filter((i) => i.kind === kind), studentId)),
         ...work
           .filter((i) => sheet.marks.some((m) => m.itemId === i.id && m.studentId === studentId && m.absent))
           .map((i) => ({ key: `absent:${i.id}`, text: `Absent from ${i.title}`, message: `You were marked absent from ${i.title}.` })),

@@ -63,7 +63,7 @@ async function taught(period?: Record<string, unknown>) {
   const studentId = String(Math.floor(1e8 + Math.random() * 8e8));
   expect((await call(student, groups, { action: "join", courseId: course, groupId: group, name: "A", surname: "B", programme: "BSc IT", studentId })).status).toBe(200);
   const sheet = await getAssessmentForClass(course);
-  await saveAssessmentForClass([{ itemId: sheet.practicals[0].id, studentId, score: 7 }], course);
+  await saveAssessmentForClass([{ itemId: sheet.items[0].id, studentId, score: 7 }], course);
   await db.query(`INSERT INTO wiserfiles_course_materials (course_id, author_id, kind, title, body, is_draft) VALUES ($1, $2, 'note', 'Week 1', 'Hi', FALSE), ($1, $2, 'note', 'Not ready', 'x', TRUE)`, [course, teacher]);
   const file = (await one(`INSERT INTO wiserfiles_course_materials (course_id, author_id, kind, title, file_name) VALUES ($1, $2, 'file', 'Slides', 'a.pdf') RETURNING id`, [course, teacher])).id;
   await mkdir(courseFolder(course), { recursive: true });
@@ -161,7 +161,7 @@ describe.skipIf(!process.env.DATABASE_URL)("when a course runs", () => {
     expect(copied.id).not.toBe(t.exercise);
     const sheet = await getAssessmentForClass(next);
     expect(sheet.students).toEqual([]);
-    expect(sheet.practicals).toHaveLength(4);
+    expect(sheet.items.filter((i) => i.kind === "practical")).toHaveLength(4);
     expect((await call(t.teacher, listStarters, `courseId=${next}`)).json.starterProjects.map((s: { name: string }) => s.name)).toEqual(["By teacher"]);
     expect(await codeOf(next)).not.toBe(await codeOf(t.course));
 

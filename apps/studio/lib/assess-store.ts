@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { db, ensureMigrated, inTransaction } from "@/lib/db";
 import { DEFAULT_SESSION_COUNT, DEFAULT_TEST_COUNT, DEFAULT_EXAM_COUNT } from "@/lib/groups";
 import {
@@ -6,13 +7,13 @@ import {
   isExamVisible,
   isSessionVisible,
   isTest3CappedVisible,
-  type MarksKind,
 } from "@/lib/student-marks-visibility";
-import { capTest3, computeContinuousAssessment, toPercent } from "@/lib/assessment-ca";
-import { markProblem } from "@/lib/mark-check";
+import {
+  byKind, countedPercent, DEFAULT_RULE, defaultCap, describeRule, formatCa, isKind, KIND_NAMES, KINDS, MAX_OUT_OF, readRule, schemeProblem, showScore, toPercent, workOutCa,
+  type AssessKind, type CaRule, type SchemeItem,
+} from "@/lib/assessment-ca";
+import { markProblem, type MarkItem } from "@/lib/mark-check";
 import { getAssessmentWindows, isAssessmentLockedFor } from "@/lib/assessment-windows";
-
-export type AssessKind = "practical" | "test" | "exam";
 
 export type AssessStudent = {
   userId: string;
@@ -20,13 +21,6 @@ export type AssessStudent = {
   surname: string;
   studentId: string;
   programme: string;
-};
-
-export type AssessItem = {
-  id: number;
-  kind: AssessKind;
-  title: string;
-  maxMarks: number;
 };
 
 export type AssessMark = { itemId: number; studentId: string; score: number | null; absent?: boolean };
@@ -52,6 +46,9 @@ const KIND_BASE: Record<AssessKind, number> = {
   practical: 1000,
   test: 2000,
   exam: 3000,
+  quiz: 4000,
+  assignment: 5000,
+  project: 6000,
 };
 
 /** Whole-class views share columns across groups, so each column is addressed
@@ -62,57 +59,89 @@ export function encodeClassItemId(kind: AssessKind, order: number): number {
 }
 
 export function decodeClassItemId(id: number): { kind: AssessKind; order: number } {
-  if (id >= KIND_BASE.exam) return { kind: "exam", order: id - KIND_BASE.exam };
-  if (id >= KIND_BASE.test) return { kind: "test", order: id - KIND_BASE.test };
-  return { kind: "practical", order: id - KIND_BASE.practical };
+  const kind = KINDS.find((k) => id >= KIND_BASE[k] && id < KIND_BASE[k] + 1000) ?? "practical";
+  return { kind, order: id - KIND_BASE[kind] };
 }
 
-async function ensureItems(groupId: string): Promise<void> {
+// ── How a course assesses ───────────────────────────────────────────
+
+/** What a teacher set up. Kept on the course, so that a group made later gets
+ *  the same practicals and tests. Null until somebody saves a setup. */
+type SavedScheme = { version: number; items: SchemeItem[]; rule: CaRule };
+
+function readSaved(value: unknown): SavedScheme | null {
+  const v = value as Partial<SavedScheme> | null | undefined;
+  const rule = readRule(v?.rule);
+  if (!v || !rule || !Array.isArray(v.items)) return null;
+  return { version: Number(v.version) || 0, rule, items: v.items.filter((i) => isKind(i?.kind) && Number.isInteger(i.order)) };
+}
+
+type Queryable = PoolClient | typeof db;
+
+async function savedScheme(courseId: number | null, on: Queryable = db, lock = false): Promise<SavedScheme | null> {
+  if (courseId == null) return null;
+  const r = await on.query(`SELECT assessment_scheme FROM wiserfiles_courses WHERE id = $1${lock ? " FOR UPDATE" : ""}`, [courseId]);
+  return readSaved(r.rows[0]?.assessment_scheme);
+}
+
+/** What counts, and how much, for one practical or test. */
+function counting(saved: SavedScheme | null, kind: AssessKind, order: number): Pick<SchemeItem, "cap" | "share"> {
+  if (!saved) return { cap: defaultCap(kind, order), share: 0 };
+  const item = saved.items.find((i) => i.kind === kind && i.order === order);
+  return { cap: item?.cap ?? null, share: item?.share ?? 0 };
+}
+
+/** Gives a group the practicals and tests it does not have yet. Never removes
+ *  one: only saving a setup does that, after asking about its marks. */
+async function ensureItems(groupId: string): Promise<{ courseId: number | null; saved: SavedScheme | null }> {
   await ensureMigrated();
   const g = await db.query(
-    `SELECT session_count, test_count, exam_count FROM wiserfiles_groups WHERE id = $1`,
+    `SELECT course_id, session_count, test_count, exam_count FROM wiserfiles_groups WHERE id = $1`,
     [groupId]
   );
-  const counts: Record<AssessKind, number> = {
+  const courseId = (g.rows[0]?.course_id as number | null | undefined) ?? null;
+  const saved = await savedScheme(courseId);
+  const existing = await db.query(
+    `SELECT id, kind, sort_order FROM wiserfiles_group_sessions WHERE group_id = $1 ORDER BY kind ASC, sort_order ASC, id ASC`,
+    [groupId]
+  );
+
+  if (saved) {
+    const has = new Set(existing.rows.map((x) => `${x.kind}:${x.sort_order}`));
+    for (const i of saved.items) if (!has.has(`${i.kind}:${i.order}`)) await addItem(db, groupId, i);
+    return { courseId, saved };
+  }
+
+  const counts = {
     practical: (g.rows[0]?.session_count as number | undefined) ?? DEFAULT_SESSION_COUNT,
     test: (g.rows[0]?.test_count as number | undefined) ?? DEFAULT_TEST_COUNT,
     exam: (g.rows[0]?.exam_count as number | undefined) ?? DEFAULT_EXAM_COUNT,
   };
-
-  const existing = await db.query(
-    `SELECT id, kind FROM wiserfiles_group_sessions WHERE group_id = $1 ORDER BY kind ASC, sort_order ASC, id ASC`,
-    [groupId]
-  );
-
-  for (const kind of ["practical", "test", "exam"] as AssessKind[]) {
-    const target = counts[kind];
-    const items = existing.rows.filter((x) => x.kind === kind);
-
-    // Add missing items.
-    for (let i = items.length + 1; i <= target; i++) {
+  for (const kind of ["practical", "test", "exam"] as const) {
+    for (let i = existing.rows.filter((x) => x.kind === kind).length + 1; i <= counts[kind]; i++) {
       await db.query(
         // Out of the same number as this item in the course's other groups.
         `INSERT INTO wiserfiles_group_sessions (group_id, kind, title, sort_order, max_marks, max_set)
-         SELECT $1, $2, $3, $4, COALESCE(MAX(s.max_marks), 100), COUNT(s.id) > 0
+         SELECT $1, $2, $3, $4, COALESCE(MAX(s.max_marks), $5), COUNT(s.id) > 0 OR $5 <> 100
          FROM wiserfiles_group_sessions s
          JOIN wiserfiles_groups g ON g.id = s.group_id
          WHERE s.max_set AND s.kind = $2 AND s.sort_order = $4
            AND g.course_id = (SELECT course_id FROM wiserfiles_groups WHERE id = $1)`,
-        [groupId, kind, `${kind === "practical" ? "Practical" : kind === "test" ? "Test" : "Exam"} ${i}`, i]
+        [groupId, kind, `${KIND_NAMES[kind].one} ${i}`, i, KIND_NAMES[kind].maxMarks]
       );
     }
-
-    // Remove items beyond the configured count (marks cascade on delete).
-    if (items.length > target) {
-      for (const s of items.slice(target)) {
-        await db.query(`DELETE FROM wiserfiles_group_sessions WHERE id = $1`, [s.id]);
-      }
-    }
   }
+  return { courseId, saved };
 }
 
+const addItem = (on: Queryable, groupId: string, i: SchemeItem) =>
+  on.query(
+    `INSERT INTO wiserfiles_group_sessions (group_id, kind, title, sort_order, max_marks, max_set) VALUES ($1, $2, $3, $4, $5, TRUE)`,
+    [groupId, i.kind, i.title, i.order, i.maxMarks]
+  );
+
 export async function getAssessment(groupId: string) {
-  await ensureItems(groupId);
+  const { saved } = await ensureItems(groupId);
 
   const members = await db.query(
     `SELECT user_id, name, surname, student_id, programme
@@ -122,7 +151,7 @@ export async function getAssessment(groupId: string) {
     [groupId]
   );
   const items = await db.query(
-    `SELECT id, kind, title, max_marks
+    `SELECT id, kind, sort_order, title, max_marks
      FROM wiserfiles_group_sessions
      WHERE group_id = $1
      ORDER BY kind ASC, sort_order ASC, id ASC`,
@@ -136,24 +165,16 @@ export async function getAssessment(groupId: string) {
     [groupId]
   );
 
-  const itemRows = items.rows.map((x) => ({
+  const itemRows: MarkItem[] = items.rows.filter((x) => isKind(x.kind)).map((x) => ({
     id: x.id as number,
     kind: x.kind as AssessKind,
+    order: x.sort_order as number,
     title: x.title as string,
     maxMarks: x.max_marks as number,
-  })) as AssessItem[];
-
-  // The items query is ordered by kind then sort_order, so a per-kind running
-  // counter recovers each column's sort_order without an extra field.
+    ...counting(saved, x.kind as AssessKind, x.sort_order as number),
+  })).sort(byKind);
   const windows = await getAssessmentWindows();
-  const orderCounters: Record<AssessKind, number> = { practical: 0, test: 0, exam: 0 };
-  const lockedItemIds: number[] = [];
-  for (const item of itemRows) {
-    orderCounters[item.kind] += 1;
-    if (isAssessmentLockedFor(windows, item.kind, orderCounters[item.kind])) {
-      lockedItemIds.push(item.id);
-    }
-  }
+  const lockedItemIds = itemRows.filter((i) => isAssessmentLockedFor(windows, i.kind, i.order)).map((i) => i.id);
 
   return {
     students: uniqueStudents(
@@ -165,9 +186,9 @@ export async function getAssessment(groupId: string) {
         programme: x.programme as string,
       })) as AssessStudent[]
     ),
-    practicals: itemRows.filter((i) => i.kind === "practical"),
-    tests: itemRows.filter((i) => i.kind === "test"),
-    exams: itemRows.filter((i) => i.kind === "exam"),
+    items: itemRows,
+    rule: saved?.rule ?? DEFAULT_RULE,
+    schemeVersion: saved?.version ?? 0,
     marks: marks.rows.map((x) => ({
       itemId: x.session_id as number,
       studentId: x.student_id as string,
@@ -183,6 +204,7 @@ export async function getAssessment(groupId: string) {
  *  ids resolve per student. */
 export async function getAssessmentForClass(courseId: number) {
   await ensureMigrated();
+  const saved = await savedScheme(courseId);
 
   // Ensure every group in the course has its session items so the shared
   // columns line up.
@@ -208,16 +230,17 @@ export async function getAssessmentForClass(courseId: number) {
      FROM wiserfiles_group_sessions s
      JOIN wiserfiles_groups g ON g.id = s.group_id
      WHERE g.course_id = $1
-     GROUP BY s.kind, s.sort_order
-     ORDER BY CASE s.kind WHEN 'practical' THEN 0 WHEN 'test' THEN 1 ELSE 2 END ASC, s.sort_order ASC`,
+     GROUP BY s.kind, s.sort_order`,
     [courseId]
   );
-  const columns = cols.rows.map((x) => ({
+  const items: MarkItem[] = cols.rows.filter((x) => isKind(x.kind)).map((x) => ({
+    id: encodeClassItemId(x.kind as AssessKind, x.sort_order as number),
     kind: x.kind as AssessKind,
     order: x.sort_order as number,
     title: x.title as string,
     maxMarks: x.max_marks as number,
-  }));
+    ...counting(saved, x.kind as AssessKind, x.sort_order as number),
+  })).sort(byKind);
 
   const sessions = await db.query(
     `SELECT s.group_id, s.kind, s.sort_order, s.id
@@ -256,16 +279,8 @@ export async function getAssessmentForClass(courseId: number) {
     });
   }
 
-  const toItem = (c: { kind: AssessKind; order: number; title: string; maxMarks: number }) => ({
-    id: encodeClassItemId(c.kind, c.order),
-    title: c.title,
-    maxMarks: c.maxMarks,
-  });
-
   const windows = await getAssessmentWindows();
-  const lockedItemIds = columns
-    .filter((c) => isAssessmentLockedFor(windows, c.kind, c.order))
-    .map((c) => encodeClassItemId(c.kind, c.order));
+  const lockedItemIds = items.filter((i) => isAssessmentLockedFor(windows, i.kind, i.order)).map((i) => i.id);
 
   return {
     students: uniqueStudents(
@@ -279,9 +294,9 @@ export async function getAssessmentForClass(courseId: number) {
         groupId: x.group_id as string,
       }))
     ),
-    practicals: columns.filter((c) => c.kind === "practical").map(toItem),
-    tests: columns.filter((c) => c.kind === "test").map(toItem),
-    exams: columns.filter((c) => c.kind === "exam").map(toItem),
+    items,
+    rule: saved?.rule ?? DEFAULT_RULE,
+    schemeVersion: saved?.version ?? 0,
     marks: marksOut,
     lockedItemIds,
   };
@@ -382,8 +397,6 @@ export async function saveAssessmentForClass(marks: AssessMark[], courseId: numb
   });
 }
 
-export const MAX_OUT_OF = 1000;
-
 /** Sets what one test or practical is out of, for every group in the course, so
  *  that a mark means the same in each. Marks already entered stay as they are. */
 export async function setMaxMarks(target: { courseId: number | null; groupId: string | null; itemId: number }, maxMarks: number): Promise<SaveResult> {
@@ -413,21 +426,129 @@ export async function setMaxMarks(target: { courseId: number | null; groupId: st
   );
   const n = Number(over.rows[0].n);
   if (n) return { ok: false, error: `${n} ${n === 1 ? "mark is" : "marks are"} above ${maxMarks}. Correct ${n === 1 ? "it" : "them"} first.` };
-  await db.query(
-    `UPDATE wiserfiles_group_sessions s SET max_marks = $4, max_set = TRUE
-     FROM wiserfiles_groups g
-     WHERE g.id = s.group_id AND s.kind = $1 AND s.sort_order = $2 AND ${scope}`,
-    [...params, maxMarks]
-  );
+  await inTransaction(async (tx) => {
+    const saved = await savedScheme(target.courseId, tx, true);
+    await tx.query(
+      `UPDATE wiserfiles_group_sessions s SET max_marks = $4, max_set = TRUE
+       FROM wiserfiles_groups g
+       WHERE g.id = s.group_id AND s.kind = $1 AND s.sort_order = $2 AND ${scope}`,
+      [...params, maxMarks]
+    );
+    if (saved) {
+      const items = saved.items.map((i) => (i.kind === item.kind && i.order === item.order ? { ...i, maxMarks } : i));
+      await tx.query(`UPDATE wiserfiles_courses SET assessment_scheme = $2 WHERE id = $1`, [target.courseId, JSON.stringify({ ...saved, items, version: saved.version + 1 })]);
+    }
+  });
   return { ok: true };
 }
 
-export type RosterColumn = {
-  kind: "practical" | "test" | "exam";
-  order: number;
-  title: string;
-  maxMarks: number;
+export type SchemeInput = {
+  /** The version the teacher was looking at. */
+  version: number;
+  /** `order` is null for a new one. */
+  items: (Omit<SchemeItem, "order"> & { order: number | null })[];
+  rule: CaRule;
+  /** How many marks the teacher agreed to delete with what they removed. */
+  deleteMarks?: number;
 };
+export type SchemeResult = SaveResult | { ok: false; error: string; removing: { titles: string[]; marks: number } };
+
+/** Reads a setup sent by the screen. Null when it is not one. */
+export function readScheme(value: unknown): SchemeInput | null {
+  const v = value as Partial<SchemeInput> | null;
+  const rule = readRule(v?.rule);
+  if (!v || !rule || !Array.isArray(v.items) || v.items.length > 200) return null;
+  if (!v.items.every((i) => i && isKind(i.kind) && typeof i.title === "string" && (i.order === null || Number.isInteger(i.order)))) return null;
+  return {
+    version: Number(v.version) || 0,
+    rule,
+    deleteMarks: typeof v.deleteMarks === "number" ? v.deleteMarks : undefined,
+    items: v.items.map((i) => ({
+      kind: i.kind, order: i.order, title: i.title.trim(), maxMarks: Number(i.maxMarks),
+      cap: i.cap == null || i.cap === 100 ? null : Number(i.cap), share: Number(i.share) || 0,
+    })),
+  };
+}
+
+/** Saves what a course assesses and how CA is worked out, for all its groups.
+ *  No mark is ever changed. Marks are deleted only with the practical or test
+ *  they belong to, and only when the teacher agreed to that exact number. */
+export async function saveScheme(courseId: number, input: SchemeInput): Promise<SchemeResult> {
+  await ensureMigrated();
+  const wrong = schemeProblem(input.items, input.rule);
+  if (wrong) return { ok: false, error: wrong };
+  const windows = await getAssessmentWindows();
+
+  return inTransaction(async (tx): Promise<SchemeResult> => {
+    const saved = await savedScheme(courseId, tx, true);
+    if ((saved?.version ?? 0) !== input.version) return { ok: false, error: "Someone else changed this setup. Close the sheet and open it again." };
+    const groups = (await tx.query(`SELECT id FROM wiserfiles_groups WHERE course_id = $1 ORDER BY id`, [courseId])).rows.map((g) => g.id as string);
+    const rows = (await tx.query(
+      `SELECT s.id, s.group_id, s.kind, s.sort_order, s.title, s.max_marks,
+         (SELECT COUNT(*)::int FROM wiserfiles_assessment_marks m WHERE m.session_id = s.id AND (m.score IS NOT NULL OR m.absent)) AS marks
+       FROM wiserfiles_group_sessions s JOIN wiserfiles_groups g ON g.id = s.group_id WHERE g.course_id = $1`,
+      [courseId]
+    )).rows;
+    const key = (kind: unknown, order: unknown) => `${kind}:${order}`;
+    const now = new Map<string, typeof rows>();
+    for (const r of rows) now.set(key(r.kind, r.sort_order), [...(now.get(key(r.kind, r.sort_order)) ?? []), r]);
+    const locked = (r: (typeof rows)[number]) => isAssessmentLockedFor(windows, r.kind as AssessKind, r.sort_order as number);
+
+    const kept = new Set<string>();
+    const last = new Map<AssessKind, number>();
+    for (const r of rows) last.set(r.kind as AssessKind, Math.max(last.get(r.kind as AssessKind) ?? 0, r.sort_order as number));
+    const items: SchemeItem[] = [];
+    for (const i of input.items) {
+      if (i.order == null) {
+        const order = (last.get(i.kind) ?? 0) + 1;
+        last.set(i.kind, order);
+        items.push({ ...i, order });
+        continue;
+      }
+      const k = key(i.kind, i.order);
+      const before = now.get(k);
+      if (!before || kept.has(k)) return { ok: false, error: "This setup is out of date. Close the sheet and open it again." };
+      kept.add(k);
+      if (before.some((r) => Number(r.max_marks) !== i.maxMarks)) {
+        if (locked(before[0])) return { ok: false, error: `${before[0].title} is closed for editing, so what it is out of can't change.` };
+        const over = await tx.query(
+          `SELECT COUNT(*)::int AS n FROM wiserfiles_assessment_marks m
+           JOIN wiserfiles_group_sessions s ON s.id = m.session_id
+           JOIN wiserfiles_group_members gm ON gm.group_id = s.group_id AND gm.student_id = m.student_id
+           WHERE s.id = ANY($1) AND m.score > $2`,
+          [before.map((r) => r.id), i.maxMarks]
+        );
+        const n = Number(over.rows[0].n);
+        if (n) return { ok: false, error: `${i.title}: ${n} ${n === 1 ? "mark is" : "marks are"} above ${i.maxMarks}. Correct ${n === 1 ? "it" : "them"} first.` };
+      }
+      items.push({ ...i, order: i.order });
+    }
+
+    const removed = rows.filter((r) => !kept.has(key(r.kind, r.sort_order)));
+    const closed = removed.find(locked);
+    if (closed) return { ok: false, error: `${closed.title} is closed for editing, so it can't be removed.` };
+    const marks = removed.reduce((a, r) => a + Number(r.marks), 0);
+    if (marks && input.deleteMarks !== marks) {
+      const titles = [...new Set(removed.filter((r) => Number(r.marks)).map((r) => r.title as string))].sort();
+      return { ok: false, error: "Removing these deletes marks.", removing: { titles, marks } };
+    }
+
+    if (removed.length) await tx.query(`DELETE FROM wiserfiles_group_sessions WHERE id = ANY($1)`, [removed.map((r) => r.id)]);
+    for (const i of items) {
+      const there = now.get(key(i.kind, i.order)) ?? [];
+      if (there.length) await tx.query(`UPDATE wiserfiles_group_sessions SET title = $2, max_marks = $3, max_set = TRUE WHERE id = ANY($1)`, [there.map((r) => r.id), i.title, i.maxMarks]);
+      const has = new Set(there.map((r) => r.group_id));
+      for (const g of groups) if (!has.has(g)) await addItem(tx, g, i);
+    }
+    const count = (kind: AssessKind) => items.filter((i) => i.kind === kind).length;
+    await tx.query(`UPDATE wiserfiles_groups SET session_count = $2, test_count = $3, exam_count = $4 WHERE course_id = $1`, [courseId, count("practical"), count("test"), count("exam")]);
+    const next: SavedScheme = { version: input.version + 1, items: items.sort(byKind), rule: input.rule };
+    await tx.query(`UPDATE wiserfiles_courses SET assessment_scheme = $2 WHERE id = $1`, [courseId, JSON.stringify(next)]);
+    return { ok: true };
+  });
+}
+
+export type RosterColumn = Omit<SchemeItem, "share"> & { share?: number };
 
 export type RosterMarkRow = {
   group: string;
@@ -436,14 +557,12 @@ export type RosterMarkRow = {
   surname: string;
   programme: string;
   studentId: string;
-  /** Raw scores, aligned with the columns array (practical, test, exam
-   *  order). Missing marks are 0, so a report never renders a dash/null. */
+  /** Raw scores, aligned with the columns array. Missing marks are 0, so a
+   *  report never renders a dash/null. */
   scores: number[];
-  /** Derived "Test 3 capped" = min(Test 3, TEST3_CAP); 0 when there is no
-   *  Test 3 item or Test 3 is missing. Rounded to one decimal place. */
-  test3Capped: number;
-  /** Derived Continuous Assessment, rounded to one decimal place
-   *  (0.6 × best 2 tests with Test 3 capped + 0.4 × practical average). */
+  /** What each column counts as in CA, in percent, aligned with the columns. */
+  counted: number[];
+  /** Continuous Assessment by the course's own rule, to one decimal place. */
   ca: number;
 };
 
@@ -452,10 +571,13 @@ export type RosterMarkRow = {
 export async function getRosterWithMarks(
   groupId: string | null,
   courseId: number | null = null
-): Promise<{ columns: RosterColumn[]; rows: RosterMarkRow[] }> {
+): Promise<{ columns: RosterColumn[]; rows: RosterMarkRow[]; rule: CaRule }> {
   await ensureMigrated();
   const where = groupId ? "WHERE m.group_id = $1" : courseId != null ? "WHERE g.course_id = $1" : "";
   const params = groupId ? [groupId] : courseId != null ? [courseId] : [];
+  const course = groupId ? ((await db.query(`SELECT course_id FROM wiserfiles_groups WHERE id = $1`, [groupId])).rows[0]?.course_id as number | undefined) ?? null : courseId;
+  const saved = await savedScheme(course);
+  const rule = saved?.rule ?? DEFAULT_RULE;
 
   // Course-wide sheets are ordered Programme → Surname → Name (the signable
   // marks-sheet order); a single group's roster stays Surname → Name.
@@ -472,8 +594,8 @@ export async function getRosterWithMarks(
     params
   );
 
-  // Distinct assessment columns across the selected groups, in practical,
-  // test, exam order, then by position.
+  // Distinct assessment columns across the selected groups, by kind, then by
+  // position. Exams come last.
   const colsFrom = groupId
     ? "FROM wiserfiles_group_sessions s"
     : "FROM wiserfiles_group_sessions s JOIN wiserfiles_groups g ON g.id = s.group_id";
@@ -482,16 +604,16 @@ export async function getRosterWithMarks(
     `SELECT s.kind, s.sort_order, MAX(s.title) AS title, MAX(s.max_marks) AS max_marks
      ${colsFrom}
      ${colsWhere}
-     GROUP BY s.kind, s.sort_order
-     ORDER BY CASE s.kind WHEN 'practical' THEN 0 WHEN 'test' THEN 1 ELSE 2 END ASC, s.sort_order ASC`,
+     GROUP BY s.kind, s.sort_order`,
     params
   );
-  const columns: RosterColumn[] = cols.rows.map((x) => ({
-    kind: x.kind as RosterColumn["kind"],
+  const columns = cols.rows.filter((x) => isKind(x.kind)).map((x) => ({
+    kind: x.kind as AssessKind,
     order: x.sort_order as number,
     title: x.title as string,
     maxMarks: x.max_marks as number,
-  }));
+    ...counting(saved, x.kind as AssessKind, x.sort_order as number),
+  })).sort(byKind);
 
   // Sessions keyed by group + kind + sort_order so each student's raw score
   // maps to their own group's item of the same position.
@@ -522,10 +644,8 @@ export async function getRosterWithMarks(
       if (sid == null) return null;
       return markMap.has(`${studentNumber}:${sid}`) ? (markMap.get(`${studentNumber}:${sid}`) as number | null) : null;
     };
-    const percentFor = (c: RosterColumn) => toPercent(scoreFor(c), maxFor(gid, c));
-    const testScores = columns.filter((c) => c.kind === "test").map(percentFor);
-    const practicalScores = columns.filter((c) => c.kind === "practical").map(percentFor);
-    const test3Col = columns.find((c) => c.kind === "test" && c.order === 3);
+    // A group's own maximum, should it still differ from the others.
+    const mine = columns.map((c) => ({ ...c, maxMarks: maxFor(gid, c), score: scoreFor(c) }));
     return {
       group: m.group_name as string,
       userId: m.user_id as string,
@@ -533,106 +653,84 @@ export async function getRosterWithMarks(
       surname: (m.surname as string).toUpperCase(),
       programme: (m.programme as string).toUpperCase(),
       studentId: m.student_id as string,
-      scores: columns.map(scoreFor).map((s) => s ?? 0),
-      test3Capped: test3Col ? Number(capTest3(percentFor(test3Col)).toFixed(1)) : 0,
-      ca: Number(computeContinuousAssessment(testScores, practicalScores).toFixed(1)),
+      scores: mine.map((c) => c.score ?? 0),
+      counted: mine.map((c) => Number((countedPercent(c, c) ?? 0).toFixed(1))),
+      ca: Number((workOutCa(mine, (c) => c, rule).ca ?? 0).toFixed(1)),
     };
   });
 
-  return { columns, rows };
+  return { columns, rows, rule };
 }
 
 export type MarksSheetTable = {
-  /** Full header row: No., Programme, ID number, Last name, First name,
-   *  practicals, tests, Test 3 capped (when 3+ tests), CA, exams, Signature. */
+  /** Full header row: No., Programme, ID number, Last name, First name, the
+   *  practicals, tests and the rest, any capped ones, CA, exams, Signature. */
   headers: string[];
   /** Row values aligned with `headers`; the Signature cell is always "". */
   rows: (string | number)[][];
 };
 
-/** Ordered, render-ready rows for the signable whole-course marks sheet.
- *  Column order matches the on-screen assessment sheet: practicals → tests →
- *  Test 3 capped → CA → exam, then an empty Signature. */
-export function buildMarksSheetTable(data: {
-  columns: RosterColumn[];
-  rows: RosterMarkRow[];
-}): MarksSheetTable {
-  const practicals = data.columns.filter((c) => c.kind === "practical");
-  const tests = data.columns.filter((c) => c.kind === "test");
-  const exams = data.columns.filter((c) => c.kind === "exam");
-  const hasTest3 = tests.length >= 3;
-  const pCount = practicals.length;
-  const tCount = tests.length;
+/** Ordered, render-ready rows for the signable whole-course marks sheet, in the
+ *  order of the on-screen sheet, then an empty Signature. A mark that is not a
+ *  percentage already is followed by one: in its own column for a spreadsheet,
+ *  or in the same cell, "8 (80%)", for paper. */
+export function buildMarksSheetTable(data: { columns: RosterColumn[]; rows: RosterMarkRow[] }, percents: "columns" | "cells" = "columns"): MarksSheetTable {
+  const at = data.columns.map((c, i) => ({ c, i }));
+  const work = at.filter(({ c }) => c.kind !== "exam");
+  const exams = at.filter(({ c }) => c.kind === "exam");
+  const capped = work.filter(({ c }) => c.cap != null);
+  const apart = percents === "columns";
+  const head = ({ c }: (typeof at)[number]) => [
+    apart ? `${c.title} (${c.maxMarks === 100 ? "%" : `out of ${c.maxMarks}`})` : c.title,
+    ...(apart && c.maxMarks !== 100 ? [`${c.title} (%)`] : []),
+  ];
+  const cells = (r: RosterMarkRow) => ({ c, i }: (typeof at)[number]): (string | number)[] =>
+    apart ? [r.scores[i], ...(c.maxMarks !== 100 ? [Number(formatCa(toPercent(r.scores[i], c.maxMarks) as number))] : [])] : [showScore(r.scores[i], c.maxMarks)];
 
   const headers = [
-    "No.",
-    "Programme",
-    "ID number",
-    "Last name",
-    "First name",
-    ...practicals.map((c) => c.title),
-    ...tests.map((c) => c.title),
-    ...(hasTest3 ? ["Test 3 capped"] : []),
+    "No.", "Programme", "ID number", "Last name", "First name",
+    ...work.flatMap(head),
+    ...capped.map(({ c }) => `${c.title} capped`),
     "CA",
-    ...exams.map((c) => c.title),
+    ...exams.flatMap(head),
     "Signature",
   ];
-
-  const rows = data.rows.map((r, i) => [
-    i + 1,
-    r.programme,
-    r.studentId,
-    r.surname,
-    r.name,
-    ...r.scores.slice(0, pCount),
-    ...r.scores.slice(pCount, pCount + tCount),
-    ...(hasTest3 ? [r.test3Capped] : []),
+  const rows = data.rows.map((r, n) => [
+    n + 1, r.programme, r.studentId, r.surname, r.name,
+    ...work.flatMap(cells(r)),
+    ...capped.map(({ i }) => r.counted[i]),
     r.ca,
-    ...r.scores.slice(pCount + tCount),
+    ...exams.flatMap(cells(r)),
     "",
   ]);
-
   return { headers, rows };
 }
 
 export type StudentScoreRow = {
   id: number;
+  kind: AssessKind;
   title: string;
   maxMarks: number;
   score: number | null;
+  /** What it counts as, in percent, when it is held to a maximum. */
+  capped: { most: number; counts: number } | null;
 };
 
 /** A student's own scores, keyed by the student number so one account can
  *  never see another student's marks. Sessions hidden by the admin's
  *  student-marks visibility setting are omitted entirely (see
- *  lib/student-marks-visibility.ts).
- *
- *  Returns practicals, tests, the derived "Test 3 capped" value, exam marks,
- *  and the computed Continuous Assessment (CA) summary. "Test 3 capped" and
- *  CA are null when hidden by the admin; exam marks default to hidden unless
- *  the admin explicitly enables them. */
+ *  lib/student-marks-visibility.ts). Exam marks are left out unless the admin
+ *  released them, and CA is null when it is hidden. */
 export async function getStudentScores(
   groupId: string,
   studentNumber: string
-): Promise<{
-  practicals: StudentScoreRow[];
-  tests: StudentScoreRow[];
-  test3Capped: number | null;
-  exams: StudentScoreRow[];
-  ca: number | null;
-}> {
-  await ensureItems(groupId);
+): Promise<{ items: StudentScoreRow[]; ca: number | null; rule: string | null }> {
+  const { saved } = await ensureItems(groupId);
   const visibility = await getStudentMarksVisibility();
 
-  const items = await db.query(
-    `SELECT id, kind, title, max_marks, sort_order
-     FROM wiserfiles_group_sessions
-     WHERE group_id = $1 AND kind IN ('practical', 'test', 'exam')
-     ORDER BY kind ASC, sort_order ASC, id ASC`,
+  const rows = await db.query(
+    `SELECT id, kind, title, max_marks, sort_order FROM wiserfiles_group_sessions WHERE group_id = $1`,
     [groupId]
-  );
-  const visibleItems = items.rows.filter((x) =>
-    isSessionVisible(x.kind as MarksKind, x.sort_order as number, visibility)
   );
   const marks = await db.query(
     `SELECT m.session_id, m.score
@@ -641,50 +739,30 @@ export async function getStudentScores(
      WHERE s.group_id = $1 AND m.student_id = $2`,
     [groupId, studentNumber]
   );
-  const markMap = new Map<number, number | null>(
-    marks.rows.map((x) => [x.session_id as number, x.score == null ? null : Number(x.score)])
-  );
-  const toRow = (x: {
-    id: number;
-    title: string;
-    max_marks: number;
-  }): StudentScoreRow => ({
-    id: x.id,
+  const scores = new Map(marks.rows.map((x) => [x.session_id as number, x.score == null ? null : Number(x.score)]));
+  const items = rows.rows.filter((x) => isKind(x.kind)).map((x) => ({
+    id: x.id as number,
+    kind: x.kind as AssessKind,
+    order: x.sort_order as number,
     title: x.title as string,
-    maxMarks: x.max_marks as number,
-    score: markMap.get(x.id) ?? null,
-  });
+    maxMarks: Number(x.max_marks),
+    score: scores.get(x.id as number) ?? null,
+    ...counting(saved, x.kind as AssessKind, x.sort_order as number),
+  })).sort(byKind);
 
-  // CA is derived from the full set of practical/test items (before the
-  // visibility filter) so hiding one session never silently changes the
-  // summary; the admin's hiddenCa toggle alone decides whether to show it.
-  const percentOf = (x: Record<string, unknown>) => toPercent(markMap.get(x.id as number), Number(x.max_marks));
-  const ca = computeContinuousAssessment(
-    items.rows.filter((x) => x.kind === "test").map(percentOf),
-    items.rows.filter((x) => x.kind === "practical").map(percentOf)
-  );
-
-  // "Test 3 capped" only exists when the group actually has a Test 3 item;
-  // otherwise there is nothing to cap, so it stays null.
-  const test3Item = items.rows.find((x) => x.kind === "test" && (x.sort_order as number) === 3);
-  const test3Capped =
-    isTest3CappedVisible(visibility) && test3Item
-      ? capTest3(percentOf(test3Item))
-      : null;
-
-  // Exam marks are their own release switch (hidden by default); the
-  // practical/test kind/session toggles do not apply to them.
-  const exams = isExamVisible(visibility)
-    ? items.rows
-        .filter((x) => x.kind === "exam")
-        .map((x) => toRow(x as { id: number; title: string; max_marks: number }))
-    : [];
-
+  // Exams have their own switch, hidden by default. The rest go by kind or one by one.
+  const shown = items.filter((i) => (i.kind === "exam" ? isExamVisible(visibility) : isSessionVisible(i.kind, i.order, visibility)));
+  const rule = saved?.rule ?? DEFAULT_RULE;
+  const caps = isTest3CappedVisible(visibility);
+  const ca = isCaVisible(visibility);
   return {
-    practicals: visibleItems.filter((x) => x.kind === "practical").map((x) => toRow(x as { id: number; title: string; max_marks: number })),
-    tests: visibleItems.filter((x) => x.kind === "test").map((x) => toRow(x as { id: number; title: string; max_marks: number })),
-    test3Capped,
-    exams,
-    ca: isCaVisible(visibility) ? ca : null,
+    items: shown.map((i) => ({
+      id: i.id, kind: i.kind, title: i.title, maxMarks: i.maxMarks, score: i.score,
+      capped: caps && i.cap != null && i.kind !== "exam" ? { most: i.cap, counts: countedPercent(i, i) ?? 0 } : null,
+    })),
+    // From every practical and test, also the hidden ones, so that hiding one
+    // never silently changes the summary.
+    ca: ca ? workOutCa(items, (i) => i, rule).ca : null,
+    rule: ca ? describeRule(items, rule) : null,
   };
 }

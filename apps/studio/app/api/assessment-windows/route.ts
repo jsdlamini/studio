@@ -4,6 +4,7 @@ import {
   setAssessmentWindows,
   type AssessmentWindow,
 } from "@/lib/assessment-windows";
+import { listAssessmentSessions } from "@/lib/student-marks-visibility";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,7 +18,7 @@ export async function GET() {
   const access = await requireDashboardAccess();
   if (access.error) return jsonError(access.error, access.status);
 
-  const windows = await getAssessmentWindows();
+  const windows = await getAssessmentWindows(await listAssessmentSessions().catch(() => []));
   return Response.json({ windows });
 }
 

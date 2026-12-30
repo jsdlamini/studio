@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
 import { db, ensureMigrated, inTransaction, ASSISTANT_GROUP_STAFF_BACKFILL } from "@/lib/db";
-import { STUDY_GROUPS, checkStudentDetails, hasFixedStudentRules, nextGroupNames } from "@/lib/groups";
+import { DEFAULT_EXAM_COUNT, DEFAULT_SESSION_COUNT, DEFAULT_TEST_COUNT, STUDY_GROUPS, checkStudentDetails, hasFixedStudentRules, nextGroupNames } from "@/lib/groups";
 
 export type GroupView = {
   id: string;
@@ -544,7 +544,7 @@ export async function createGroupSet(courseId: number, count: number, capacity: 
   const taken = await db.query(`SELECT name FROM wiserfiles_groups WHERE course_id = $1`, [courseId]);
   const names = nextGroupNames(Math.max(1, Math.min(26, Math.round(count) || 1)), taken.rows.map((g) => String(g.name)));
   for (const name of names) {
-    await createGroup({ name, schedule: "", capacity, sessionCount: 4, testCount: 3, examCount: 1, courseId });
+    await createGroup({ name, schedule: "", capacity, courseId });
   }
   return names.length;
 }
@@ -692,16 +692,13 @@ export async function deleteGroupMember(
 
 export async function updateGroup(
   groupId: string,
-  fields: { name: string; schedule: string; capacity: number; sessionCount: number; testCount: number; examCount: number }
+  fields: { name: string; schedule: string; capacity: number }
 ): Promise<boolean> {
   await ensureMigrated();
   const capacity = Math.max(1, Math.min(200, Math.round(fields.capacity) || 50));
-  const sessionCount = Math.max(0, Math.min(50, Math.round(fields.sessionCount) || 0));
-  const testCount = Math.max(0, Math.min(20, Math.round(fields.testCount) || 0));
-  const examCount = Math.max(0, Math.min(20, Math.round(fields.examCount) || 0));
   const r = await db.query(
-    `UPDATE wiserfiles_groups SET name = $2, schedule = $3, capacity = $4, session_count = $5, test_count = $6, exam_count = $7 WHERE id = $1`,
-    [groupId, fields.name.trim() || "Group", fields.schedule.trim(), capacity, sessionCount, testCount, examCount]
+    `UPDATE wiserfiles_groups SET name = $2, schedule = $3, capacity = $4 WHERE id = $1`,
+    [groupId, fields.name.trim() || "Group", fields.schedule.trim(), capacity]
   );
   return (r.rowCount ?? 0) > 0;
 }
@@ -710,9 +707,6 @@ export async function createGroup(fields: {
   name: string;
   schedule: string;
   capacity: number;
-  sessionCount: number;
-  testCount: number;
-  examCount: number;
   courseId: number;
 }): Promise<{ ok: boolean; id?: string; error?: string }> {
   await ensureMigrated();
@@ -721,17 +715,16 @@ export async function createGroup(fields: {
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "group";
   const id = `group-${slug}-${randomBytes(4).toString("hex")}`;
   const capacity = Math.max(1, Math.min(200, Math.round(fields.capacity) || 50));
-  const sessionCount = Math.max(0, Math.min(50, Math.round(fields.sessionCount) || 0));
-  const testCount = Math.max(0, Math.min(20, Math.round(fields.testCount) || 0));
-  const examCount = Math.max(0, Math.min(20, Math.round(fields.examCount) || 0));
   const sort = await db.query(
     `SELECT COALESCE(MAX(sort_order), -1)::int + 1 AS n FROM wiserfiles_groups WHERE course_id = $1`,
     [fields.courseId]
   );
   await db.query(
+    // As many practicals, tests and exams as the course's other groups.
     `INSERT INTO wiserfiles_groups (id, name, schedule, capacity, session_count, test_count, exam_count, sort_order, course_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-    [id, name, fields.schedule.trim(), capacity, sessionCount, testCount, examCount, sort.rows[0]?.n ?? 0, fields.courseId]
+     SELECT $1, $2, $3, $4, COALESCE(MAX(session_count), $5), COALESCE(MAX(test_count), $6), COALESCE(MAX(exam_count), $7), $8, $9
+     FROM wiserfiles_groups WHERE course_id = $9`,
+    [id, name, fields.schedule.trim(), capacity, DEFAULT_SESSION_COUNT, DEFAULT_TEST_COUNT, DEFAULT_EXAM_COUNT, sort.rows[0]?.n ?? 0, fields.courseId]
   );
   return { ok: true, id };
 }

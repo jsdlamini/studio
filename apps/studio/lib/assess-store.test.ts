@@ -17,6 +17,7 @@ import {
   getRosterWithMarks,
   getStudentScores,
 } from "./assess-store";
+import { KINDS } from "./assessment-ca";
 import type { RosterColumn, RosterMarkRow } from "./assess-store";
 
 beforeEach(() => {
@@ -30,7 +31,7 @@ describe("getStudentScores", () => {
       if (sql.includes("session_count, test_count, exam_count FROM wiserfiles_groups")) {
         return { rows: [{ session_count: 1, test_count: 1, exam_count: 0 }], rowCount: 1 };
       }
-      if (sql.includes("SELECT id, kind FROM wiserfiles_group_sessions")) {
+      if (sql.includes("SELECT id, kind, sort_order FROM wiserfiles_group_sessions")) {
         return {
           rows: [
             { id: 11, kind: "practical" },
@@ -39,7 +40,7 @@ describe("getStudentScores", () => {
           rowCount: 2,
         };
       }
-      if (sql.includes("kind IN ('practical', 'test', 'exam')")) {
+      if (sql.includes("SELECT id, kind, title, max_marks, sort_order FROM")) {
         return {
           rows: [
             { id: 11, kind: "practical", title: "Practical 1", max_marks: 100, sort_order: 1 },
@@ -57,11 +58,12 @@ describe("getStudentScores", () => {
     const scores = await getStudentScores("group-a", "202705214");
 
     expect(scores).toEqual({
-      practicals: [{ id: 11, title: "Practical 1", maxMarks: 100, score: null }],
-      tests: [{ id: 21, title: "Test 1", maxMarks: 100, score: 7 }],
-      test3Capped: null,
-      exams: [],
+      items: [
+        { id: 11, kind: "practical", title: "Practical 1", maxMarks: 100, score: null, capped: null },
+        { id: 21, kind: "test", title: "Test 1", maxMarks: 100, score: 7, capped: null },
+      ],
       ca: 4.2,
+      rule: "40% from the practical and 60% from the test. A mark not entered yet counts as zero.",
     });
     // Marks must be scoped to the group + student number (not the account),
     // and the exam stays hidden by default.
@@ -89,7 +91,7 @@ describe("getStudentScores", () => {
       if (sql.includes("session_count, test_count, exam_count FROM wiserfiles_groups")) {
         return { rows: [{ session_count: 1, test_count: 3, exam_count: 0 }], rowCount: 1 };
       }
-      if (sql.includes("SELECT id, kind FROM wiserfiles_group_sessions")) {
+      if (sql.includes("SELECT id, kind, sort_order FROM wiserfiles_group_sessions")) {
         return {
           rows: [
             { id: 11, kind: "practical" },
@@ -100,7 +102,7 @@ describe("getStudentScores", () => {
           rowCount: 4,
         };
       }
-      if (sql.includes("kind IN ('practical', 'test', 'exam')")) {
+      if (sql.includes("SELECT id, kind, title, max_marks, sort_order FROM")) {
         return {
           rows: [
             { id: 11, kind: "practical", title: "Practical 1", max_marks: 100, sort_order: 1 },
@@ -119,16 +121,12 @@ describe("getStudentScores", () => {
 
     const scores = await getStudentScores("group-a", "202705214");
 
-    expect(scores).toEqual({
-      practicals: [{ id: 11, title: "Practical 1", maxMarks: 100, score: null }],
-      tests: [
-        { id: 21, title: "Test 1", maxMarks: 100, score: null },
-        { id: 23, title: "Test 3", maxMarks: 100, score: null },
-      ],
-      test3Capped: 0,
-      exams: [],
-      ca: 2.1,
-    });
+    expect(scores.items).toEqual([
+      { id: 11, kind: "practical", title: "Practical 1", maxMarks: 100, score: null, capped: null },
+      { id: 21, kind: "test", title: "Test 1", maxMarks: 100, score: null, capped: null },
+      { id: 23, kind: "test", title: "Test 3", maxMarks: 100, score: null, capped: { most: 50, counts: 0 } },
+    ]);
+    expect(scores.ca).toBe(2.1);
   });
 
   it("computes CA from capped Test 3 and all practicals", async () => {
@@ -136,7 +134,7 @@ describe("getStudentScores", () => {
       if (sql.includes("session_count, test_count, exam_count FROM wiserfiles_groups")) {
         return { rows: [{ session_count: 4, test_count: 3, exam_count: 0 }], rowCount: 1 };
       }
-      if (sql.includes("SELECT id, kind FROM wiserfiles_group_sessions")) {
+      if (sql.includes("SELECT id, kind, sort_order FROM wiserfiles_group_sessions")) {
         return {
           rows: [
             { id: 11, kind: "practical" },
@@ -150,7 +148,7 @@ describe("getStudentScores", () => {
           rowCount: 7,
         };
       }
-      if (sql.includes("kind IN ('practical', 'test', 'exam')")) {
+      if (sql.includes("SELECT id, kind, title, max_marks, sort_order FROM")) {
         return {
           rows: [
             { id: 11, kind: "practical", title: "Practical 1", max_marks: 100, sort_order: 1 },
@@ -203,7 +201,7 @@ describe("getStudentScores", () => {
       if (sql.includes("session_count, test_count, exam_count FROM wiserfiles_groups")) {
         return { rows: [{ session_count: 1, test_count: 1, exam_count: 0 }], rowCount: 1 };
       }
-      if (sql.includes("SELECT id, kind FROM wiserfiles_group_sessions")) {
+      if (sql.includes("SELECT id, kind, sort_order FROM wiserfiles_group_sessions")) {
         return {
           rows: [
             { id: 11, kind: "practical" },
@@ -212,7 +210,7 @@ describe("getStudentScores", () => {
           rowCount: 2,
         };
       }
-      if (sql.includes("kind IN ('practical', 'test', 'exam')")) {
+      if (sql.includes("SELECT id, kind, title, max_marks, sort_order FROM")) {
         return {
           rows: [
             { id: 11, kind: "practical", title: "Practical 1", max_marks: 100, sort_order: 1 },
@@ -243,7 +241,7 @@ describe("getStudentScores", () => {
       if (sql.includes("session_count, test_count, exam_count FROM wiserfiles_groups")) {
         return { rows: [{ session_count: 1, test_count: 1, exam_count: 1 }], rowCount: 1 };
       }
-      if (sql.includes("SELECT id, kind FROM wiserfiles_group_sessions")) {
+      if (sql.includes("SELECT id, kind, sort_order FROM wiserfiles_group_sessions")) {
         return {
           rows: [
             { id: 11, kind: "practical" },
@@ -253,7 +251,7 @@ describe("getStudentScores", () => {
           rowCount: 3,
         };
       }
-      if (sql.includes("kind IN ('practical', 'test', 'exam')")) {
+      if (sql.includes("SELECT id, kind, title, max_marks, sort_order FROM")) {
         return {
           rows: [
             { id: 11, kind: "practical", title: "Practical 1", max_marks: 100, sort_order: 1 },
@@ -277,7 +275,7 @@ describe("getStudentScores", () => {
 
     const scores = await getStudentScores("group-a", "202705214");
 
-    expect(scores.exams).toEqual([{ id: 31, title: "Exam 1", maxMarks: 100, score: 62 }]);
+    expect(scores.items.filter((i) => i.kind === "exam")).toEqual([{ id: 31, kind: "exam", title: "Exam 1", maxMarks: 100, score: 62, capped: null }]);
     expect(scores.ca).not.toBeNull();
   });
 
@@ -300,7 +298,7 @@ describe("getStudentScores", () => {
       if (sql.includes("session_count, test_count, exam_count FROM wiserfiles_groups")) {
         return { rows: [{ session_count: 1, test_count: 3, exam_count: 0 }], rowCount: 1 };
       }
-      if (sql.includes("SELECT id, kind FROM wiserfiles_group_sessions")) {
+      if (sql.includes("SELECT id, kind, sort_order FROM wiserfiles_group_sessions")) {
         return {
           rows: [
             { id: 11, kind: "practical" },
@@ -311,7 +309,7 @@ describe("getStudentScores", () => {
           rowCount: 4,
         };
       }
-      if (sql.includes("kind IN ('practical', 'test', 'exam')")) {
+      if (sql.includes("SELECT id, kind, title, max_marks, sort_order FROM")) {
         return {
           rows: [
             { id: 11, kind: "practical", title: "Practical 1", max_marks: 100, sort_order: 1 },
@@ -330,13 +328,13 @@ describe("getStudentScores", () => {
 
     const scores = await getStudentScores("group-a", "202705214");
 
-    expect(scores.test3Capped).toBeNull();
+    expect(scores.items.map((i) => i.capped)).toEqual([null, null, null, null]);
   });
 });
 
 describe("encodeClassItemId / decodeClassItemId", () => {
   it("round-trips every kind and order", () => {
-    for (const kind of ["practical", "test", "exam"] as const) {
+    for (const kind of KINDS) {
       for (const order of [1, 2, 3, 4, 12]) {
         const id = encodeClassItemId(kind, order);
         expect(decodeClassItemId(id)).toEqual({ kind, order });
@@ -356,7 +354,7 @@ describe("getAssessment / getAssessmentForClass student de-duplication", () => {
       if (sql.includes("session_count, test_count, exam_count FROM wiserfiles_groups")) {
         return { rows: [{ session_count: 1, test_count: 1, exam_count: 1 }], rowCount: 1 };
       }
-      if (sql.includes("SELECT id, kind FROM wiserfiles_group_sessions")) {
+      if (sql.includes("SELECT id, kind, sort_order FROM wiserfiles_group_sessions")) {
         return {
           rows: [
             { id: 11, kind: "practical" },
@@ -375,7 +373,7 @@ describe("getAssessment / getAssessmentForClass student de-duplication", () => {
           rowCount: 2,
         };
       }
-      if (sql.includes("SELECT id, kind, title, max_marks FROM wiserfiles_group_sessions")) {
+      if (sql.includes("SELECT id, kind, sort_order, title, max_marks")) {
         return {
           rows: [
             { id: 11, kind: "practical", title: "Practical 1", max_marks: 10 },
@@ -405,7 +403,7 @@ describe("getAssessment / getAssessmentForClass student de-duplication", () => {
       if (sql.includes("session_count, test_count, exam_count FROM wiserfiles_groups")) {
         return { rows: [{ session_count: 1, test_count: 1, exam_count: 1 }], rowCount: 1 };
       }
-      if (sql.includes("SELECT id, kind FROM wiserfiles_group_sessions")) {
+      if (sql.includes("SELECT id, kind, sort_order FROM wiserfiles_group_sessions")) {
         return {
           rows: [
             { id: 11, kind: "practical" },
@@ -447,7 +445,7 @@ describe("getAssessment / getAssessmentForClass student de-duplication", () => {
       if (sql.includes("session_count, test_count, exam_count FROM wiserfiles_groups")) {
         return { rows: [{ session_count: 1, test_count: 1, exam_count: 1 }], rowCount: 1 };
       }
-      if (sql.includes("SELECT id, kind FROM wiserfiles_group_sessions")) {
+      if (sql.includes("SELECT id, kind, sort_order FROM wiserfiles_group_sessions")) {
         return {
           rows: [
             { id: 11, kind: "practical" },
@@ -466,7 +464,7 @@ describe("getAssessment / getAssessmentForClass student de-duplication", () => {
           rowCount: 2,
         };
       }
-      if (sql.includes("SELECT id, kind, title, max_marks FROM wiserfiles_group_sessions")) {
+      if (sql.includes("SELECT id, kind, sort_order, title, max_marks")) {
         return {
           rows: [
             { id: 11, kind: "practical", title: "Practical 1", max_marks: 10 },
@@ -490,70 +488,29 @@ describe("getAssessment / getAssessmentForClass student de-duplication", () => {
 
 describe("buildMarksSheetTable", () => {
   const columns: RosterColumn[] = [
-    { kind: "practical", order: 1, title: "Practical 1", maxMarks: 10 },
-    { kind: "practical", order: 2, title: "Practical 2", maxMarks: 10 },
-    { kind: "test", order: 1, title: "Test 1", maxMarks: 10 },
-    { kind: "test", order: 2, title: "Test 2", maxMarks: 10 },
-    { kind: "test", order: 3, title: "Test 3", maxMarks: 10 },
-    { kind: "exam", order: 1, title: "Exam 1", maxMarks: 100 },
+    { kind: "practical", order: 1, title: "Practical 1", maxMarks: 10, cap: null },
+    { kind: "practical", order: 2, title: "Practical 2", maxMarks: 10, cap: null },
+    { kind: "test", order: 1, title: "Test 1", maxMarks: 100, cap: null },
+    { kind: "test", order: 2, title: "Test 2", maxMarks: 100, cap: null },
+    { kind: "test", order: 3, title: "Test 3", maxMarks: 100, cap: 50 },
+    { kind: "exam", order: 1, title: "Exam 1", maxMarks: 100, cap: null },
   ];
   const rows: RosterMarkRow[] = [
-    {
-      group: "Group A",
-      userId: "u1",
-      name: "THEMBINKOSI",
-      surname: "MNCINA",
-      programme: "BSC CS",
-      studentId: "202707515",
-      scores: [8, 9, 80, 70, 90, 62],
-      test3Capped: 50,
-      ca: 71,
-    },
+    { group: "Group A", userId: "u1", name: "THEMBINKOSI", surname: "MNCINA", programme: "BSC CS", studentId: "202707515", scores: [8, 9, 80, 70, 90, 62], counted: [80, 90, 80, 70, 50, 62], ca: 79 },
   ];
+  const who = ["No.", "Programme", "ID number", "Last name", "First name"];
 
-  it("orders columns like the on-screen sheet: practicals → tests → Test 3 capped → CA → exam → Signature", () => {
+  it("gives each mark, then its percentage, in the order of the screen", () => {
     expect(buildMarksSheetTable({ columns, rows })).toEqual({
-      headers: [
-        "No.",
-        "Programme",
-        "ID number",
-        "Last name",
-        "First name",
-        "Practical 1",
-        "Practical 2",
-        "Test 1",
-        "Test 2",
-        "Test 3",
-        "Test 3 capped",
-        "CA",
-        "Exam 1",
-        "Signature",
-      ],
-      rows: [
-        [1, "BSC CS", "202707515", "MNCINA", "THEMBINKOSI", 8, 9, 80, 70, 90, 50, 71, 62, ""],
-      ],
+      headers: [...who, "Practical 1 (out of 10)", "Practical 1 (%)", "Practical 2 (out of 10)", "Practical 2 (%)", "Test 1 (%)", "Test 2 (%)", "Test 3 (%)", "Test 3 capped", "CA", "Exam 1 (%)", "Signature"],
+      rows: [[1, "BSC CS", "202707515", "MNCINA", "THEMBINKOSI", 8, 80, 9, 90, 80, 70, 90, 50, 79, 62, ""]],
     });
   });
 
-  it("omits Test 3 capped when the group has fewer than three tests", () => {
-    const twoTestColumns = columns.filter((c) => c.kind !== "test" || c.order < 3);
-    const twoTestRows: RosterMarkRow[] = [
-      { ...rows[0], scores: [8, 9, 80, 70, 62], test3Capped: 0, ca: 60 },
-    ];
-    expect(buildMarksSheetTable({ columns: twoTestColumns, rows: twoTestRows }).headers).toEqual([
-      "No.",
-      "Programme",
-      "ID number",
-      "Last name",
-      "First name",
-      "Practical 1",
-      "Practical 2",
-      "Test 1",
-      "Test 2",
-      "CA",
-      "Exam 1",
-      "Signature",
-    ]);
+  it("puts both in one cell for paper, and leaves out capped when nothing is", () => {
+    const table = buildMarksSheetTable({ columns: columns.map((c) => ({ ...c, cap: null })), rows }, "cells");
+    expect(table.headers).toEqual([...who, "Practical 1", "Practical 2", "Test 1", "Test 2", "Test 3", "CA", "Exam 1", "Signature"]);
+    expect(table.rows[0].slice(5)).toEqual(["8 (80%)", "9 (90%)", "80%", "70%", "90%", 79, "62%", ""]);
   });
 });
 
@@ -630,7 +587,7 @@ describe("getRosterWithMarks", () => {
     expect(row.programme).toBe("BSC CS");
     // Practical 1 = 5, Practicals 2–4 missing → 0. Tests 80/70/90, Exam 62.
     expect(row.scores).toEqual([5, 0, 0, 0, 80, 70, 90, 62]);
-    expect(row.test3Capped).toBe(50);
+    expect(row.counted).toEqual([5, 0, 0, 0, 80, 70, 50, 62]);
     // Best 2 of [80, 70, min(90,50)=50] = 75 → 0.6 × 75 = 45.
     // Practical avg = (5+0+0+0)/4 = 1.25 → 0.4 × 1.25 = 0.5.
     // CA = 45 + 0.5 = 45.5.

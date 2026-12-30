@@ -1,15 +1,17 @@
 // Checks that keep a wrong mark out of the sheet. Shared by the screen, which
 // warns while the lecturer types, and the server, which has the last word.
-import { capTest3, computeContinuousAssessment, toPercent } from "@/lib/assessment-ca";
+import { showScore, toPercent, workOutCa, type AssessKind, type CaRule } from "@/lib/assessment-ca";
 
 export type MarkStudent = { userId: string; name: string; surname: string; studentId: string; programme: string; group?: string; groupId?: string };
-export type MarkItem = { id: number; title: string; maxMarks: number };
+export type MarkItem = { id: number; kind: AssessKind; order: number; title: string; maxMarks: number; cap: number | null; share: number };
 export type Mark = { itemId: number; studentId: string; score: number | null; absent?: boolean };
 export type Entry = { score: number | null; absent: boolean };
 
 export const NO_MARK: Entry = { score: null, absent: false };
 export const sameEntry = (a: Entry, b: Entry) => a.score === b.score && a.absent === b.absent;
 export const showEntry = (e: Entry) => (e.absent ? "Absent" : e.score == null ? "" : String(e.score));
+/** With the percentage behind it, where it is read and not typed. */
+export const readEntry = (e: Entry, maxMarks: number) => (e.score == null ? showEntry(e) : showScore(e.score, maxMarks));
 
 /** Why this can't be a mark, or null when it can. */
 export function markProblem(score: number, maxMarks: number): string | null {
@@ -75,8 +77,7 @@ const FAR = 35;
 export function unusualMark(score: number, maxMarks: number, others: number[]): { usual: number; meant: number | null } | null {
   if (others.length < 2) return null;
   const sorted = [...others].sort((a, b) => a - b);
-  const mid = sorted.length / 2;
-  const usualPercent = sorted.length % 2 ? sorted[Math.floor(mid)] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const usualPercent = middle(sorted);
   const percent = toPercent(score, maxMarks) as number;
   if (Math.abs(percent - usualPercent) < FAR) return null;
   const usual = Math.round((usualPercent * maxMarks) / 100);
@@ -86,15 +87,54 @@ export function unusualMark(score: number, maxMarks: number, others: number[]): 
   return { usual, meant: Number.isInteger(score) && score > 0 ? tries.find((n) => n !== score && near(n)) ?? null : null };
 }
 
-export type Sheet = { students: MarkStudent[]; practicals: MarkItem[]; tests: MarkItem[]; exams: MarkItem[]; marks: Mark[] };
+export type Sheet = { students: MarkStudent[]; items: MarkItem[]; marks: Mark[]; rule: CaRule };
 
-/** The student's marks as percentages, apart from one item and the exam. */
-export function otherPercents(sheet: Sheet, studentId: string, exceptItem: number): number[] {
-  const items = new Map([...sheet.practicals, ...sheet.tests].map((i) => [i.id, i.maxMarks]));
-  return sheet.marks.flatMap((m) => {
+const middle = (sorted: number[]) => {
+  const mid = sorted.length / 2;
+  return sorted.length % 2 ? sorted[Math.floor(mid)] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
+/** The middle mark of each item, in percent, once five are in. */
+const typical = new WeakMap<Sheet, Map<number, number>>();
+function typicalPercents(sheet: Sheet): Map<number, number> {
+  let found = typical.get(sheet);
+  if (!found) {
+    const max = new Map(sheet.items.map((i) => [i.id, i.maxMarks]));
+    const all = new Map<number, number[]>();
+    for (const m of sheet.marks) {
+      const percent = max.has(m.itemId) ? toPercent(m.score, max.get(m.itemId) as number) : null;
+      if (percent != null) all.set(m.itemId, [...(all.get(m.itemId) ?? []), percent]);
+    }
+    found = new Map([...all].filter(([, v]) => v.length >= 5).map(([id, v]) => [id, middle(v.sort((a, b) => a - b))]));
+    typical.set(sheet, found);
+  }
+  return found;
+}
+
+/** The student's other marks as percentages, exams left out. `moved` puts each
+ *  where it would be on this item, by how the class did in both: a class often
+ *  does better in practicals than in tests. */
+function otherPercents(sheet: Sheet, studentId: string, exceptItem: number): { plain: number[]; moved: number[] } {
+  const items = new Map(sheet.items.filter((i) => i.kind !== "exam").map((i) => [i.id, i.maxMarks]));
+  const usual = typicalPercents(sheet);
+  const here = usual.get(exceptItem);
+  const out = { plain: [] as number[], moved: [] as number[] };
+  for (const m of sheet.marks) {
     const max = items.get(m.itemId);
-    return m.studentId === studentId && m.itemId !== exceptItem && m.score != null && max ? [toPercent(m.score, max) as number] : [];
-  });
+    if (m.studentId !== studentId || m.itemId === exceptItem || m.score == null || !max) continue;
+    const there = usual.get(m.itemId);
+    const percent = toPercent(m.score, max) as number;
+    out.plain.push(percent);
+    out.moved.push(Math.max(0, Math.min(100, percent + (here != null && there != null ? here - there : 0))));
+  }
+  return out;
+}
+
+/** unusualMark for a student in this sheet. Only when it is far off both ways,
+ *  as it is and by how the class did, so that few good marks are questioned. */
+export function unusualFor(sheet: Sheet, studentId: string, item: MarkItem, score: number): ReturnType<typeof unusualMark> {
+  const others = otherPercents(sheet, studentId, item.id);
+  return unusualMark(score, item.maxMarks, others.plain) && unusualMark(score, item.maxMarks, others.moved);
 }
 
 export type Doubt = { student: MarkStudent; item: MarkItem; score: number; reason: string; meant: number | null; impossible: boolean };
@@ -102,7 +142,7 @@ export type Doubt = { student: MarkStudent; item: MarkItem; score: number; reaso
 /** Saved marks that look wrong. Impossible ones come first. */
 export function doubtfulMarks(sheet: Sheet): Doubt[] {
   const students = new Map(sheet.students.map((s) => [s.studentId, s]));
-  const items = new Map([...sheet.practicals, ...sheet.tests, ...sheet.exams].map((i) => [i.id, i]));
+  const items = new Map(sheet.items.map((i) => [i.id, i]));
   // When "out of" is wrong, the marks are fine: don't suggest changing them.
   const wrongMax = new Set(doubtfulMaximums(sheet).map((d) => d.item.id));
   const out: Doubt[] = [];
@@ -116,15 +156,15 @@ export function doubtfulMarks(sheet: Sheet): Doubt[] {
       continue;
     }
     if (wrongMax.has(item.id)) continue;
-    const odd = unusualMark(m.score, item.maxMarks, otherPercents(sheet, m.studentId, m.itemId));
-    if (odd) out.push({ student, item, score: m.score, reason: `Their other marks are about ${odd.usual} out of ${item.maxMarks}.`, meant: odd.meant, impossible: false });
+    const odd = unusualFor(sheet, m.studentId, item, m.score);
+    if (odd) out.push({ student, item, score: m.score, reason: `Going by their other marks, about ${item.maxMarks === 100 ? `${odd.usual}%` : `${odd.usual} out of ${item.maxMarks}`} would be usual.`, meant: odd.meant, impossible: false });
   }
   return out.sort((a, b) => Number(b.impossible) - Number(a.impossible));
 }
 
 /** Items where every mark is so low that "out of" is probably wrong. */
 export function doubtfulMaximums(sheet: Sheet): { item: MarkItem; highest: number }[] {
-  return [...sheet.practicals, ...sheet.tests, ...sheet.exams].flatMap((item) => {
+  return sheet.items.flatMap((item) => {
     const scores = sheet.marks.flatMap((m) => (m.itemId === item.id && m.score != null ? [m.score] : []));
     const highest = Math.max(0, ...scores);
     return scores.length >= 5 && highest > 0 && highest <= item.maxMarks / 4 ? [{ item, highest }] : [];
@@ -133,10 +173,30 @@ export function doubtfulMaximums(sheet: Sheet): { item: MarkItem; highest: numbe
 
 /** Students without a mark, for each item that most of the class already has. */
 export function missingMarks(sheet: Sheet): { item: MarkItem; students: MarkStudent[] }[] {
-  return [...sheet.practicals, ...sheet.tests, ...sheet.exams].flatMap((item) => {
+  return sheet.items.flatMap((item) => {
     const done = new Set(sheet.marks.filter((m) => m.itemId === item.id && (m.score != null || m.absent)).map((m) => m.studentId));
     const students = sheet.students.filter((s) => !done.has(s.studentId));
     return students.length && students.length < sheet.students.length / 2 ? [{ item, students }] : [];
+  });
+}
+
+/** What nobody has a mark for yet, while other work has marks. Until then it
+ *  pulls every CA down, if blanks count as zero. */
+export function untouchedItems(sheet: Sheet): MarkItem[] {
+  if (sheet.rule.blanks !== "zero") return [];
+  const marked = new Set(sheet.marks.filter((m) => m.score != null || m.absent).map((m) => m.itemId));
+  const counting = sheet.items.filter((i) => i.kind !== "exam");
+  if (!counting.some((i) => marked.has(i.id))) return [];
+  return counting.filter((item) => {
+    if (marked.has(item.id)) return false;
+    if (sheet.rule.method === "total") return true;
+    if (sheet.rule.method === "each") return item.share > 0;
+    const part = sheet.rule.parts.find((p) => p.kind === item.kind);
+    if (!part?.weight) return false;
+    const same = counting.filter((i) => i.kind === item.kind);
+    const done = same.filter((i) => marked.has(i.id)).length;
+    // Enough others are marked, so this blank is one of those left out.
+    return done < (part.take === "best" ? part.count : part.take === "drop" ? same.length - part.count : same.length);
   });
 }
 
@@ -144,20 +204,7 @@ export function missingMarks(sheet: Sheet): { item: MarkItem; students: MarkStud
  *  left out, and an absence counts as zero. Null before the first mark. */
 export function averageSoFar(sheet: Sheet, studentId: string): number | null {
   const mine = new Map(sheet.marks.filter((m) => m.studentId === studentId).map((m) => [m.itemId, m]));
-  const got = (items: MarkItem[], cap = false) =>
-    items.flatMap((item, i) => {
-      const m = mine.get(item.id);
-      if (!m || (m.score == null && !m.absent)) return [];
-      const percent = m.absent ? 0 : (toPercent(m.score, item.maxMarks) as number);
-      return [cap && i === 2 ? capTest3(percent) : percent];
-    });
-  const tests = got(sheet.tests, true);
-  const practicals = got(sheet.practicals);
-  if (!tests.length && !practicals.length) return null;
-  const mean = (n: number[]) => n.reduce((a, b) => a + b, 0) / n.length;
-  if (!tests.length) return mean(practicals);
-  const best = [...tests].sort((a, b) => b - a).slice(0, 2);
-  return practicals.length ? computeContinuousAssessment(best, practicals) : mean(best);
+  return workOutCa(sheet.items, (i) => mine.get(i.id), { ...sheet.rule, blanks: "skip" }).ca;
 }
 
 // ── A list pasted from a spreadsheet ────────────────────────────────

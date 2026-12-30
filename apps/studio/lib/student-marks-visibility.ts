@@ -1,3 +1,4 @@
+import { byKind, isKind, KINDS, type AssessKind } from "@/lib/assessment-ca";
 import { db, ensureMigrated } from "@/lib/db";
 
 // Admin-controlled visibility of assessment marks on a student's "My scores"
@@ -10,11 +11,11 @@ import { db, ensureMigrated } from "@/lib/db";
 //   - hiddenSessions: hide one specific session (e.g. Test 3 while it is
 //     still being marked), addressed by kind + sort_order.
 //   - hiddenCa: hide the computed Continuous Assessment (CA) summary row.
-//   - hiddenTest3Capped: hide the derived "Test 3 capped" row.
+//   - hiddenTest3Capped: hide what a capped test counts as (Test 3, by default).
 //   - hiddenExam: hide the exam marks. Defaults to hidden so exam marks are
 //     not released unless the admin explicitly enables them.
 
-export type MarksKind = "practical" | "test" | "exam";
+export type MarksKind = AssessKind;
 
 export type HiddenSession = { kind: MarksKind; order: number };
 
@@ -36,8 +37,6 @@ export const DEFAULT_STUDENT_MARKS_VISIBILITY: StudentMarksVisibility = {
   hiddenExam: true,
 };
 
-const KINDS: MarksKind[] = ["practical", "test", "exam"];
-
 export async function getStudentMarksVisibility(): Promise<StudentMarksVisibility> {
   await ensureMigrated();
   const r = await db.query(`SELECT value FROM wiserfiles_settings WHERE key = $1`, [
@@ -49,7 +48,7 @@ export async function getStudentMarksVisibility(): Promise<StudentMarksVisibilit
     const parsed = JSON.parse(raw) as Partial<StudentMarksVisibility>;
     return {
       hiddenKinds: Array.isArray(parsed.hiddenKinds)
-        ? parsed.hiddenKinds.filter((k): k is MarksKind => KINDS.includes(k))
+        ? parsed.hiddenKinds.filter(isKind)
         : [],
       hiddenSessions: Array.isArray(parsed.hiddenSessions)
         ? parsed.hiddenSessions.filter(
@@ -99,29 +98,17 @@ export function isExamVisible(config: StudentMarksVisibility): boolean {
   return !config.hiddenExam;
 }
 
-export type AssessmentSessionList = {
-  practicals: { order: number; title: string }[];
-  tests: { order: number; title: string }[];
-};
+export type AssessmentSession = { kind: MarksKind; order: number; title: string };
 
-/** Distinct practical/test sessions across all groups, used to render the
- *  dashboard switcher. Returns an empty list when no group has materialised
- *  its sessions yet (callers fall back to the default counts). */
-export async function listAssessmentSessions(): Promise<AssessmentSessionList> {
+/** Everything there is to mark in any course, for the dashboard. Courses may
+ *  name the same one differently, so it shows one of the names. */
+export async function listAssessmentSessions(): Promise<AssessmentSession[]> {
   await ensureMigrated();
   const r = await db.query(
-    `SELECT kind, sort_order, MAX(title) AS title
-     FROM wiserfiles_group_sessions
-     WHERE kind IN ('practical', 'test')
-     GROUP BY kind, sort_order
-     ORDER BY kind ASC, sort_order ASC`
+    `SELECT kind, sort_order, MIN(title) AS title FROM wiserfiles_group_sessions GROUP BY kind, sort_order`
   );
-  return {
-    practicals: r.rows
-      .filter((x) => x.kind === "practical")
-      .map((x) => ({ order: x.sort_order as number, title: x.title as string })),
-    tests: r.rows
-      .filter((x) => x.kind === "test")
-      .map((x) => ({ order: x.sort_order as number, title: x.title as string })),
-  };
+  return r.rows
+    .filter((x) => KINDS.includes(x.kind as MarksKind))
+    .map((x) => ({ kind: x.kind as MarksKind, order: x.sort_order as number, title: x.title as string }))
+    .sort(byKind);
 }

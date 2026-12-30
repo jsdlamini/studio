@@ -61,7 +61,6 @@ COPY --from=builder /app/apps/studio/public ./apps/studio/public
 COPY --from=builder /app/apps/studio/next.config.ts ./apps/studio/next.config.ts
 # Server-side helper scripts.
 COPY scripts/roster-export.py ./scripts/roster-export.py
-COPY scripts/assess-export.py ./scripts/assess-export.py
 COPY scripts/sandbox-runner.mjs ./scripts/sandbox-runner.mjs
 COPY scripts/log-binary-versions.sh ./scripts/log-binary-versions.sh
 COPY vendor/doctest/doctest.h /doctest/doctest.h
