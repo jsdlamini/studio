@@ -6,7 +6,7 @@
 import { Client } from "pg";
 import { currentConnectionString, db } from "@/lib/db";
 
-export type CollabChange = { filePath?: string; revision?: number };
+export type CollabChange = { filePath?: string; revision?: number; /** The comments changed, not the text. */ comments?: true };
 type Listener = (change: CollabChange) => void;
 
 const CHANNEL = "studio_collab";
