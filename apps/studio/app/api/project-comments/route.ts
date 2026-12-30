@@ -1,5 +1,5 @@
 import { auth } from "@clerk/nextjs/server";
-import { db } from "@/lib/db";
+import { announceChange } from "@/lib/collab-bus";
 import { addComment, deleteComment, editComment, listComments, moveComments, readAnchor, readPath, setCommentStatus, type CommentStatus } from "@/lib/comment-store";
 import { allows, getProjectAccess, type ProjectAccess } from "@/lib/project-access";
 import { getEmailsForUsers } from "@/lib/user-roles";
@@ -31,7 +31,7 @@ async function nameFor(userId: string): Promise<string> {
 /** Tells everyone who has the project open to fetch the comments again. */
 async function announce(projectId: string) {
   try {
-    await db.query(`SELECT pg_notify($1, $2)`, [`collab_${projectId}`, JSON.stringify({ comments: true })]);
+    await announceChange(projectId, { comments: true });
   } catch {
     // They also check now and then.
   }

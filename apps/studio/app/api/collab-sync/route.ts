@@ -1,4 +1,5 @@
 import { auth } from "@clerk/nextjs/server";
+import { announceChange } from "@/lib/collab-bus";
 import { db, ensureMigrated } from "@/lib/db";
 import { allows, getProjectAccess } from "@/lib/project-access";
 
@@ -82,10 +83,7 @@ export async function POST(request: Request) {
 
   // Notify connected collaborators (SSE) of the new revision
   try {
-    await db.query(
-      `SELECT pg_notify($1, $2)`,
-      [`collab_${projectId}`, JSON.stringify({ filePath, revision: nextRevision })]
-    );
+    await announceChange(projectId, { filePath, revision: nextRevision });
   } catch {
     // notify is best-effort
   }

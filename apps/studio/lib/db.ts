@@ -35,6 +35,8 @@ function resolveDbHost(url: string): string {
 }
 
 let connectionString = resolveDbHost(process.env.DATABASE_URL || "");
+/** For the one listening connection that lives outside the pool. */
+export const currentConnectionString = () => connectionString;
 
 let pool = createDbPool();
 
@@ -869,6 +871,27 @@ export const MIGRATIONS: string[] = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
   `CREATE INDEX IF NOT EXISTS wiserfiles_project_comments_project_idx ON wiserfiles_project_comments (project_id, id)`,
+
+  // ── Earlier versions of a project ───────────────────────────────
+  // They used to sit in the project's own row, where each save wiped all but
+  // one. That one is brought over; the old column stays, unused.
+  `CREATE TABLE IF NOT EXISTS wiserfiles_project_versions (
+    id BIGSERIAL PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    entries JSONB NOT NULL,
+    selected_path TEXT NOT NULL DEFAULT 'main.tex',
+    saved_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (user_id, project_id) REFERENCES wiserfiles_research_projects (user_id, id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS wiserfiles_project_versions_project_idx ON wiserfiles_project_versions (user_id, project_id, saved_at DESC)`,
+  `INSERT INTO wiserfiles_project_versions (user_id, project_id, entries, selected_path, saved_at)
+   SELECT p.user_id, p.id, r->'entries', COALESCE(r->>'selectedPath', 'main.tex'), p.updated_at
+   FROM wiserfiles_research_projects p, LATERAL (SELECT p.revisions->0 AS r) x
+   WHERE jsonb_typeof(p.revisions) = 'array' AND jsonb_typeof(r->'entries') = 'array' AND jsonb_array_length(r->'entries') > 0
+     AND NOT EXISTS (SELECT 1 FROM wiserfiles_project_versions v WHERE v.user_id = p.user_id AND v.project_id = p.id)`,
 ];
 
 let migrationPromise: Promise<void> | null = null;

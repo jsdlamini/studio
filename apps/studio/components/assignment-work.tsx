@@ -6,6 +6,8 @@ import { LatexEditor } from "./latex-editor";
 import { TouchKeys } from "./touch-keys";
 import type { EditorView } from "@codemirror/view";
 import ThemeToggle from "@wiserfiles/ui/theme-toggle";
+import { useAuth } from "@clerk/nextjs";
+import { readStorage, writeStorage } from "@/lib/browser-store";
 import styles from "./learn-studio.module.css";
 import { WellDone } from "./drawings";
 import { exerciseMark, isSolved, type Exercise } from "@/lib/assignments";
@@ -34,6 +36,8 @@ export default function AssignmentWork({ courseId, id }: { courseId: number; id:
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState("");
   const [index, setIndex] = useState(0);
+  // Drafts belong to one person, so wait until we know who this is.
+  const { isLoaded, userId } = useAuth();
 
   const load = useCallback(async () => {
     try {
@@ -55,7 +59,7 @@ export default function AssignmentWork({ courseId, id }: { courseId: number; id:
     void load();
   }, [load]);
 
-  if (error || !data) {
+  if (error || !data || !isLoaded) {
     return (
       <main className={styles.root}>
         <div className={styles.home}>
@@ -106,6 +110,7 @@ export default function AssignmentWork({ courseId, id }: { courseId: number; id:
       <ExerciseScreen
         key={item.id}
         assignmentId={id}
+        draftKey={`studio-assignment-draft:${userId || "guest"}:${id}:${item.id}`}
         item={item}
         partMarks={assignment.partMarks}
         work={work.find((w) => w.challengeId === item.id)}
@@ -124,15 +129,22 @@ function dueText(a: Assignment, state: Data["state"]): string {
   return `Due ${formatDue(a.dueAt)}`;
 }
 
-function ExerciseScreen({ assignmentId, item, partMarks, work, closed, onWork, onNext }: {
-  assignmentId: number; item: Item; partMarks: boolean; work?: Work; closed: boolean; onWork: (w: Work[]) => void; onNext?: () => void;
+function ExerciseScreen({ assignmentId, draftKey, item, partMarks, work, closed, onWork, onNext }: {
+  assignmentId: number; /** Where code that is not handed in yet is kept. */ draftKey: string; item: Item; partMarks: boolean; work?: Work; closed: boolean; onWork: (w: Work[]) => void; onNext?: () => void;
 }) {
-  const [code, setCode] = useState(work?.bestCode || item.starter);
+  const [draft] = useState(() => (closed ? null : readStorage(draftKey)));
+  const [code, setCode] = useState(draft ?? (work?.bestCode || item.starter));
   const [version, setVersion] = useState(0);
   const [typing, setTyping] = useState(false);
   const viewRef = useRef<EditorView | null>(null);
   const [busy, setBusy] = useState<"" | "run" | "submit">("");
   const [outcome, setOutcome] = useState<Outcome | null>(null);
+
+  // Kept as it is typed: a refresh or another exercise must not lose it.
+  function edit(next: string) {
+    setCode(next);
+    writeStorage(draftKey, next === (work?.bestCode || item.starter) ? null : next);
+  }
 
   async function act(kind: "run" | "submit") {
     setBusy(kind);
@@ -145,6 +157,8 @@ function ExerciseScreen({ assignmentId, item, partMarks, work, closed, onWork, o
       }
       const data = await send(`/api/courses/assignments/${assignmentId}`, { challengeId: item.id, code });
       onWork(data.work);
+      // It is in the account now, so the copy here is no longer needed.
+      if ((data.work as Work[]).some((w) => w.challengeId === item.id && w.bestCode === code)) writeStorage(draftKey, null);
       if (!data.failure) setOutcome({ kind: "solved", late: data.late, stamps: data.stamps ?? [] });
       else if (data.failure.exitCode !== 0) {
         setOutcome({ kind: "error", help: explainError(data.failure.error || "Your program stopped with an error.", item.language), passed: data.passed, total: data.total });
@@ -173,7 +187,7 @@ function ExerciseScreen({ assignmentId, item, partMarks, work, closed, onWork, o
       </section>
       <section className={styles.work} aria-label="Your code">
         <div className={styles.editor} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}>
-          <LatexEditor key={version} value={code} onChange={setCode} readOnly={closed} language={item.language} theme="studio-dark" fontSize={16} onViewReady={(view) => { viewRef.current = view; }} className="studio-editor-codemirror" />
+          <LatexEditor key={version} value={code} onChange={edit} readOnly={closed} language={item.language} theme="studio-dark" fontSize={16} onViewReady={(view) => { viewRef.current = view; }} className="studio-editor-codemirror" />
         </div>
         {typing ? <div className={styles.touchKeys}><TouchKeys getView={() => viewRef.current} language={item.language} /></div> : null}
         <div className={styles.actions}>
@@ -182,7 +196,7 @@ function ExerciseScreen({ assignmentId, item, partMarks, work, closed, onWork, o
           {closed ? <span className={styles.muted}>The deadline has passed.</span> : (
             <button type="button" className={styles.plain} onClick={() => {
               if (code !== item.starter && !window.confirm("Clear your code and start again? Work you submitted is kept.")) return;
-              setCode(item.starter);
+              edit(item.starter);
               setVersion((v) => v + 1);
               setOutcome(null);
             }}>Start again</button>
