@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { generateChallenges } from "./challenge-generator";
-import { challengeTests, looksTypedIn } from "./learn-check";
+import { challengeTests, looksTypedIn, sameOutput } from "./learn-check";
 import { LEARN_LESSONS } from "./learn-curriculum";
 
-const drill = { prompt: "", starter: "", expectedOutput: "15" };
+const drill = { id: "x", title: "", level: "warmup" as const, prompt: "", starter: "", expectedOutput: "15" };
 const py = { id: "py-arithmetic", language: "python" as const };
 const cpp = { id: "cpp-arithmetic", language: "cpp" as const };
 
@@ -23,12 +23,17 @@ describe("looksTypedIn", () => {
 });
 
 describe("lesson content", () => {
-  it("gives every lesson a hint and every input exercise two or more inputs", () => {
+  it("gives every lesson a hint, and tests later challenges with two or more inputs", () => {
     for (const lesson of LEARN_LESSONS) {
       expect(lesson.hint.length).toBeGreaterThan(10);
-      if (!lesson.id.endsWith("-input")) continue;
-      for (const c of lesson.challenges) expect(challengeTests(c).length).toBeGreaterThan(1);
+      if (lesson.order < 4) continue; // before students know how to read input
+      for (const c of lesson.challenges) if (c.level !== "warmup" || c.tests) expect(challengeTests(c).length, `${lesson.id}: ${c.title}`).toBeGreaterThan(1);
     }
+  });
+  it("forgives only space that nobody can see", () => {
+    expect(sameOutput("1 2 \r\n3 \n\n", "1 2\n3")).toBe(true);
+    expect(sameOutput("1  2\n3", "1 2\n3")).toBe(false);
+    expect(sameOutput("a\n\nb", "a\nb")).toBe(false);
   });
 });
 

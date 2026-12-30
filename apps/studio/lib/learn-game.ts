@@ -1,4 +1,5 @@
 // The rules behind levels, goals and streaks. Pure functions, no storage.
+import type { LearnLevel } from "@/lib/learn-curriculum";
 
 export const GOALS = [20, 30, 60] as const;
 export const DEFAULT_GOAL = 30;
@@ -9,9 +10,10 @@ const TITLES = [
   "Programmer", "Developer", "Engineer", "Architect", "Master",
 ];
 
-export function exerciseXp(kind?: "drill" | "word"): number {
-  return kind === "word" ? 25 : 10;
-}
+/** Harder challenges earn more, and a bonus the most. */
+export const CHALLENGE_XP: Record<LearnLevel, number> = { warmup: 10, practice: 15, stretch: 20, milestone: 30, bonus: 40 };
+/** On top, once, for solving everything a milestone needs. */
+export const MILESTONE_XP = 25;
 
 /** XP needed to reach a level: 0, 100, 300, 600, 1000... Early levels come
  *  quickly, later ones take longer. */

@@ -5,6 +5,12 @@ export function challengeTests(challenge: LearnChallenge): { stdin: string; expe
   return challenge.tests ?? [{ stdin: "", expected: challenge.expectedOutput }];
 }
 
+/** Spaces at the end of a line can't be seen, so they never make an answer wrong. */
+export function sameOutput(printed: string, expected: string): boolean {
+  const clean = (s: string) => s.replace(/\r/g, "").replace(/[ \t]+$/gm, "").trim();
+  return clean(printed) === clean(expected);
+}
+
 /** True when a program just prints the answer as fixed text instead of working
  *  it out. The Hello lessons ask for exactly that, so they never count. */
 export function looksTypedIn(code: string, challenge: LearnChallenge, lesson: Pick<LearnLesson, "id" | "language">): boolean {

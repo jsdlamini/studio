@@ -11,12 +11,12 @@ import { trackEvent } from "./analytics";
 import styles from "./learn-studio.module.css";
 import { explainError, type ErrorHelp } from "@/lib/error-help";
 import { challengeTests } from "@/lib/learn-check";
-import { currentLesson, LEARN_SECTIONS, solvedIn, type LearnLanguage, type LearnLesson } from "@/lib/learn-curriculum";
+import { bonusIn, bonusOf, challengeKey, coreOf, currentLesson, isFinished, LEARN_SECTIONS, nextChallenge, solvedIn, type LearnChallenge, type LearnLanguage, type LearnLesson, type LearnLevel, type LearnPart } from "@/lib/learn-curriculum";
 import FlyingBird from "@/components/flying-bird";
 import { StudioFooter } from "@/components/site-footer";
 import { lessonWord, WellDone, WordCard } from "@/components/drawings";
 import { formatDue } from "@/lib/due";
-import { GOALS, levelFor } from "@/lib/learn-game";
+import { CHALLENGE_XP, GOALS, levelFor, MILESTONE_XP } from "@/lib/learn-game";
 import type { Award, LearnProgress } from "@/lib/learn-store";
 
 type Outcome =
@@ -30,6 +30,14 @@ type Outcome =
 type Course = { id: number; code: string; title: string };
 type Due = { id: number; courseId: number; courseCode: string; title: string; dueAt: string | null; state: string; solved: number; total: number };
 type Hint = { text: string; fromTutor: boolean };
+
+/** A lesson is a row of steps: each part teaches, then sets its challenges. */
+type Step = { teach: number } | { challenge: LearnChallenge };
+const stepsOf = (lesson: LearnLesson): Step[] => [
+  ...lesson.parts.flatMap((_, i) => [{ teach: i }, ...lesson.challenges.filter((c) => c.part === i).map((challenge) => ({ challenge }))]),
+  ...lesson.challenges.filter((c) => c.part === undefined).map((challenge) => ({ challenge })),
+];
+const isTeach = (s: Step): s is { teach: number } => "teach" in s;
 
 const OLD_SOLVED_KEY = "wiserfiles-learn-solved";
 const PLACE_KEY = "wiserfiles-learn-place";
@@ -66,7 +74,7 @@ export function LearnStudio({ onBack, isSignedIn, userId, resume = false }: { on
   const [courses, setCourses] = useState<Course[]>([]);
   const [due, setDue] = useState<Due[]>([]);
   const [oldSolved, setOldSolved] = useState<string[]>([]);
-  const [open, setOpen] = useState<{ lessonId: string; index: number } | null>(null);
+  const [open, setOpen] = useState<{ lessonId: string; step: number } | null>(null);
   const [askToSignIn, setAskToSignIn] = useState(false);
 
   const load = useCallback(async () => {
@@ -109,13 +117,17 @@ export function LearnStudio({ onBack, isSignedIn, userId, resume = false }: { on
     writeStorage(PLACE_KEY, next);
   }
 
-  /** The first unsolved exercise of a lesson, or its first when all are done. */
+  /** The next unsolved challenge of a lesson, or what teaches it when that part
+   *  is still new. The beginning when everything is solved. */
   function openLesson(lesson: LearnLesson) {
-    const index = lesson.challenges.findIndex((_, i) => !solved.has(`${lesson.id}:${i}`));
-    setOpen({ lessonId: lesson.id, index: Math.max(0, index) });
+    const steps = stepsOf(lesson);
+    const next = nextChallenge(lesson, solved);
+    const at = steps.findIndex((s) => !isTeach(s) && s.challenge === next);
+    const newPart = at > 0 && isTeach(steps[at - 1]);
+    setOpen({ lessonId: lesson.id, step: Math.max(0, newPart ? at - 1 : at) });
   }
 
-  // Coming from "Continue" on the front page: open the next exercise once.
+  // Coming from "Continue" on the front page: open the next challenge once.
   const [resuming, setResuming] = useState(resume);
   useEffect(() => {
     if (!resuming || (isSignedIn && !progress)) return;
@@ -151,19 +163,33 @@ export function LearnStudio({ onBack, isSignedIn, userId, resume = false }: { on
   }
 
   const openLessonData = open ? lessons.find((l) => l.id === open.lessonId) : undefined;
+  const step = open && openLessonData ? stepsOf(openLessonData)[open.step] : undefined;
   return (
     <>
-      {open && openLessonData ? (
-        <LessonScreen
-          key={`${open.lessonId}:${open.index}`}
+      {open && openLessonData && step && isTeach(step) ? (
+        <TeachScreen
+          key={`${open.lessonId}:${open.step}`}
           lesson={openLessonData}
-          index={open.index}
+          step={open.step}
+          part={openLessonData.parts[step.teach]}
+          solved={solved}
+          isSignedIn={isSignedIn}
+          onOpen={(to) => setOpen({ lessonId: open.lessonId, step: to })}
+          onHome={() => setOpen(null)}
+          onSignIn={() => setAskToSignIn(true)}
+        />
+      ) : open && openLessonData && step && !isTeach(step) ? (
+        <LessonScreen
+          key={`${open.lessonId}:${open.step}`}
+          lesson={openLessonData}
+          challenge={step.challenge}
+          step={open.step}
           solved={solved}
           isSignedIn={isSignedIn}
           userId={userId}
           name={name}
           nextLesson={lessons[lessons.indexOf(openLessonData) + 1]}
-          onOpen={(index) => setOpen({ lessonId: open.lessonId, index })}
+          onOpen={(to) => setOpen({ lessonId: open.lessonId, step: to })}
           onOpenLesson={openLesson}
           onHome={() => setOpen(null)}
           onSignIn={() => setAskToSignIn(true)}
@@ -270,16 +296,16 @@ function Continue({ lessons, solved, ready, onOpen }: { lessons: LearnLesson[]; 
   if (!lesson) {
     return (
       <div className={styles.hero}>
-        <div><p>Every lesson finished</p><h1>You completed the path</h1></div>
+        <div><p>Every milestone finished</p><h1>You completed the path</h1></div>
       </div>
     );
   }
   const done = solvedIn(lesson, solved);
-  const left = lesson.challenges.length - done;
+  const left = coreOf(lesson).length - done;
   return (
     <div className={styles.hero}>
       <div>
-        <p>Lesson {lessons.indexOf(lesson) + 1} of {lessons.length}, {left} exercise{left === 1 ? "" : "s"}{done ? " left" : ""}</p>
+        <p>Milestone {lessons.indexOf(lesson) + 1} of {lessons.length}, {left} challenge{left === 1 ? "" : "s"}{done ? " left" : ""}</p>
         <h1>{lesson.title}</h1>
       </div>
       <button type="button" className={styles.primary} onClick={() => onOpen(lesson)}>{done ? "Continue" : "Start"}</button>
@@ -295,7 +321,10 @@ function Path({ lessons, solved, onOpen }: { lessons: LearnLesson[]; solved: Set
     <ol className={styles.path}>
       {lessons.map((lesson, i) => {
         const count = solvedIn(lesson, solved);
-        const done = count === lesson.challenges.length;
+        const all = coreOf(lesson).length;
+        const done = isFinished(lesson, solved);
+        const extra = bonusIn(lesson, solved);
+        const extras = bonusOf(lesson).length;
         const isNow = lesson === now;
         return (
           <li key={lesson.id} className={`${isNow ? styles.nowRow : ""} ${done ? styles.doneRow : ""}`}>
@@ -305,7 +334,10 @@ function Path({ lessons, solved, onOpen }: { lessons: LearnLesson[]; solved: Set
               <span className={styles.rowText}>
                 <span className={isNow ? styles.now : undefined}>{lesson.title}</span>
                 <span className={styles.rowNote}>
-                  {done ? "Finished" : count ? `${count} of ${lesson.challenges.length}` : `${lesson.challenges.length} exercises`}
+                  {!done ? (count ? `${count} of ${all}` : `${all} challenges`)
+                    : count < all ? "Finished, with new challenges to try"
+                    : extra === extras ? <><Star />Finished, with every bonus</>
+                    : `Finished, ${extras - extra} bonus${extras - extra === 1 ? "" : "es"} left`}
                 </span>
               </span>
             </button>
@@ -388,25 +420,134 @@ function SignInDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+const LEVEL_NAMES: Record<LearnLevel, string> = { warmup: "Warm-up", practice: "Practice", stretch: "Harder", milestone: "Milestone challenge", bonus: "Bonus" };
+
+function Star() {
+  return <svg aria-hidden="true" className={styles.star} width="15" height="15" viewBox="0 0 20 20" fill="currentColor"><path d="M10 1.2l2.7 5.8 6.3.8-4.6 4.3 1.2 6.3L10 15.3l-5.6 3.1 1.2-6.3L1 7.8 7.3 7z" /></svg>;
+}
+
+/** The top of a lesson: the way back, its name, and a step for each part. */
+function LessonBar({ lesson, step, solved, onOpen, onHome }: { lesson: LearnLesson; step: number; solved: Set<string>; onOpen: (step: number) => void; onHome: () => void }) {
+  const steps = stepsOf(lesson);
+  const count = solvedIn(lesson, solved);
+  const core = coreOf(lesson);
+  return (
+    <header className={styles.bar}>
+      <button type="button" className={styles.back} onClick={onHome}><BackArrow />Your path</button>
+      <strong>{lesson.title}</strong>
+      <nav className={styles.steps} aria-label="Steps in this milestone">
+        {steps.map((s, i) => {
+          const done = !isTeach(s) && solved.has(challengeKey(lesson, s.challenge));
+          const level = isTeach(s) ? undefined : s.challenge.level;
+          const name = isTeach(s) ? `Learn: ${lesson.parts[s.teach].title}` : `${LEVEL_NAMES[s.challenge.level]}: ${s.challenge.title}`;
+          return (
+            <button key={i} type="button" onClick={() => onOpen(i)} title={name} aria-label={`${name}${done ? ", solved" : ""}`} aria-current={i === step ? "step" : undefined}
+              className={`${isTeach(s) ? styles.stepTeach : ""} ${level === "milestone" ? styles.stepBig : ""} ${level === "bonus" ? styles.stepBonus : ""} ${done ? styles.stepDone : ""}`}>
+              {level === "bonus" ? <Star /> : <span />}
+            </button>
+          );
+        })}
+      </nav>
+      <span className={styles.soft}>{count} of {core.length} solved</span>
+    </header>
+  );
+}
+
+/** Teach first: a short lesson, a question to think about, and a program to play with. */
+function TeachScreen({ lesson, step, part, solved, isSignedIn, onOpen, onHome, onSignIn }: {
+  lesson: LearnLesson; step: number; part: LearnPart; solved: Set<string>; isSignedIn: boolean;
+  onOpen: (step: number) => void; onHome: () => void; onSignIn: () => void;
+}) {
+  const [code, setCode] = useState(part.example);
+  const [version, setVersion] = useState(0);
+  const [typing, setTyping] = useState(false);
+  const viewRef = useRef<EditorView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [pick, setPick] = useState<number | null>(null);
+  const { quiz } = part;
+  const next = stepsOf(lesson)[step + 1];
+
+  async function run() {
+    if (!isSignedIn) return onSignIn();
+    setBusy(true);
+    try {
+      setOutcome(await runCode(lesson.language, code, part.stdin ?? ""));
+    } catch (error) {
+      setOutcome({ kind: "failed", message: error instanceof Error ? error.message : "Something went wrong. Try again." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className={`${styles.root} ${styles.lesson}`}>
+      <LessonBar lesson={lesson} step={step} solved={solved} onOpen={onOpen} onHome={onHome} />
+      <div className={styles.columns}>
+        <section className={styles.task} aria-label="Lesson">
+          <p className={styles.kind}><span className={styles.tag}>Learn</span>Part {lesson.parts.indexOf(part) + 1} of {lesson.parts.length}</p>
+          <h1>{part.title}</h1>
+          <div className={`challenge-markdown ${styles.prose} ${styles.teach}`}><ReactMarkdown>{part.explanation}</ReactMarkdown></div>
+          <div className={styles.quiz}>
+            <h2>What does this print?</h2>
+            <pre className={styles.code}>{quiz.code}</pre>
+            {quiz.stdin ? <><p className={styles.soft}>Someone types this in:</p><pre className={styles.code}>{quiz.stdin.trimEnd()}</pre></> : null}
+            <div className={styles.options} role="group" aria-label="Answers">
+              {quiz.options.map((o, i) => (
+                <button key={o} type="button" aria-pressed={pick === i} className={pick === i ? (i === quiz.answer ? styles.right : styles.wrong) : undefined} onClick={() => setPick(i)}>{o}</button>
+              ))}
+            </div>
+            <p aria-live="polite" className={styles.why}>{pick === null ? "" : pick === quiz.answer ? `Yes. ${quiz.why}` : "Not that one. Read the code line by line and try again."}</p>
+          </div>
+        </section>
+        <section className={styles.work} aria-label="Try it">
+          <p className={styles.tryIt}>Change this program and run it. You can&apos;t break anything.</p>
+          <div className={styles.editor} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}>
+            <LatexEditor key={version} value={code} onChange={setCode} language={lesson.language} theme="studio-dark" fontSize={16} onViewReady={(view) => { viewRef.current = view; }} className="studio-editor-codemirror" />
+          </div>
+          {typing ? <div className={styles.touchKeys}><TouchKeys getView={() => viewRef.current} language={lesson.language} /></div> : null}
+          <div className={styles.actions}>
+            <button type="button" className={styles.dark} disabled={busy} onClick={() => void run()}>{busy ? "Running…" : "Run"}</button>
+            {next ? <button type="button" className={styles.primary} onClick={() => onOpen(step + 1)}>Go to the challenge</button> : null}
+            {code !== part.example ? <button type="button" className={styles.plain} onClick={() => { setCode(part.example); setVersion((v) => v + 1); setOutcome(null); }}>Undo my changes</button> : null}
+          </div>
+          <div className={styles.result} aria-live="polite">
+            {part.stdin ? <p className={styles.muted}>This is typed in for you: <code>{part.stdin.trim().split("\n").join(", ")}</code></p> : null}
+            <Result outcome={outcome} />
+          </div>
+        </section>
+      </div>
+    </main>
+  );
+}
+
+async function runCode(language: LearnLanguage, code: string, stdin: string): Promise<Outcome> {
+  const path = language === "python" ? "main.py" : "main.cpp";
+  const data = await postJson("/api/run-code", { language, files: [{ path, content: code }], mainPath: path, stdin });
+  return data.exitCode === 0
+    ? { kind: "ran", output: data.output || "" }
+    : { kind: "error", output: data.output || "", help: explainError(data.error || "Your program stopped with an error.", language) };
+}
+
 type LessonProps = {
   lesson: LearnLesson;
-  index: number;
+  challenge: LearnChallenge;
+  step: number;
   solved: Set<string>;
   isSignedIn: boolean;
   userId?: string | null;
   name?: string;
   nextLesson?: LearnLesson;
-  onOpen: (index: number) => void;
+  onOpen: (step: number) => void;
   onOpenLesson: (lesson: LearnLesson) => void;
   onHome: () => void;
   onSignIn: () => void;
   onProgress: (p: LearnProgress) => void;
 };
 
-function LessonScreen({ lesson, index, solved, isSignedIn, userId, name, nextLesson, onOpen, onOpenLesson, onHome, onSignIn, onProgress }: LessonProps) {
-  const challenge = lesson.challenges[index];
-  const key = `${lesson.id}:${index}`;
-  const draftKey = `wiserfiles-learn-draft:${userId || "guest"}:${key}`;
+function LessonScreen({ lesson, challenge, step, solved, isSignedIn, userId, name, nextLesson, onOpen, onOpenLesson, onHome, onSignIn, onProgress }: LessonProps) {
+  const key = challengeKey(lesson, challenge);
+  const draftKey = `wiserfiles-learn-draft-2:${userId || "guest"}:${key}`;
   const [code, setCode] = useState(() => readStorage(draftKey) ?? challenge.starter);
   const [editorVersion, setEditorVersion] = useState(0);
   const [typing, setTyping] = useState(false);
@@ -415,7 +556,9 @@ function LessonScreen({ lesson, index, solved, isSignedIn, userId, name, nextLes
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [hints, setHints] = useState<Hint[]>([]);
   const [hintError, setHintError] = useState("");
-  const firstTime = solvedIn(lesson, solved) === 0;
+  const part = challenge.part === undefined ? undefined : lesson.parts[challenge.part];
+  const steps = stepsOf(lesson);
+  const group = challenge.level === "bonus" ? bonusOf(lesson) : coreOf(lesson);
   const tests = challengeTests(challenge);
 
   function edit(next: string) {
@@ -424,7 +567,7 @@ function LessonScreen({ lesson, index, solved, isSignedIn, userId, name, nextLes
   }
 
   function reset() {
-    if (code !== challenge.starter && !window.confirm("Clear your code and start this exercise again?")) return;
+    if (code !== challenge.starter && !window.confirm("Clear your code and start this challenge again?")) return;
     writeStorage(draftKey, null);
     setCode(challenge.starter);
     setEditorVersion((v) => v + 1);
@@ -436,13 +579,7 @@ function LessonScreen({ lesson, index, solved, isSignedIn, userId, name, nextLes
     setBusy(kind);
     try {
       if (kind === "run") {
-        const path = lesson.language === "python" ? "main.py" : "main.cpp";
-        const data = await postJson("/api/run-code", { language: lesson.language, files: [{ path, content: code }], mainPath: path, stdin: tests[0].stdin });
-        setOutcome(
-          data.exitCode === 0
-            ? { kind: "ran", output: data.output || "" }
-            : { kind: "error", output: data.output || "", help: explainError(data.error || "Your program stopped with an error.", lesson.language) }
-        );
+        setOutcome(await runCode(lesson.language, code, tests[0].stdin));
         return;
       }
       const data = await postJson("/api/learn/check", { key, code, tz: timeZone() });
@@ -482,11 +619,20 @@ function LessonScreen({ lesson, index, solved, isSignedIn, userId, name, nextLes
     }
   }
 
-  const isLast = index + 1 >= lesson.challenges.length;
-  // After a solved exercise the next one opens by itself. Any touch, key or
+  // Where to go once this one is solved: on through the steps, back to a
+  // challenge that was skipped, or to the bonuses when nothing else is left.
+  const finished = isFinished(lesson, solved);
+  const stepOf = (c?: LearnChallenge) => steps.findIndex((s) => !isTeach(s) && s.challenge === c);
+  const skipped = group.find((c) => c !== challenge && !solved.has(challengeKey(lesson, c)));
+  const nextStep = part ? step + 1 : skipped ? stepOf(skipped) : -1;
+  const bonusStep = challenge.level === "bonus" ? -1 : stepOf(bonusOf(lesson).find((c) => !solved.has(challengeKey(lesson, c))));
+  const wonMilestone = outcome?.kind === "solved" && Boolean(outcome.award.milestoneXp);
+  const goesOn = nextStep >= 0 && !wonMilestone;
+  const nextIs = goesOn ? steps[nextStep] : undefined;
+  // After a solved challenge the next one opens by itself. Any touch, key or
   // scroll means the student is still looking, and then only the button moves on.
   const goOn = useRef<(() => void) | undefined>(undefined);
-  useEffect(() => { goOn.current = isLast ? undefined : () => onOpen(index + 1); });
+  useEffect(() => { goOn.current = goesOn ? () => onOpen(nextStep) : undefined; });
   const justSolved = outcome?.kind === "solved" && outcome.award.xp > 0;
   useEffect(() => {
     if (!justSolved || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -498,31 +644,16 @@ function LessonScreen({ lesson, index, solved, isSignedIn, userId, name, nextLes
   }, [justSolved]);
   return (
     <main className={`${styles.root} ${styles.lesson}`}>
-      <header className={styles.bar}>
-        <button type="button" className={styles.back} onClick={onHome}><BackArrow />Your path</button>
-        <strong>{lesson.title}</strong>
-        <nav className={styles.steps} aria-label="Exercises">
-          {lesson.challenges.map((_, i) => {
-            const done = solved.has(`${lesson.id}:${i}`);
-            return (
-              <button key={i} type="button" onClick={() => onOpen(i)} className={done ? styles.stepDone : undefined}
-                aria-current={i === index ? "step" : undefined} aria-label={`Exercise ${i + 1}${done ? ", solved" : ""}`}>
-                <span />
-              </button>
-            );
-          })}
-        </nav>
-        <span className={styles.soft}>{index + 1} of {lesson.challenges.length}</span>
-      </header>
+      <LessonBar lesson={lesson} step={step} solved={solved} onOpen={onOpen} onHome={onHome} />
       <div className={styles.columns}>
-        <section className={styles.task} aria-label="Exercise">
-          <details className={styles.read} open={firstTime}>
-            <summary>{firstTime ? "Read this first" : "Read the lesson again"}</summary>
-            <div className={`challenge-markdown ${styles.prose}`}><ReactMarkdown>{lesson.explanation}</ReactMarkdown></div>
-            <p className={styles.label}>Example</p>
-            <pre className={styles.code}>{lesson.example.trimEnd()}</pre>
-          </details>
-          <h1>{challenge.kind === "word" ? "Real-life problem" : `Exercise ${index + 1}`}</h1>
+        <section className={styles.task} aria-label="Challenge">
+          <p className={styles.kind}>
+            <span className={`${styles.tag} ${challenge.level === "milestone" ? styles.tagBig : challenge.level === "bonus" ? styles.tagBonus : ""}`}>{LEVEL_NAMES[challenge.level]}</span>
+            {challenge.level === "milestone" ? "" : `${challenge.level === "bonus" ? "Extra" : "Challenge"} ${group.indexOf(challenge) + 1} of ${group.length}, `}{CHALLENGE_XP[challenge.level]} XP
+          </p>
+          <h1>{challenge.title}</h1>
+          {challenge.level === "milestone" ? <p className={styles.soft}>This one uses everything from this milestone. Solving all {group.length} challenges earns {MILESTONE_XP} XP more.</p>
+            : challenge.level === "bonus" ? <p className={styles.soft}>This one is hard on purpose. You can go on without it and come back any time.</p> : null}
           <div className={`challenge-markdown ${styles.prose}`} style={{ marginTop: 12 }}><ReactMarkdown>{challenge.prompt}</ReactMarkdown></div>
           {tests[0].stdin ? (
             <>
@@ -532,6 +663,14 @@ function LessonScreen({ lesson, index, solved, isSignedIn, userId, name, nextLes
           ) : null}
           <p className={styles.label}>Your program should print</p>
           <pre className={styles.code}>{challenge.expectedOutput}</pre>
+          {tests.length > 1 ? <p className={styles.soft}>It is also tested with {tests.length - 1} other input{tests.length === 2 ? "" : "s"}.</p> : null}
+          {part ? (
+            <details className={styles.read}>
+              <summary>Read the lesson again</summary>
+              <div className={`challenge-markdown ${styles.prose}`}><ReactMarkdown>{part.explanation}</ReactMarkdown></div>
+              <pre className={styles.code}>{part.example.trimEnd()}</pre>
+            </details>
+          ) : null}
           <div className={styles.hints}>
             {hints.length ? (
               <ol aria-live="polite">
@@ -561,15 +700,18 @@ function LessonScreen({ lesson, index, solved, isSignedIn, userId, name, nextLes
           </div>
           <div className={styles.result} aria-live="polite">
             {justSolved ? <WellDone className={styles.burst} /> : null}
-            <Result outcome={outcome} what={challenge.kind === "word" ? "a real-life problem" : `exercise ${index + 1}`} name={name} />
+            <Result outcome={outcome} challenge={challenge} lesson={lesson} name={name} />
             {outcome?.kind === "solved" ? (
-              !isLast ? (
-                <button type="button" className={`${styles.primary} ${styles.next}`} onClick={() => onOpen(index + 1)}>Next exercise</button>
-              ) : nextLesson ? (
-                <button type="button" className={`${styles.primary} ${styles.next}`} onClick={() => onOpenLesson(nextLesson)}>Next lesson: {nextLesson.title}</button>
-              ) : (
-                <button type="button" className={`${styles.primary} ${styles.next}`} onClick={onHome}>Back to your path</button>
-              )
+              <div className={styles.nextRow}>
+                {nextIs ? (
+                  <button type="button" className={styles.primary} onClick={() => onOpen(nextStep)}>{isTeach(nextIs) ? `Next lesson: ${lesson.parts[nextIs.teach].title}` : `Next: ${nextIs.challenge.title}`}</button>
+                ) : null}
+                {!goesOn && finished && bonusStep >= 0 ? <button type="button" className={styles.dark} onClick={() => onOpen(bonusStep)}>Try a bonus</button> : null}
+                {finished && (!goesOn || challenge.level === "bonus") ? (
+                  nextLesson ? <button type="button" className={goesOn ? styles.dark : styles.primary} onClick={() => onOpenLesson(nextLesson)}>Next milestone: {nextLesson.title}</button>
+                    : <button type="button" className={goesOn ? styles.dark : styles.primary} onClick={onHome}>Back to your path</button>
+                ) : null}
+              </div>
             ) : null}
           </div>
         </section>
@@ -587,7 +729,7 @@ function describeOutcome(o: Outcome | null): string {
   return "";
 }
 
-function Result({ outcome, what, name }: { outcome: Outcome | null; what: string; name?: string }) {
+function Result({ outcome, challenge, lesson, name }: { outcome: Outcome | null; challenge?: LearnChallenge; lesson?: LearnLesson; name?: string }) {
   if (!outcome) return <p className={styles.muted}>Run your code to see what it prints.</p>;
   if (outcome.kind === "ran") {
     return (
@@ -626,9 +768,10 @@ function Result({ outcome, what, name }: { outcome: Outcome | null; what: string
   if (!award.xp) return <><h2>Correct</h2><p>You had already solved this one.</p></>;
   return (
     <>
-      <h2 className={styles.won}>{award.levelUp ? `You are now level ${level.level}, ${level.title}` : `Well done${name ? `, ${name}` : ""}`}</h2>
+      <h2 className={styles.won}>{award.mastered ? `${lesson?.title}, with every bonus` : award.milestoneXp ? `Milestone finished: ${lesson?.title}` : award.levelUp ? `You are now level ${level.level}, ${level.title}` : `Well done${name ? `, ${name}` : ""}`}</h2>
       <p>
-        You solved {what} and earned {award.xp} XP.{award.goalReached ? " That reaches today's goal." : ""}
+        You solved {challenge?.title} and earned {award.xp - (award.milestoneXp ?? 0)} XP{award.milestoneXp ? `, and ${award.milestoneXp} XP more for the whole milestone` : ""}.
+        {award.levelUp && (award.milestoneXp || award.mastered) ? ` You are now level ${level.level}, ${level.title}.` : ""}{award.goalReached ? " That reaches today's goal." : ""}
         {stamps.length ? ` New stamp: ${stamps.join(" and ")}.` : ""}
         {level.toNext ? ` ${level.toNext} XP to level ${level.level + 1}.` : ""}
       </p>
