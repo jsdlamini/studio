@@ -256,7 +256,7 @@ export async function restoreFromBin(userId: string, binId: string): Promise<{ k
 }
 
 /** Everything kept for a shared project, once nobody has a copy of it. */
-const SHARED_TABLES = ["collab_docs", "collab_presence", "project_files", "project_invites", "shared_projects", "project_members", "project_comments"];
+const SHARED_TABLES = ["collab_docs", "collab_presence", "project_files", "project_invites", "shared_projects", "project_members", "project_comments", "comment_emails"];
 
 async function removeForGood(item: { id: string; kind: BinKind; ref_id: string; owner_id: string }) {
   if (item.kind === "course") {

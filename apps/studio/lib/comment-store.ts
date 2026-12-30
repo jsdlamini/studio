@@ -64,8 +64,8 @@ export async function addComment(projectId: string, userId: string, author: stri
   if (input.parentId !== undefined && input.parentId !== null) {
     if (!body) return "Write a reply first.";
     const saved = await db.query(
-      `INSERT INTO wiserfiles_project_comments (project_id, parent_id, file_path, user_id, author_name, body)
-       SELECT project_id, id, file_path, $3, $4, $5 FROM wiserfiles_project_comments
+      `INSERT INTO wiserfiles_project_comments (project_id, parent_id, file_path, user_id, author_name, body, email_at)
+       SELECT project_id, id, file_path, $3, $4, $5, NOW() FROM wiserfiles_project_comments
        WHERE id = $2 AND project_id = $1 AND parent_id IS NULL RETURNING id`,
       [projectId, Number(input.parentId) || 0, userId, author, body]
     );
@@ -81,8 +81,8 @@ export async function addComment(projectId: string, userId: string, author: stri
   if (suggested && replacement === anchor.quote) return "Change the words first, then send the suggestion.";
   if (!suggested && !body) return "Write a comment first.";
   const saved = await db.query(
-    `INSERT INTO wiserfiles_project_comments (project_id, file_path, user_id, author_name, body, replacement, quote, first_quote, context_before, context_after, position)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10) RETURNING id`,
+    `INSERT INTO wiserfiles_project_comments (project_id, file_path, user_id, author_name, body, replacement, quote, first_quote, context_before, context_after, position, email_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10, NOW()) RETURNING id`,
     [projectId, filePath, userId, author, body, replacement, anchor.quote, anchor.before, anchor.after, anchor.position]
   );
   return Number(saved.rows[0].id);

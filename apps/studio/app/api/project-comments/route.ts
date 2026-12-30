@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { announceChange } from "@/lib/collab-bus";
+import { markSeen, setCommentEmails, wantsCommentEmails } from "@/lib/comment-emails";
 import { addComment, deleteComment, editComment, listComments, moveComments, readAnchor, readPath, setCommentStatus, type CommentStatus } from "@/lib/comment-store";
 import { allows, getProjectAccess, type ProjectAccess } from "@/lib/project-access";
 import { getEmailsForUsers } from "@/lib/user-roles";
@@ -40,7 +41,10 @@ async function announce(projectId: string) {
 export async function GET(request: Request) {
   const who = await caller(new URL(request.url).searchParams.get("projectId"));
   if (who instanceof Response) return who;
-  return Response.json({ comments: await listComments(who.projectId), me: who.userId, canEdit: allows(who.access, "write"), canDeleteAny: allows(who.access, "admin") });
+  const canEdit = allows(who.access, "write");
+  const [comments, emails] = await Promise.all([listComments(who.projectId), canEdit ? wantsCommentEmails(who.userId) : null]);
+  // Only people who can edit are emailed; null hides the choice.
+  return Response.json({ comments, me: who.userId, canEdit, canDeleteAny: allows(who.access, "admin"), emails });
 }
 
 export async function POST(request: Request) {
@@ -54,7 +58,7 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  const body = (await request.json().catch(() => null)) as { projectId?: unknown; id?: unknown; status?: unknown; body?: unknown; moves?: unknown } | null;
+  const body = (await request.json().catch(() => null)) as { projectId?: unknown; id?: unknown; status?: unknown; body?: unknown; moves?: unknown; seen?: unknown; emails?: unknown } | null;
   const who = await caller(body?.projectId);
   if (who instanceof Response) return who;
   const canEdit = allows(who.access, "write");
@@ -67,6 +71,17 @@ export async function PATCH(request: Request) {
       return anchor && filePath && Number.isInteger(m.id) ? [{ id: Number(m.id), filePath, anchor }] : [];
     });
     await moveComments(who.projectId, moves);
+    return Response.json({ ok: true });
+  }
+
+  if (typeof body?.emails === "boolean") {
+    await setCommentEmails(who.userId, body.emails);
+    return Response.json({ ok: true });
+  }
+  if (body?.seen !== undefined) {
+    const seen = Number(body.seen);
+    if (!Number.isInteger(seen) || seen < 1 || seen >= 2 ** 31) return jsonError("Missing comment id", 400);
+    if (canEdit) await markSeen(who.projectId, who.userId, seen);
     return Response.json({ ok: true });
   }
 

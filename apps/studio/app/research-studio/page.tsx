@@ -3494,6 +3494,16 @@ export default function ResearchStudioPage() {
   });
   const { refresh: refreshComments, extension: commentExtension } = comments;
   useEffect(() => { refreshCommentsRef.current = () => void refreshComments(); }, [refreshComments]);
+  // The link in an email about new comments. Once only, so a refresh shows the PDF.
+  const showAskedComments = useEffectEvent(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("comments") !== "open") return;
+    url.searchParams.delete("comments");
+    window.history.replaceState(window.history.state, "", url);
+    openSidePanel("comments");
+  });
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => { if (comments.ready) showAskedComments(); }, [comments.ready]);
   const editorExtensions = useMemo(() => [starExtension, commentExtension], [starExtension, commentExtension]);
   // The PDF comes back when another project opens.
   useEffect(() => {
@@ -9500,6 +9510,8 @@ export default function ResearchStudioPage() {
                   canEdit={comments.canEdit && currentAccessLevel !== "read"}
                   canDeleteAny={comments.canDeleteAny}
                   error={comments.error}
+                  emails={comments.emails}
+                  onEmails={comments.setEmails}
                   signedIn={Boolean(userId)}
                   onClose={() => { setSidePanel(null); if (isPhone) showOnPhone("code"); }}
                   onStart={comments.start}

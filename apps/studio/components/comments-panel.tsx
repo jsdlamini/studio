@@ -193,8 +193,10 @@ function Card({ t, active, me, canEdit, canDeleteAny, onSelect, onStatus, onAcce
   );
 }
 
-export function CommentsPanel({ threads, draft, activeId, me, canEdit, canDeleteAny, error, signedIn, onClose, onStart, onAdd, onCancel, onSelect, onStatus, onAccept, ...act }: {
+export function CommentsPanel({ threads, draft, activeId, me, canEdit, canDeleteAny, error, emails, onEmails, signedIn, onClose, onStart, onAdd, onCancel, onSelect, onStatus, onAccept, ...act }: {
   threads: Thread[]; draft: Draft | null; activeId: number | null; me: string; canEdit: boolean; canDeleteAny: boolean; error: string; signedIn: boolean;
+  /** Whether new comments are emailed to this person. Null when they never are. */
+  emails: boolean | null; onEmails: (on: boolean) => Promise<boolean>;
   onClose: () => void; onStart: () => void; onAdd: (input: { body: string; replacement: string | null }) => Promise<boolean>; onCancel: () => void;
   onSelect: (t: Thread) => void; onStatus: (id: number, status: "resolved" | "rejected" | "open") => Promise<boolean>; onAccept: (t: Thread) => Promise<void>;
 } & Actions) {
@@ -231,6 +233,12 @@ export function CommentsPanel({ threads, draft, activeId, me, canEdit, canDelete
             {showClosed ? closed.map(card) : null}
           </>
         ) : null}
+        {emails === null ? null : (
+          <label className={css.emails}>
+            <input type="checkbox" checked={emails} onChange={(e) => void onEmails(e.target.checked)} />
+            Email me about new comments on my papers
+          </label>
+        )}
       </div>
     </section>
   );
