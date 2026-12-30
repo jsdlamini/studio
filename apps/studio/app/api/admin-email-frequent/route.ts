@@ -1,4 +1,4 @@
-import { emailHtml, personal } from "@/lib/admin-email";
+import { emailHtml, isLook, personal } from "@/lib/admin-email";
 import { requireDashboardAccess } from "@/lib/dashboard-access";
 import { ensureMigrated } from "@/lib/db";
 import { sendEmail } from "@/lib/email";
@@ -30,13 +30,13 @@ export async function POST(request: Request) {
   const access = await requireDashboardAccess();
   if (access.error !== null) return jsonError(access.error, access.status);
 
-  const input = (await request.json().catch(() => null)) as { userId?: unknown; subject?: unknown; body?: unknown; test?: unknown } | null;
+  const input = (await request.json().catch(() => null)) as { userId?: unknown; subject?: unknown; body?: unknown; look?: unknown; test?: unknown } | null;
   const userId = typeof input?.userId === "string" ? input.userId : "";
   if (!userId) return jsonError("Choose who the email goes to.", 400);
   const person = (await getEmailsForUsers([userId])).get(userId);
   if (!person?.email) return jsonError("This person's email address could not be found.", 404);
 
-  const message = personal({ subject: String(input?.subject ?? "").slice(0, 200), body: String(input?.body ?? "").slice(0, 20_000) }, person.name);
+  const message = personal({ subject: String(input?.subject ?? "").slice(0, 200), body: String(input?.body ?? "").slice(0, 20_000), look: isLook(input?.look) ? input.look : "everyday" }, person.name);
   if (!message.subject) return jsonError("Subject is required.", 400);
   if (!message.body) return jsonError("Message is required.", 400);
   const email = { subject: message.subject, html: emailHtml(message), text: message.body };

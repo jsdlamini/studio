@@ -5,6 +5,7 @@ import { Button, buttonVariants } from "@wiserfiles/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@wiserfiles/ui/dialog";
 import { cn } from "@wiserfiles/shared/utils";
 import { showToast } from "@wiserfiles/ui/toast";
+import EmailPreview from "@/components/email-preview";
 import type { CourseReminders as CourseSide } from "@/lib/reminders";
 
 const LINK = cn(buttonVariants({ variant: "outline" }), "max-sm:h-10");
@@ -79,10 +80,9 @@ export default function CourseReminders({ courseId, isTeacher, isStudent, onChan
                     {course.ready ? <button type="button" disabled={busy} className="min-h-8 text-sm font-semibold underline underline-offset-4 disabled:opacity-50" onClick={() => void post({ action: "test" }, (r) => `Sent to ${r.sentTo}`)}>Send it to me only</button> : null}
                   </div>
                   {example ? (
-                    <div className="mt-2 rounded-lg border bg-card p-4">
-                      <p className="mb-3 border-b pb-2 text-sm font-semibold">{course.example.subject}</p>
-                      {course.example.body.split("\n\n").map((p) => <p key={p} className="mb-2.5">{p}</p>)}
-                      <p className="font-semibold">{course.example.action.label}</p>
+                    <div className="mt-2 overflow-hidden rounded-lg border bg-card">
+                      <p className="border-b px-4 py-2.5 text-sm font-semibold">{course.example.subject}</p>
+                      <EmailPreview title="An example of the email" html={course.example.html} />
                     </div>
                   ) : null}
                 </div>

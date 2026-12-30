@@ -36,6 +36,23 @@ describe("reminder emails", () => {
   });
 });
 
+describe("how reminder emails look", () => {
+  const html = (w: object[]) => toMessage(deadlineEmail(course, "Thandi", w as (typeof work)[], now), course, "tok").html;
+  it("shows the day, and how much is solved, but never for a test", () => {
+    const one = html([{ ...work, title: "Loops <1>" }]);
+    expect(one).toContain("Loops &#60;1&#62;");
+    expect(one).toContain(">14</span><br>Jan");
+    expect(one).toContain("1 of 3 solved");
+    expect(one).not.toContain("Loops <1>");
+    expect(html([{ ...work, test: { opensAt: null, minutes: 60 } }])).not.toContain("solved");
+    expect(html([{ ...work, total: 1, solved: 0, report: true }])).not.toContain("solved");
+  });
+  it("shows every assignment when there are more", () => {
+    const two = html([work, { ...work, id: 10, title: "Lists" }]);
+    for (const id of [9, 10]) expect(two).toContain(`/course/3/assignment/${id}"`);
+  });
+});
+
 describe("the calendar file", () => {
   it("follows the standard: escaped text, short lines, weekly classes", () => {
     const start = new Date("2027-01-18T08:00:00Z");

@@ -4,7 +4,8 @@ import { randomBytes } from "node:crypto";
 import { db, ensureMigrated } from "@/lib/db";
 import { emailReady, sendEmail } from "@/lib/email";
 import { mySessions } from "@/lib/course-teaching";
-import { deadlineEmail, noticeEmail, siteUrl, toMessage, type CalendarEvent, type Course, type Due, type Reminder } from "@/lib/reminder-text";
+import { deadlineEmail, noticeEmail, toMessage, type CalendarEvent, type Course, type Due, type Reminder } from "@/lib/reminder-text";
+import { siteUrl } from "@/lib/email-look";
 import { HOURS_BEFORE } from "@/lib/reminder-times";
 import { getEmailsForUsers } from "@/lib/user-roles";
 
@@ -92,7 +93,7 @@ export async function calendarFor(token: string): Promise<CalendarEvent[] | null
 
 // ── The lecturer's side ──
 
-export type CourseReminders = { on: boolean; ready: boolean; students: number; example: Reminder };
+export type CourseReminders = { on: boolean; ready: boolean; students: number; example: { subject: string; html: string } };
 
 async function courseOf(courseId: number): Promise<Course & { on: boolean }> {
   const r = (await db.query(`SELECT code, title, reminder_emails FROM wiserfiles_courses WHERE id = $1`, [courseId])).rows[0];
@@ -121,7 +122,8 @@ export async function courseReminders(courseId: number): Promise<CourseReminders
   const students = await db.query(
     `SELECT COUNT(DISTINCT e.user_id)::int AS n FROM wiserfiles_enrollments e JOIN wiserfiles_cohorts c ON c.id = e.cohort_id
      WHERE c.course_id = $1 AND e.status = 'active' AND e.role = 'student' AND ${WANTS_EMAIL}`, [courseId]);
-  return { on: course.on, ready: emailReady(), students: Number(students.rows[0].n), example: await example(course, "Thandi") };
+  const shown = toMessage(await example(course, "Thandi"), course, "example");
+  return { on: course.on, ready: emailReady(), students: Number(students.rows[0].n), example: { subject: shown.subject, html: shown.html } };
 }
 
 export async function setCourseReminders(courseId: number, on: boolean): Promise<void> {

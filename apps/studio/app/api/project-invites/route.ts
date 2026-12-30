@@ -1,6 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { db, ensureMigrated } from "@/lib/db";
-import { escapeHtml, sendEmail } from "@/lib/email";
+import { sendEmail } from "@/lib/email";
+import { box, button, emailPage, escapeHtml, paragraph, siteUrl, SKY } from "@/lib/email-look";
 import { allows, getProjectAccess, listMembers, removeMember, revokeInvite, turnOffLinks } from "@/lib/project-access";
 import { findUsersByEmails, getEmailsForUsers } from "@/lib/user-roles";
 
@@ -11,27 +12,25 @@ function jsonError(msg: string, status: number) {
   return Response.json({ error: msg }, { status });
 }
 
-async function sendInviteEmail(to: string, projectName: string, accessLevel: string, inviterName: string, shareId: string) {
-  const appUrl = process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL || "https://studio.spanway.si";
-  const accessLabel = accessLevel === "admin" ? "Admin (full access)" : accessLevel === "write" ? "Write (can edit)" : "Read-only";
-  const projectUrl = shareId
-    ? `${appUrl}/research-studio?share=${encodeURIComponent(shareId)}`
-    : `${appUrl}/research-studio`;
+const CAN: Record<string, string> = { admin: "read and change everything, and invite others", write: "read and change everything", read: "read everything" };
 
+async function sendInviteEmail(to: string, projectName: string, accessLevel: string, inviterName: string, shareId: string) {
+  const url = `${siteUrl()}/research-studio${shareId ? `?share=${encodeURIComponent(shareId)}` : ""}`;
+  const about = `${inviterName} invited you to work together in Studio, the place to write papers and code as a team.`;
+  const can = `You can ${CAN[accessLevel] ?? CAN.read}.`;
+  const signIn = `Sign in with ${to} to open it.`;
   return sendEmail({
     to,
     subject: `${inviterName} invited you to collaborate on "${projectName}"`,
-    html: `
-      <div style="font-family: Inter, -apple-system, sans-serif; color: #0f172a; line-height: 1.6">
-        <h2 style="margin: 0 0 12px">You've been invited to collaborate</h2>
-        <p><strong>${escapeHtml(inviterName)}</strong> invited you to <strong>${escapeHtml(projectName)}</strong> with <strong>${accessLabel}</strong> access.</p>
-        <p>Click below to open the project:</p>
-        <p style="margin: 20px 0">
-          <a href="${projectUrl}" style="background:#4ade80;color:#0f172a;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:600">Open ${escapeHtml(projectName)}</a>
-        </p>
-        <p style="color:#64748b;font-size:13px">Sign in with <strong>${escapeHtml(to)}</strong> to access the shared project.</p>
-      </div>
-    `,
+    html: emailPage({
+      theme: SKY, title: "You’re invited to a project", under: `From ${inviterName}`, preview: about,
+      content: paragraph(escapeHtml(about))
+        + box(`<p style="margin:0;font-size:19px;line-height:26px;font-weight:700">${escapeHtml(projectName)}</p><p style="margin:4px 0 0">${escapeHtml(can)}</p>`, SKY)
+        + button(url, "Open the project", SKY.buttons[0])
+        + paragraph(escapeHtml(signIn)),
+      footer: `You got this email because ${escapeHtml(inviterName)} entered your address in Studio. If you don’t know them, you can ignore it.`,
+    }),
+    text: [about, projectName, can, `Open the project: ${url}`, signIn].join("\n\n"),
   });
 }
 
@@ -88,7 +87,8 @@ export async function POST(request: Request) {
   );
 
   // Send the invitation email via Resend (best-effort; invite is still stored on failure)
-  const inviterName = "A collaborator";
+  const inviter = await getEmailsForUsers([userId]).catch(() => null);
+  const inviterName = inviter?.get(userId)?.name || "A collaborator";
   const emailResult = await sendInviteEmail(email.trim(), projectName || "Untitled project", accessLevel, inviterName, shareId || "");
 
   return Response.json({

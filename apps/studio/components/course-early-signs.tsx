@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "@wiserfiles/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@wiserfiles/ui/dialog";
 import { showToast } from "@wiserfiles/ui/toast";
+import EmailPreview from "@/components/email-preview";
 import type { SignsView } from "@/lib/sign-emails";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
@@ -88,13 +89,9 @@ export default function CourseEarlySigns({ courseId }: { courseId: number }) {
               <>
                 <button type="button" aria-expanded={example} className="mt-2 min-h-8 text-sm font-semibold underline underline-offset-4" onClick={() => setExample((v) => !v)}>{example ? "Hide the example" : "See an example email"}</button>
                 {example ? (
-                  <div className="mt-2 max-h-64 overflow-y-auto rounded-lg border bg-card p-4">
-                    <p className="mb-3 border-b pb-2 text-sm font-semibold">{emails.example.subject}</p>
-                    <div className="flex flex-col gap-2.5">
-                      <p>{emails.example.greeting}</p>
-                      {emails.example.messages.map((m) => <p key={m}>{m}</p>)}
-                      <p>{emails.example.closing}</p>
-                    </div>
+                  <div className="mt-2 overflow-hidden rounded-lg border bg-card">
+                    <p className="border-b px-4 py-2.5 text-sm font-semibold">{emails.example.subject}</p>
+                    <EmailPreview title="An example of the email" html={emails.example.html} />
                   </div>
                 ) : null}
               </>
