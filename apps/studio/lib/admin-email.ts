@@ -48,9 +48,14 @@ export function personal(message: Message, fullName: string): Message {
 const LONE_LINK = /^https?:\/\/[^\s<>"']+$/;
 const INK = "#1c2b4a";
 
+const button = (url: string, label: string) =>
+  `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 22px"><tr><td bgcolor="${INK}" style="border-radius:8px"><a href="${escapeHtml(url)}" style="display:inline-block;padding:12px 22px;color:#ffffff;font-weight:600;text-decoration:none">${escapeHtml(label)}</a></td></tr></table>`;
+
+type Extras = { action?: { url: string; label: string }; /** Already HTML. */ footer?: string };
+
 /** `message` already has the person's name in it. A web address on a line of
  *  its own becomes a button that shows the address. */
-export function emailHtml({ body }: Message): string {
+export function emailHtml({ body }: { body: string; subject?: string }, { action, footer = "You got this email because you have a Studio account." }: Extras = {}): string {
   const blocks = body.split(/\n\s*\n/).flatMap((paragraph) => {
     const out: string[] = [];
     let lines: string[] = [];
@@ -67,18 +72,18 @@ export function emailHtml({ body }: Message): string {
       const link = line.trim();
       if (!LONE_LINK.test(link)) { lines.push(line); continue; }
       flush();
-      const label = escapeHtml(link.replace(/^https?:\/\//, "").replace(/\/$/, ""));
-      out.push(`<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 22px"><tr><td bgcolor="${INK}" style="border-radius:8px"><a href="${escapeHtml(link)}" style="display:inline-block;padding:12px 22px;color:#ffffff;font-weight:600;text-decoration:none">${label}</a></td></tr></table>`);
+      out.push(button(link, link.replace(/^https?:\/\//, "").replace(/\/$/, "")));
     }
     flush();
     return out;
   });
+  if (action) blocks.push(button(action.url, action.label));
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
 <body style="margin:0;background:#f4f2ec">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#f4f2ec"><tr><td align="center" style="padding:28px 14px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px"><tr><td bgcolor="#ffffff" style="border-radius:12px;padding:30px 32px 18px;text-align:left;font-family:Figtree,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;font-size:16px;line-height:1.55;color:${INK}">
 <p style="margin:0 0 24px;font-size:21px;font-weight:700">Studio</p>
 ${blocks.join("\n")}
-</td></tr><tr><td style="padding:16px 32px;text-align:left;font-family:Figtree,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;font-size:13px;line-height:1.5;color:#53607b">You got this email because you have a Studio account. Studio is made by Spanway.</td></tr></table>
+</td></tr><tr><td style="padding:16px 32px;text-align:left;font-family:Figtree,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;font-size:13px;line-height:1.5;color:#53607b">${footer} Studio is made by Spanway.</td></tr></table>
 </td></tr></table></body></html>`;
 }

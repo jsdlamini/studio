@@ -72,6 +72,13 @@ pnpm build       # production Next.js build
 > database change. Afterwards, compile a paper that uses
 > `\usepackage{fontspec}`, and run a C++ program.
 
+> **Email reminders and calendar links.** The database gets two new tables and two
+> new columns by itself. Email uses the same `RESEND_API_KEY` as before. No course
+> sends anything until its lecturer turns reminders on or ticks the box on a
+> notice. Resend's free plan stops at 100 emails a day for the whole site, so a
+> large class needs a paid plan; the emails left over go out when the limit resets,
+> unless the deadline has passed.
+
 Single-image build:
 
 ```bash

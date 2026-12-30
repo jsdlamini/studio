@@ -4,6 +4,8 @@ import { webAddress } from "@/lib/course-notes";
 import { answerQuiz, courseAccess, isStaff, listTeaching, mySessions } from "@/lib/course-teaching";
 import { db } from "@/lib/db";
 import { closedToStudents } from "@/lib/course-period-store";
+import { emailReady } from "@/lib/email";
+import { NOTICE_WAIT_MINUTES } from "@/lib/reminder-times";
 import { newStamps } from "@/lib/stamps";
 
 export const runtime = "nodejs";
@@ -116,7 +118,12 @@ export async function POST(request: Request) {
   if (body.action === "add-notice") {
     const notice = text(body.body, 5000);
     if (!notice) return jsonError("Write the notice first.", 400);
-    await db.query(`INSERT INTO wiserfiles_course_notices (course_id, author_id, body) VALUES ($1, $2, $3)`, [courseId, userId, notice]);
+    const email = body.email === true;
+    if (email && !emailReady()) return jsonError("Email is not set up on this server yet. Untick the box to post it here only.", 409);
+    await db.query(
+      `INSERT INTO wiserfiles_course_notices (course_id, author_id, body, email_at) VALUES ($1, $2, $3, CASE WHEN $4 THEN NOW() + $5 * INTERVAL '1 minute' END)`,
+      [courseId, userId, notice, email, NOTICE_WAIT_MINUTES]
+    );
     return Response.json({ ok: true });
   }
   if (body.action === "delete-notice") {
