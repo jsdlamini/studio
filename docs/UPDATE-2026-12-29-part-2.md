@@ -1,5 +1,8 @@
 # Second update of 29 December 2026: instructions for the Pi agent
 
+> **Already deployed?** Then use the next file, `docs/UPDATE-2026-12-29-part-3.md`, for what came after it. If this update
+> is not deployed yet, stop and tell the person: `main` now holds more than this file covers.
+
 Deploy the current `main` to the server. **Use only this file.** It covers pull requests 2 to 19, so it works whether or
 not you already deployed the first update (`docs/UPDATE-2026-12-29.md`, pull requests 2 to 8). If you did not, skip that
 file and do everything here, once.
